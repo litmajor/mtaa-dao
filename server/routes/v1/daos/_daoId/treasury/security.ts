@@ -6,6 +6,9 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
+import { and, eq } from 'drizzle-orm';
+import { daoMemberships } from '@shared/schema';
+import { db } from '../../../../../db';
 
 /**
  * Middleware: Verify user is authenticated DAO member
@@ -36,9 +39,19 @@ export async function daoMembershipGuard(
       });
     }
 
-    // In production: verify DAO exists and user is member via database
-    // This is simplified for implementation
-    
+    const [membership] = await db
+      .select({ status: daoMemberships.status, isBanned: daoMemberships.isBanned })
+      .from(daoMemberships)
+      .where(and(eq(daoMemberships.daoId, daoId), eq(daoMemberships.userId, userId)))
+      .limit(1);
+
+    if (!membership || membership.status !== 'approved' || membership.isBanned) {
+      return res.status(403).json({
+        success: false,
+        error: 'Approved, active DAO membership required'
+      });
+    }
+
     // Attach to request for downstream handlers
     (req as any).daoMembership = {
       daoId,
