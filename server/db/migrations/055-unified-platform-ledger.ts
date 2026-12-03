@@ -44,6 +44,9 @@ export async function migrateUnifiedPlatformLedger(): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (transaction_id, ledger_account_id, side)
       );
+      -- db:push may have created the table without the inline UNIQUE above.
+      CREATE UNIQUE INDEX IF NOT EXISTS platform_ledger_entries_txn_account_side_uq
+        ON public.platform_ledger_entries (transaction_id, ledger_account_id, side);
       CREATE INDEX IF NOT EXISTS platform_ledger_entries_transaction_idx
         ON public.platform_ledger_entries (transaction_id);
       CREATE INDEX IF NOT EXISTS platform_ledger_entries_account_idx

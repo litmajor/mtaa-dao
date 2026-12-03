@@ -3,10 +3,11 @@
  * Multi-account system: Wallet, Trading, Vault, Escrow
  */
 
-import { pgTable, text, uuid, decimal, timestamp, index, uniqueIndex, varchar, integer, boolean, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, text, uuid, decimal, timestamp, index, uniqueIndex, varchar, integer, boolean, jsonb, check } from 'drizzle-orm/pg-core';
 import { createInsertSchema, createSelectSchema } from 'drizzle-zod';
 import { z } from 'zod';
 import { users } from './schema';
+import { sql } from 'drizzle-orm';
 
 // Account types
 export const ACCOUNT_TYPES = {
@@ -164,6 +165,9 @@ export const platformLedgerAccounts = pgTable(
     accountUnique: uniqueIndex('platform_ledger_accounts_account_uq').on(table.accountId),
     ownerScopeIdx: index('platform_ledger_accounts_owner_scope_idx')
       .on(table.ownerType, table.ownerId, table.accountCode, table.currency),
+    systemAccountUnique: uniqueIndex('platform_ledger_system_account_uq')
+      .on(table.ownerType, table.ownerId, table.accountCode, table.currency)
+      .where(sql`${table.accountId} IS NULL`),
   }),
 );
 
@@ -200,6 +204,10 @@ export const platformLedgerEntries = pgTable(
   (table) => ({
     transactionIdx: index('platform_ledger_entries_transaction_idx').on(table.transactionId),
     accountIdx: index('platform_ledger_entries_account_idx').on(table.ledgerAccountId),
+    entryUnique: uniqueIndex('platform_ledger_entries_txn_account_side_uq')
+      .on(table.transactionId, table.ledgerAccountId, table.side),
+    sideCheck: check('platform_ledger_entries_side_check', sql`${table.side} IN ('debit', 'credit')`),
+    amountCheck: check('platform_ledger_entries_amount_check', sql`${table.amount} > 0`),
   }),
 );
 
