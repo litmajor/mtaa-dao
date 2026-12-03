@@ -1,6 +1,15 @@
 import { pool } from '../../db';
 
 export async function migrateProposalExecutionSafety() {
+  // Columns must exist before the duplicate checks below can read them.
+  await pool.query(`
+    ALTER TABLE proposal_execution_queue
+      ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(200),
+      ADD COLUMN IF NOT EXISTS execution_result JSONB,
+      ADD COLUMN IF NOT EXISTS external_reference TEXT,
+      ADD COLUMN IF NOT EXISTS external_tx_hash VARCHAR(255);
+  `);
+
   const duplicateActive = await pool.query(`
     SELECT dao_id, proposal_id, COUNT(*) AS row_count
     FROM proposal_execution_queue
@@ -46,12 +55,6 @@ export async function migrateProposalExecutionSafety() {
   }
 
   await pool.query(`
-    ALTER TABLE proposal_execution_queue
-      ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(200),
-      ADD COLUMN IF NOT EXISTS execution_result JSONB,
-      ADD COLUMN IF NOT EXISTS external_reference TEXT,
-      ADD COLUMN IF NOT EXISTS external_tx_hash VARCHAR(255);
-
     CREATE UNIQUE INDEX IF NOT EXISTS proposal_execution_queue_idempotency_key_uq
       ON proposal_execution_queue (idempotency_key)
       WHERE idempotency_key IS NOT NULL;
