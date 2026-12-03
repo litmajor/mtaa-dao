@@ -6,6 +6,7 @@ import { useToast } from '../ui/use-toast';
 import SignerCard from './SignerCard';
 import { useWalletProviders } from '../../../hooks/useWalletProviders';
 import { useFeature, LockedFeatureCard } from '@/hooks/useFeature';
+import { authFetchWrapper } from '@/utils/authClient';
 
 interface MultisigWallet {
   id?: string;
@@ -118,7 +119,7 @@ export default function MultisigWizard({ daoId, initialSigners = [], onClose, on
     }
     try {
       setDeploying(true);
-      const res = await fetch('/api/multisig-create', {
+      const res = await authFetchWrapper('/api/multisig-create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ daoId, signers, requiredSignatures: required, chainId: 8453 }),

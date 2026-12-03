@@ -17,12 +17,11 @@ import { db } from '../../../storage';
 import { eq, sql, count } from 'drizzle-orm';
 import { daos, walletTransactions, withdrawalApprovals } from '@shared/schema';
 import { TreasuryService } from '../../../services/treasuryService';
-import disbursementsRouter from './disbursements';
 
 const router = express.Router();
 
-// Mount disbursements routes
-router.use('/disbursements', disbursementsRouter);
+// ./disbursements is deliberately not mounted: it has no DAO authorization and
+// marks records completed without moving funds. Fix both before remounting.
 
 interface SystemTreasuryMetrics {
   totalDAOs: number;
