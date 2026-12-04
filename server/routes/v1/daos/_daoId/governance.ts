@@ -1,18 +1,7 @@
 /**
- * ═══════════════════════════════════════════════════════════════════════════════
  * V1 DAO Governance Router
- * ═══════════════════════════════════════════════════════════════════════════════
- *
- * DAO-scoped governance leaderboards with:
- * - Activity tracking (contributions, proposals, votes)
- * - Dual-scope leaderboards (system-wide + DAO-specific)
- * - Member rankings and reputation
- * - Activity scoring and analytics
- *
  * Base Path: /api/v1/daos/:daoId/governance
  * Parent ensures: isAuthenticated, validateDaoId
- *
- * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 import express from 'express';
@@ -25,6 +14,7 @@ import {
   getGovernanceMemberRank,
   getTopContributors,
 } from '../../../../services/governance-service';
+import { requireDAOMembership } from '../../../../middleware/daoMembershipValidator';
 
 interface GovernanceParams {
   daoId: string;
@@ -34,6 +24,7 @@ interface GovernanceParams {
 type GovernanceRequest = Request<GovernanceParams>;
 
 const router: Router = express.Router({ mergeParams: true });
+router.use(requireDAOMembership);
 
 const governanceRateLimiter = createRateLimiter({
   windowMs: 60_000,
@@ -43,7 +34,6 @@ const governanceRateLimiter = createRateLimiter({
 
 router.use(governanceRateLimiter);
 
-// Helper: Calculate activity score for a user
 const calculateActivityScore = (
   contributions: number,
   proposals: number,
@@ -52,93 +42,51 @@ const calculateActivityScore = (
   return contributions * 10 + proposals * 20 + votes * 5;
 };
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// GET /api/v1/daos/:daoId/governance/leaderboard
-// DAO-specific leaderboard based on activity
-// ═══════════════════════════════════════════════════════════════════════════════
 router.get('/leaderboard', async (req: GovernanceRequest, res: Response) => {
   try {
     const { daoId } = req.params as GovernanceParams;
-    const { limit = 20 } = req.query;
-    const parsedLimit = Math.min(parseInt(limit as string) || 20, 500);
-
-    const leaderboard = await getGovernanceLeaderboard(daoId, parsedLimit);
-
-    res.json({ daoId, leaderboard });
+    const { limit = 50, offset = 0 } = req.query;
+    const parsedLimit = Math.min(parseInt(limit as string) || 50, 100);
+    const parsedOffset = parseInt(offset as string) || 0;
+    const leaderboard = await getGovernanceLeaderboard(daoId, parsedLimit, parsedOffset);
+    res.json({ daoId, ...leaderboard });
   } catch (error) {
     logger.error(`Error fetching governance leaderboard for DAO ${req.params.daoId}:`, error);
     res.status(500).json({ error: 'Failed to fetch leaderboard' });
   }
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// GET /api/v1/daos/:daoId/governance/stats
-// Overall governance statistics for the DAO
-// ═══════════════════════════════════════════════════════════════════════════════
 router.get('/stats', async (req: GovernanceRequest, res: Response) => {
   try {
     const { daoId } = req.params as GovernanceParams;
-
     const stats = await getGovernanceStats(daoId);
-
-    res.json({
-      daoId,
-      stats: {
-        members: stats.totalMembers,
-        contributions: stats.totalContributions,
-        proposals: stats.totalProposals,
-        votes: stats.totalVotes,
-        totalActivityScore: stats.totalActivityScore,
-      },
-    });
+    res.json({ daoId, ...stats });
   } catch (error) {
-    logger.error(
-      `Error fetching governance stats for DAO ${req.params.daoId}:`,
-      error
-    );
+    logger.error(`Error fetching governance stats for DAO ${req.params.daoId}:`, error);
     res.status(500).json({ error: 'Failed to fetch stats' });
   }
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// GET /api/v1/daos/:daoId/governance/members/:userId/rank
-// Get user's rank and standing in the DAO
-// ═══════════════════════════════════════════════════════════════════════════════
 router.get('/members/:userId/rank', async (req: GovernanceRequest, res: Response) => {
   try {
-    const { daoId, userId: paramUserId } = req.params as GovernanceParams & { userId: string };
-
-    const user = await getGovernanceMemberRank(daoId, paramUserId);
-
-    res.json(user);
+    const { daoId, userId } = req.params as GovernanceParams & { userId: string };
+    const rank = await getGovernanceMemberRank(daoId, userId);
+    res.json({ daoId, userId, ...rank });
   } catch (error) {
-    logger.error(
-      `Error fetching rank for user ${req.params.userId} in DAO ${req.params.daoId}:`,
-      error
-    );
-    res.status(500).json({ error: 'Failed to fetch rank' });
+    logger.error(`Error fetching member rank for DAO ${req.params.daoId}:`, error);
+    res.status(500).json({ error: 'Failed to fetch member rank' });
   }
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// GET /api/v1/daos/:daoId/governance/top-contributors
-// Get top contributors by activity type
-// ═══════════════════════════════════════════════════════════════════════════════
 router.get('/top-contributors', async (req: GovernanceRequest, res: Response) => {
   try {
     const { daoId } = req.params as GovernanceParams;
     const { type = 'overall', limit = 10 } = req.query;
-
     const parsedLimit = Math.min(parseInt(limit as string) || 10, 100);
-
     const contributors = await getTopContributors(daoId, type as string, parsedLimit);
-
     res.json({ daoId, type, topContributors: contributors.topContributors });
   } catch (error) {
-    logger.error(
-      `Error fetching top contributors for DAO ${req.params.daoId}:`,
-      error
-    );
+    logger.error(`Error fetching top contributors for DAO ${req.params.daoId}:`, error);
     res.status(500).json({ error: 'Failed to fetch contributors' });
   }
 });
