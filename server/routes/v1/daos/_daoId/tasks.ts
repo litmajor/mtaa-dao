@@ -16,13 +16,15 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import { rateLimitPerUser } from '../../../../middleware/rateLimit';
-import { treasuryAdminGuard } from './treasury/security';
+import { daoMembershipGuard, treasuryAdminGuard } from './treasury/security';
 import { logConsolidatedAuditEvent } from '../../../../services/auditConsolidated';
 import { db } from '../../../../db';
 import { eq, and, desc, type SQL } from 'drizzle-orm';
 import { daoTasks } from '@shared/schema';
 
 const router = express.Router({ mergeParams: true });
+
+router.use(daoMembershipGuard);
 
 /**
  * GET /api/v1/daos/:daoId/tasks
@@ -223,6 +225,9 @@ router.patch(
 
       if (task.status !== 'claimed') {
         return res.status(409).json({ error: 'Task must be claimed before verification' });
+      }
+      if (task.claimer === userId) {
+        return res.status(403).json({ error: 'You cannot verify your own task' });
       }
 
       const [updatedTask] = await db.update(daoTasks)

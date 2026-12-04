@@ -13,7 +13,7 @@ import { db } from '../../../../../storage';
 import { eq, desc, and, sql } from 'drizzle-orm';
 import { authenticate } from '../../../../../auth';
 import { rateLimitPerUser } from '../../../../../middleware/rateLimit';
-import { treasuryAdminGuard } from './security';
+import { treasuryAdminGuard, holdAction } from './security';
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
 import { TreasuryService, type TreasuryDepositEvidence } from '../../../../../services/treasuryService';
 import treasuryConfig from '../../../../../config/treasury';
@@ -237,6 +237,11 @@ router.post(
       if (!amount || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
         return res.status(400).json({ error: 'Valid amount required' });
       }
+      if ((evidence as { kind?: unknown } | undefined)?.kind === 'internal_adjustment') {
+        return res.status(403).json({
+          error: 'Internal adjustments are disabled: one admin could create a balance without settlement',
+        });
+      }
       if (!isTreasuryDepositEvidence(evidence)) {
         return res.status(400).json({
           error: 'A completed treasury deposit requires a confirmed on-chain inflow or a documented internal adjustment',
@@ -299,6 +304,7 @@ router.post(
   '/withdraw',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Records withdrawals as completed without settling funds'),
   rateLimitPerUser('treasury-withdraw', treasuryConfig.rateLimits.withdraw.limit, treasuryConfig.rateLimits.withdraw.window),
   async (req: TreasuryRequest<{ daoId: string }, WithdrawalBody>, res: Response) => {
     try {
@@ -401,6 +407,7 @@ router.post(
   '/approve',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Approval is not scoped to the DAO and one approver can vote repeatedly'),
   rateLimitPerUser('treasury-approve', treasuryConfig.rateLimits.approve.limit, treasuryConfig.rateLimits.approve.window),
   async (req: TreasuryRequest<{ daoId: string }, ApproveWithdrawalBody>, res: Response) => {
     try {
@@ -750,6 +757,19 @@ router.post(
         return res.status(409).json({ error: 'M-Pesa receipt confirmation is required before DAO contribution approval' });
       }
 
+      if (contribution.contributorId === userId) {
+        return res.status(403).json({ error: 'You cannot approve your own contribution' });
+      }
+      const priorVote = await db.query.daoContributionApprovals.findFirst({
+        where: and(
+          eq(daoContributionApprovals.contributionId, contributionId),
+          eq(daoContributionApprovals.approverId, userId),
+        ),
+      });
+      if (priorVote) {
+        return res.status(409).json({ error: 'You have already voted on this contribution' });
+      }
+
       // Record approval
       await db.insert(daoContributionApprovals).values({
         daoId,
@@ -830,6 +850,7 @@ router.post(
   '/multisig-config',
   authenticate,
   treasuryAdminGuard,
+  holdAction('A single admin could remove multi-approval requirements'),
   rateLimitPerUser('treasury-multisig-config', treasuryConfig.rateLimits.multisigConfig.limit, treasuryConfig.rateLimits.multisigConfig.window),
   async (req: TreasuryRequest<{ daoId: string }, MultisigConfigBody>, res: Response) => {
     try {
@@ -916,6 +937,7 @@ router.post(
   '/multisig-treasury/create',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Changes treasury balances without settlement evidence'),
   rateLimitPerUser('treasury-create-multi', treasuryConfig.rateLimits.deposit.limit, treasuryConfig.rateLimits.deposit.window),
   async (req: TreasuryRequest<{ daoId: string }, MultiTreasuryCreateBody>, res: Response) => {
     try {
@@ -1049,6 +1071,7 @@ router.post(
   '/multisig-treasury/transfer',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Changes treasury balances without settlement evidence'),
   rateLimitPerUser('treasury-transfer', treasuryConfig.rateLimits.withdraw.limit, treasuryConfig.rateLimits.withdraw.window),
   async (req: TreasuryRequest<{ daoId: string }, TreasuryTransferBody>, res: Response) => {
     try {
@@ -1107,6 +1130,7 @@ router.post(
   '/multisig-treasury/rebalance',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Changes treasury balances without settlement evidence'),
   rateLimitPerUser('treasury-rebalance', treasuryConfig.rateLimits.deposit.limit, treasuryConfig.rateLimits.deposit.window),
   async (req: TreasuryRequest<{ daoId: string }, TreasuryRebalanceBody>, res: Response) => {
     try {

@@ -23,7 +23,7 @@ import type { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import { authenticate } from '../../../../../auth';
 import { rateLimitPerUser } from '../../../../../middleware/rateLimit';
-import { treasuryAdminGuard } from './security';
+import { treasuryAdminGuard, holdAction } from './security';
 import { logConsolidatedAuditEvent, type UnifiedAuditEntry } from '../../../../../services/auditConsolidated';
 import { createApprovalRequest } from '../../../../../services/multisigApprovalHandler';
 import { eq } from 'drizzle-orm';
@@ -144,6 +144,7 @@ router.post(
   '/',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Returns success without creating a vault'),
   rateLimitPerUser('treasury-vaults-create', 10, '10min'),
   async (req: Request & { body: CreateVaultBody }, res: Response) => {
     try {
@@ -287,6 +288,7 @@ router.put(
   '/:vaultId',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Returns success without updating the vault'),
   rateLimitPerUser('treasury-vaults-update', 10, '10min'),
   async (req: Request & { body: UpdateVaultBody }, res: Response) => {
     try {
@@ -341,6 +343,7 @@ router.post(
   '/:vaultId/allocate',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Vault ownership is not checked against the DAO'),
   rateLimitPerUser('treasury-vaults-allocate', 20, '10min'),
   async (req: Request & { body: AllocateVaultBody }, res: Response) => {
     try {
@@ -449,6 +452,7 @@ router.post(
   '/:vaultId/withdraw',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Records withdrawals as completed without settling funds'),
   rateLimitPerUser('treasury-vaults-withdraw', 10, '10min'),
   async (req: VaultAuthRequestWithBody<WithdrawVaultBody>, res: Response) => {
     try {
@@ -804,6 +808,7 @@ router.post(
   '/:vaultId/rebalance',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Vault ownership is not checked against the DAO'),
   rateLimitPerUser('treasury-vaults-rebalance', 5, '1hour'),
   async (req: Request & { body: RebalanceVaultBody }, res: Response) => {
     try {

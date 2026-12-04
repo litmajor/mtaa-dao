@@ -99,6 +99,7 @@ import {
   migrateFinancialReconciliationRegistry,
   rollbackFinancialReconciliationRegistry,
 } from './064-financial-reconciliation-registry';
+import { migrateP2pTransfers } from './065-p2p-transfers';
 
 export interface MigrationResult {
   success: boolean;
@@ -465,6 +466,13 @@ export async function runAllMigrations(): Promise<MigrationResult> {
       await migrateFinancialReconciliationRegistry();
     } catch (err: any) {
       errors.push(`Financial reconciliation registry migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateP2pTransfers();
+    } catch (err: any) {
+      errors.push(`P2P transfers migration failed: ${err.message}`);
       throw err;
     }
 

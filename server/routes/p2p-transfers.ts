@@ -33,7 +33,11 @@ const transferSchema = z.object({
  * Initiate a P2P transfer with KYC limit checking and balance debit/credit
  * Auth: Requires upstream isAuthenticated middleware (req.user.id must be set)
  */
-router.post('/send', isAuthenticated, requirePINVerification, checkAmountThreshold(process.env.PIN_REQUIRED_THRESHOLD || 1000), async (req: Request, res: express.Response) => {
+router.post('/send', isAuthenticated, (_req: Request, res: express.Response) => {
+  // Disabled: the handler below checks the balance outside its transaction and also
+  // posts to the ledger before rewriting both balances. Remove this gate once fixed.
+  res.status(503).json({ success: false, error: 'P2P transfers are not yet available', code: 'ACTION_DISABLED' });
+}, requirePINVerification, checkAmountThreshold(process.env.PIN_REQUIRED_THRESHOLD || 1000), async (req: Request, res: express.Response) => {
   try {
     // Auth is enforced by upstream middleware wrapper at mount point
     if (!req.user?.id) {
@@ -359,9 +363,10 @@ router.get('/history', async (req: Request, res) => {
       })),
     });
   } catch (error: any) {
+    console.error('P2P history error:', error);
     res.status(500).json({
       success: false,
-      error: error.message,
+      error: 'Failed to load history',
     });
   }
 });
@@ -418,9 +423,10 @@ router.get('/:transferId', async (req: Request, res) => {
       },
     });
   } catch (error: any) {
+    console.error('P2P transfer error:', error);
     res.status(500).json({
       success: false,
-      error: error.message,
+      error: 'Failed to load transfer',
     });
   }
 });

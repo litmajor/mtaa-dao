@@ -15,6 +15,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { selfJoinStatus } from '../../utils/daoJoinPolicy';
 import express, {type Router } from 'express';
 import type { Request, Response } from 'express';
 import { db } from '../../storage';
@@ -482,6 +483,11 @@ router.post('/:daoId/join', isAuthenticated, async (req: Request, res: Response)
       return res.status(400).json({ error: 'Already a member of this DAO' });
     }
 
+    const status = selfJoinStatus(dao);
+    if (!status) {
+      return res.status(403).json({ error: 'This DAO is invite-only' });
+    }
+
     // Add user as member
     const [newMembership] = await db
       .insert(daoMemberships)
@@ -490,7 +496,7 @@ router.post('/:daoId/join', isAuthenticated, async (req: Request, res: Response)
         userId,
         role: 'member',
         joinedAt: new Date(),
-        status: 'approved',
+        status,
       })
       .returning();
 
@@ -498,7 +504,7 @@ router.post('/:daoId/join', isAuthenticated, async (req: Request, res: Response)
 
     res.status(201).json({
       success: true,
-      message: 'Successfully joined the DAO',
+      message: status === 'pending' ? 'Join request submitted for approval' : 'Successfully joined the DAO',
       data: newMembership,
     });
   } catch (error: any) {
@@ -550,6 +556,10 @@ router.post('/:daoId/leave', isAuthenticated, async (req: Request, res: Response
 
     if (!membership) {
       return res.status(400).json({ error: 'Not a member of this DAO' });
+    }
+
+    if (membership.isBanned) {
+      return res.status(403).json({ error: 'Banned members cannot leave and rejoin' });
     }
 
     // Remove membership
