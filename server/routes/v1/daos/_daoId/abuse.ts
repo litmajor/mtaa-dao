@@ -22,8 +22,11 @@ import express from 'express';
 import type { Request, Response, Router } from 'express';
 import { daoAbusePreventionService } from '../../../../services/daoAbusePreventionService';
 import { logger } from '../../../../utils/logger';
+import { requireDAOMembership } from '../../../../middleware/daoMembershipValidator';
 
 const router: Router = express.Router({ mergeParams: true });
+router.use(requireDAOMembership);
+
 
 // Helper to get daoId from params
 function getDaoId(req: Request): string {
@@ -35,9 +38,9 @@ function getUserId(req: Request): string | null {
   return req.user?.id || null;
 }
 
-// ════════════════════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════════════
 // ELIGIBILITY & STATUS
-// ════════════════════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════════════
 
 /**
  * GET /api/v1/daos/:daoId/abuse/eligibility
@@ -94,9 +97,9 @@ router.get('/history', async (req: Request, res: Response) => {
   }
 });
 
-// ════════════════════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════════════
 // VERIFICATION & NFT
-// ════════════════════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════════════
 
 /**
  * POST /api/v1/daos/:daoId/abuse/verify
