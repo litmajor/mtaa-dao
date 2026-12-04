@@ -10,6 +10,15 @@ import { and, eq } from 'drizzle-orm';
 import { daoMemberships } from '@shared/schema';
 import { db } from '../../../../../db';
 
+async function findActiveMembership(daoId: string, userId: string) {
+  const [membership] = await db
+    .select({ role: daoMemberships.role, status: daoMemberships.status, isBanned: daoMemberships.isBanned })
+    .from(daoMemberships)
+    .where(and(eq(daoMemberships.daoId, daoId), eq(daoMemberships.userId, userId)))
+    .limit(1);
+  return membership && membership.status === 'approved' && !membership.isBanned ? membership : null;
+}
+
 /**
  * Middleware: Verify user is authenticated DAO member
  * 
@@ -39,13 +48,9 @@ export async function daoMembershipGuard(
       });
     }
 
-    const [membership] = await db
-      .select({ status: daoMemberships.status, isBanned: daoMemberships.isBanned })
-      .from(daoMemberships)
-      .where(and(eq(daoMemberships.daoId, daoId), eq(daoMemberships.userId, userId)))
-      .limit(1);
+    const membership = await findActiveMembership(daoId, userId);
 
-    if (!membership || membership.status !== 'approved' || membership.isBanned) {
+    if (!membership) {
       return res.status(403).json({
         success: false,
         error: 'Approved, active DAO membership required'
@@ -56,11 +61,11 @@ export async function daoMembershipGuard(
     (req as any).daoMembership = {
       daoId,
       userId,
-      role: (req as any).user?.role || 'member',
+      role: membership.role || 'member',
       verified: true,
     };
     (req as any).dao = { id: daoId };
-    
+
     next();
   } catch (error) {
     console.error('[Treasury] DAO membership verification error:', error);
@@ -88,23 +93,25 @@ export async function treasuryAdminGuard(
   next: NextFunction
 ) {
   try {
-    const membership = (req as any).daoMembership;
-    
-    if (!membership) {
-      return res.status(401).json({ 
+    const { daoId } = req.params;
+    const userId = (req as any).user?.id;
+
+    if (!userId || !daoId) {
+      return res.status(401).json({
         success: false,
-        error: 'Membership verification required' 
+        error: 'Authentication required'
       });
     }
 
-    const role = (membership.role?.toLowerCase() || '').trim();
-    
+    // Looked up here so the guard holds even where daoMembershipGuard is not mounted.
+    const membership = await findActiveMembership(daoId, userId);
+    const role = (membership?.role || '').toLowerCase().trim();
+
     // Only admin and elder can approve/execute treasury operations
     if (role !== 'admin' && role !== 'elder') {
       return res.status(403).json({
         success: false,
         error: 'Forbidden: Only DAO admins/elders can execute treasury operations',
-        yourRole: membership.role,
         requiredRoles: ['admin', 'elder']
       });
     }
@@ -112,11 +119,26 @@ export async function treasuryAdminGuard(
     next();
   } catch (error) {
     console.error('[Treasury] Admin guard verification error:', error);
-    res.status(500).json({ 
+    res.status(500).json({
       success: false,
-      error: 'Failed to verify admin privileges' 
+      error: 'Failed to verify admin privileges'
     });
   }
+}
+
+/**
+ * Keeps a write action closed until its handler is safe to run.
+ * Place after the authorization guard.
+ */
+export function holdAction(reason: string) {
+  return (_req: Request, res: Response) => {
+    res.status(503).json({
+      success: false,
+      error: 'This action is disabled pending a safety fix',
+      code: 'ACTION_DISABLED',
+      reason
+    });
+  };
 }
 
 /**

@@ -16,7 +16,7 @@
 import express, { type Request, type Response } from 'express';
 import { authenticate } from '../../../../../auth';
 import { rateLimitPerUser } from '../../../../../middleware/rateLimit';
-import { treasuryAdminGuard } from './security';
+import { treasuryAdminGuard, holdAction } from './security';
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
 
 const router = express.Router({ mergeParams: true });
@@ -219,6 +219,7 @@ router.post(
   '/optimize/apply',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Returns success without applying anything'),
   rateLimitPerUser('treasury-optimize-apply', 5, '1hour'),
   async (req: Request, res: Response) => {
     try {

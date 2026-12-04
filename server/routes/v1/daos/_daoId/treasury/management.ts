@@ -12,7 +12,7 @@
 import express, { type Request, type Response } from 'express';
 import { authenticate } from '../../../../../auth';
 import { rateLimitPerUser } from '../../../../../middleware/rateLimit';
-import { treasuryAdminGuard } from './security';
+import { treasuryAdminGuard, holdAction } from './security';
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
 
 const router = express.Router({ mergeParams: true });
@@ -103,6 +103,7 @@ router.post(
   '/whitelist/:entryId/approve',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Returns success without saving the approval'),
   rateLimitPerUser('treasury-whitelist-approve', 20, '10min'),
   async (req: Request, res: Response) => {
     try {
@@ -180,6 +181,7 @@ router.put(
   '/limits',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Returns success without saving the limits'),
   rateLimitPerUser('treasury-limits-update', 5, '1hour'),
   async (req: Request, res: Response) => {
     try {

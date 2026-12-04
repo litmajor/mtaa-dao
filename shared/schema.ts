@@ -4901,6 +4901,7 @@ export * from './vestingSchema';
 // messageReactionsSchema merged into this file (message_reactions now defined above)
 export * from './kycSchema';
 export * from './accountSchema';
+export * from './p2pTransferSchema';
 export * from './transactionFlowSchema';
 export * from './escrowSchema';
 export * from './invoiceSchema';

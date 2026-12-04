@@ -13,7 +13,7 @@
 import express, { type Request, type Response } from 'express';
 import { authenticate } from '../../../../../auth';
 import { rateLimitPerUser } from '../../../../../middleware/rateLimit';
-import { treasuryAdminGuard } from './security';
+import { treasuryAdminGuard, holdAction } from './security';
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
 
 const router = express.Router({ mergeParams: true });
@@ -65,6 +65,7 @@ router.post(
   '/config',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Returns success without saving the configuration'),
   rateLimitPerUser('treasury-multisig-config-set', 5, '1hour'),
   async (req: Request, res: Response) => {
     try {
@@ -163,6 +164,7 @@ router.post(
   '/approvals/:approvalId/sign',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Reports an approval without verifying or saving a signature'),
   rateLimitPerUser('treasury-multisig-sign', 20, '5min'),
   async (req: Request, res: Response) => {
     try {
@@ -259,6 +261,7 @@ router.delete(
   '/signers/:signerId',
   authenticate,
   treasuryAdminGuard,
+  holdAction('Reports removal without removing the signer'),
   rateLimitPerUser('treasury-multisig-signers-delete', 5, '1hour'),
   async (req: Request, res: Response) => {
     try {
