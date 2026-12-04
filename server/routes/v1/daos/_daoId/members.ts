@@ -540,6 +540,48 @@ router.delete('/invites/:inviteId', async (req: MembersRequest, res: Response) =
 // ════════════════════════════════════════════════════════════════════════════════
 
 /**
+ * PATCH /api/v1/daos/:daoId/members/:userId/approve | reject
+ * Decide a pending join request (approved admins and elders only)
+ */
+for (const [action, outcome] of [['approve', 'approved'], ['reject', 'rejected']] as const) {
+  router.patch(`/:userId/${action}`, async (req: MembersRequest, res: Response) => {
+    try {
+      const { daoId, userId } = req.params as MembersParams & { userId: string };
+      const requesterId = getUserId(req);
+      if (!requesterId) {
+        return res.status(401).json({ error: 'User not authenticated' });
+      }
+
+      const [requester] = await db.select()
+        .from(daoMemberships)
+        .where(and(eq(daoMemberships.daoId, daoId), eq(daoMemberships.userId, requesterId)))
+        .limit(1);
+      if (!requester || requester.status !== 'approved' || requester.isBanned ||
+          !['admin', 'elder'].includes(requester.role || '')) {
+        return res.status(403).json({ error: 'Only DAO admins or elders can decide join requests' });
+      }
+
+      const [updated] = await db.update(daoMemberships)
+        .set({ status: outcome, updatedAt: new Date() })
+        .where(and(
+          eq(daoMemberships.daoId, daoId),
+          eq(daoMemberships.userId, userId),
+          eq(daoMemberships.status, 'pending'),
+        ))
+        .returning();
+      if (!updated) {
+        return res.status(404).json({ error: 'No pending request for this user' });
+      }
+
+      res.json({ success: true, data: updated });
+    } catch (error: any) {
+      logger.error(`Error deciding join request:`, error);
+      res.status(500).json({ success: false, error: 'Failed to update join request' });
+    }
+  });
+}
+
+/**
  * PATCH /api/v1/daos/:daoId/members/:userId/role
  * Update member role (admin only)
  */
