@@ -1,3 +1,4 @@
+import { resolveUserRef } from '../utils/resolveUserRef';
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
@@ -6,7 +7,6 @@ import {
   daoMemberships,
   vaults, 
   loanFacilities,
-  users,
   wallets,
   multisigWallets,
   multisigSigners,
@@ -60,9 +60,10 @@ export interface DaoDeployRequest {
     rotationFrequency?: string;
     rotationContributionAmountKes?: number;
   };
-  founderWallet: string;
+  /** Optional. The founder is the signed-in user, not this value. */
+  founderWallet?: string;
   invitedMembers: string[];
-  /** Wallet addresses or UUIDs of elders/trustees */
+  /** Elders/trustees: user ID, wallet address, email, phone or username */
   selectedElders: string[];
   multisig?: {
     enabled?: boolean;
@@ -233,28 +234,42 @@ function formatErrorMeta(err: unknown): Record<string, unknown> {
 // ── Main handler ──────────────────────────────────────────────────────────────
 
 export async function daoDeployHandler(req: Request, res: Response) {
-  const { daoData, founderWallet, invitedMembers, selectedElders } =
+  const { daoData, invitedMembers, selectedElders } =
     req.body as DaoDeployRequest;
 
   try {
-    logger.info(`Creating DAO: "${daoData.name}" for founder: ${founderWallet}`);
+    // The founder is whoever is signed in. Never take identity from the body.
+    const founderId: string | undefined = (req as any).user?.id;
+    if (!founderId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
 
     // ── 1. Validate inputs ──────────────────────────────────────────────────
 
-    if (!founderWallet || !isAddress(founderWallet)) {
-      return res.status(400).json({ error: 'Invalid founder wallet address' });
+    if (!daoData?.name || !daoData?.daoType) {
+      return res.status(400).json({ error: 'daoData.name and daoData.daoType are required' });
     }
+
+    const founder = await resolveUserRef(founderId);
+    if (!founder || founder.id !== founderId) {
+      return res.status(401).json({ error: 'Signed-in account not found' });
+    }
+
+    logger.info(`Creating DAO: "${daoData.name}" for founder: ${founderId}`);
 
     // Normalize DAO type early — used in all subsequent logic
     const daoType = normalizeType(daoData.daoType);
 
-    // Tier check
-    const userProfile = await db.query.users.findFirst({
-      where: eq(users.id, founderWallet),
-    });
     // NOTE: DAO type tier gating removed per pricing.md § 3, § 7.
     // No DAO type requires subscription tier to be created.
     // Feature gating (if any) belongs in subscription upsell flow, not creation path.
+
+    const clientContractAddress = (req.body as any)?.multisig?.contractAddress;
+    if (clientContractAddress && !isAddress(clientContractAddress)) {
+      return res.status(400).json({
+        error: `Invalid multisig contractAddress: ${clientContractAddress}`,
+      });
+    }
 
     // Elder validation
     if (!selectedElders || selectedElders.length < 1) {
@@ -263,22 +278,39 @@ export async function daoDeployHandler(req: Request, res: Response) {
       });
     }
 
-    for (const elder of selectedElders) {
-      const validFormat =
-        isAddress(elder) || /^[a-f0-9-]{36}$/.test(elder);
-      if (!validFormat) {
-        return res.status(400).json({ error: `Invalid elder format: ${elder}` });
+    // ── Resolve everyone to existing accounts BEFORE creating anything
+    const unresolved: string[] = [];
+    const seen = new Set<string>([founderId]);
+    const resolveAll = async (refs: string[]) => {
+      const people: Array<{ ref: string; user: NonNullable<Awaited<ReturnType<typeof resolveUserRef>>> }> = [];
+      for (const ref of refs) {
+        const user = await resolveUserRef(ref);
+        if (!user) {
+          unresolved.push(ref);
+        } else if (!seen.has(user.id)) {
+          seen.add(user.id);
+          people.push({ ref, user });
+        }
       }
+      return people;
+    };
+    const elders = await resolveAll(selectedElders);
+    const members = await resolveAll(invitedMembers || []);
+
+    if (unresolved.length > 0) {
+      return res.status(400).json({
+        error: `No account found for: ${unresolved.join(', ')}. Each person needs to sign up before they can be added.`,
+        unresolved,
+      });
+    }
+    if (elders.length < 1) {
+      return res.status(400).json({ error: 'Choose at least 1 elder other than yourself' });
     }
 
-    // Build final signer list: founder always first, deduped, max 5
-    const signers = Array.from(
-      new Set([founderWallet, ...selectedElders])
-    ).slice(0, 5);
-
-    if (signers.length > 5) {
-      return res.status(400).json({ error: 'Maximum 5 signers allowed' });
-    }
+    // Signer list: founder always first, max 5
+    const signerUsers = [founder, ...elders.map((e) => e.user)].slice(0, 5);
+    const signers = signerUsers.map((u) => u.id);
+    const signerRefs = [founderId, ...elders.map((e) => e.ref)].slice(0, 5);
 
     // ── 2. Resolve treasury config ──────────────────────────────────────────
 
@@ -292,28 +324,6 @@ export async function daoDeployHandler(req: Request, res: Response) {
       2,
       Math.min(treasuryConfig.requiredSignatures, signers.length)
     );
-
-    // ── Resolve signers to existing users BEFORE creating DAO
-    const unresolvedSigners: string[] = [];
-    const resolvedSigners: Array<{ original: string; user: any | null }> = [];
-    for (const s of signers) {
-      let resolvedUser: any = null;
-      if (/^[0-9a-fA-F-]{36}$/.test(s) || /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/.test(s)) {
-        resolvedUser = await db.query.users.findFirst({ where: eq(users.id, s) });
-      }
-      if (!resolvedUser && isAddress(s)) {
-        resolvedUser = await db.query.users.findFirst({ where: eq(users.walletAddress, s) });
-      }
-      if (!resolvedUser) {
-        resolvedUser = await db.query.users.findFirst({ where: eq(users.username, s) });
-      }
-      if (!resolvedUser) unresolvedSigners.push(s);
-      resolvedSigners.push({ original: s, user: resolvedUser });
-    }
-
-    if (unresolvedSigners.length > 0) {
-      return res.status(400).json({ error: 'Unresolved signers. Create or reference existing users for these signers before creating the DAO.', unresolved: unresolvedSigners });
-    }
 
     // ── 3. Duration / rotation ──────────────────────────────────────────────
 
@@ -353,16 +363,63 @@ export async function daoDeployHandler(req: Request, res: Response) {
     }
 
     const daoId = uuidv4();
+
+    // Work out memberships up front so they can be written with the DAO row.
+    const now = new Date();
+    const membershipRows: Array<Record<string, unknown>> = [{
+      userId: founderId,
+      daoId,
+      role: 'admin',
+      status: 'approved',
+      isAdmin: true,
+      isElder: true,
+      canInitiateWithdrawal: true,
+      canApproveWithdrawal: true,
+      joinedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    }];
+    for (const [role, people] of [['elder', elders], ['member', members]] as const) {
+      for (const { ref, user } of people) {
+        const ruleResult = await evaluateMemberCreationRules(daoId, {
+          memberAddress: ref,
+          role,
+          joinedAt: now,
+        });
+        if (!ruleResult.approved) {
+          logger.warn(`${role} rejected by rules: ${user.id} — ${formatRuleRejectionMessage(ruleResult.results)}`);
+          logRuleEvaluation(daoId, 'member_create', user.id, ruleResult.results);
+          continue;
+        }
+        membershipRows.push({
+          userId: user.id,
+          daoId,
+          role,
+          status: 'pending',
+          isAdmin: false,
+          isElder: role === 'elder',
+          canInitiateWithdrawal: false,
+          canApproveWithdrawal: role === 'elder',
+          joinedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        });
+        if (role === 'elder') logRuleEvaluation(daoId, 'member_create', user.id, ruleResult.results);
+      }
+    }
+
     let dao: any;
     try {
-      const resDao = await db
+      // A DAO must never exist without its administrator.
+      dao = await db.transaction(async (tx) => {
+      const resDao = await tx
         .insert(daos)
         .values({
           id: daoId,
           name: daoData.name,
           description: daoData.description || '',
-          creatorId: founderWallet,
-          founderId: founderWallet,
+          creatorId: founderId,
+          founderId: founderId,
           daoType,
           access: 'public',
           memberCount: signers.length,
@@ -411,8 +468,10 @@ export async function daoDeployHandler(req: Request, res: Response) {
         } as any)
         .returning();
 
-      dao = resDao[0];
-      logger.info(`DAO DB record created: ${dao.id}`);
+      await tx.insert(daoMemberships).values(membershipRows as any);
+      return resDao[0];
+      });
+      logger.info(`DAO DB record created with ${membershipRows.length} memberships: ${dao.id}`);
     } catch (err: any) {
       // Postgres unique violation
       const msg = String(err?.message || err || '');
@@ -432,28 +491,30 @@ export async function daoDeployHandler(req: Request, res: Response) {
     if (referrerId) {
       try {
         // Use daoId as escrowId surrogate for referral registration
-        await registerEscrowReferral(referrerId, founderWallet, dao.id);
-        logger.info(`Referral registered: ${referrerId} -> ${founderWallet}`);
+        await registerEscrowReferral(referrerId, founderId, dao.id);
+        logger.info(`Referral registered: ${referrerId} -> ${founderId}`);
       } catch (err) {
         logger.warn('Referral registration failed', formatErrorMeta(err));
       }
     }
 
     // If client provided a pre-deployed contract address, use it directly
-    const clientContractAddress = req.body?.multisig?.contractAddress;
     if (clientContractAddress) {
-      if (!isAddress(clientContractAddress)) {
-        return res.status(400).json({
-          error: `Invalid multisig contractAddress: ${clientContractAddress}`,
-        });
-      }
       treasuryAddress = clientContractAddress;
       logger.info(`Using client-provided treasury address: ${treasuryAddress}`);
     } else {
       // Primary path: deploy via ChamaTreasuryFactory
       const factoryConfigured = !!process.env.CHAMA_FACTORY_CONTRACT_ADDRESS;
+      const signerWallets = signerUsers
+        .map((u) => u.walletAddress)
+        .filter((w): w is string => !!w && isAddress(w));
 
-      if (factoryConfigured) {
+      if (factoryConfigured && signerWallets.length < signerUsers.length) {
+        logger.warn(
+          `Skipping on-chain ChamaTreasury deployment: ${signerUsers.length - signerWallets.length} ` +
+          `signer(s) have no linked wallet yet. DAO ${dao.id} will use the off-chain ledger.`
+        );
+      } else if (factoryConfigured) {
         try {
           const signerNames = signers.map((s, i) =>
             i === 0 ? 'Founder' : `Elder ${i}`
@@ -463,7 +524,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
           const result = await deployer.deployTreasury({
             chamaName: daoData.name,
             daoId: dao.id,
-            signers,
+            signers: signerWallets,
             signerNames,
             requiredSignatures,
             daoType: daoType as DaoTypeKey,
@@ -595,7 +656,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
     const [daoWallet] = await db
       .insert(wallets)
       .values({
-        userId: founderWallet,
+        userId: founderId,
         daoId: dao.id,
         currency: treasuryType === 'dual' ? 'CELO' : 'cUSD',
         address: resolvedTreasuryAddress,
@@ -627,13 +688,13 @@ export async function daoDeployHandler(req: Request, res: Response) {
       } as any)
       .returning();
 
-    // Signer records — use previously resolved signers (we required all to resolve before creating DAO)
-    for (let i = 0; i < resolvedSigners.length; i++) {
-      const entry = resolvedSigners[i];
+    // Signer records. signerAddress falls back to the user ID until a wallet is linked.
+    for (let i = 0; i < signerUsers.length; i++) {
+      const signer = signerUsers[i];
       await db.insert(multisigSigners).values({
         multisigWalletId: multisig.id,
-        signerAddress: entry.original,
-        userId: entry.user ? entry.user.id : null,
+        signerAddress: signer.walletAddress || signer.id,
+        userId: signer.id,
         signerIndex: i,
         role: i === 0 ? 'lead_signer' : 'signer',
         isActive: true,
@@ -727,95 +788,6 @@ export async function daoDeployHandler(req: Request, res: Response) {
       }
     }
 
-    // ── 8. Create memberships ───────────────────────────────────────────────
-
-    // Founder — always elder, always approved
-    await db.insert(daoMemberships).values({
-      userId: founderWallet,
-      daoId: dao.id,
-      role: 'elder',
-      status: 'approved',
-      isAdmin: true,
-      isElder: true,
-      canInitiateWithdrawal: true,
-      canApproveWithdrawal: true,
-      joinedAt: new Date(),
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-
-    // Selected elders (excluding founder)
-    for (const elder of selectedElders) {
-      if (elder === founderWallet) continue;
-
-      const ruleResult = await evaluateMemberCreationRules(dao.id, {
-        memberAddress: elder,
-        role: 'elder',
-        joinedAt: new Date(),
-      });
-
-      if (!ruleResult.approved) {
-        logger.warn(
-          `Elder rejected by rules: ${elder} — ` +
-          formatRuleRejectionMessage(ruleResult.results)
-        );
-        logRuleEvaluation(dao.id, 'member_create', elder, ruleResult.results);
-        continue;
-      }
-
-      await db.insert(daoMemberships).values({
-        userId: elder,
-        daoId: dao.id,
-        role: 'elder',
-        status: 'pending',
-        isAdmin: false,
-        isElder: true,
-        canInitiateWithdrawal: false,
-        canApproveWithdrawal: true,
-        joinedAt: new Date(),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-
-      logRuleEvaluation(dao.id, 'member_create', elder, ruleResult.results);
-    }
-
-    // Regular invited members
-    for (const member of invitedMembers || []) {
-      if (signers.includes(member)) continue; // already an elder
-
-      const ruleResult = await evaluateMemberCreationRules(dao.id, {
-        memberAddress: member,
-        role: 'member',
-        joinedAt: new Date(),
-      });
-
-      if (!ruleResult.approved) {
-        logger.warn(
-          `Member rejected by rules: ${member} — ` +
-          formatRuleRejectionMessage(ruleResult.results)
-        );
-        logRuleEvaluation(dao.id, 'member_create', member, ruleResult.results);
-        continue;
-      }
-
-      await db.insert(daoMemberships).values({
-        userId: member,
-        daoId: dao.id,
-        role: 'member',
-        status: 'pending',
-        isAdmin: false,
-        isElder: false,
-        canInitiateWithdrawal: false,
-        canApproveWithdrawal: false,
-        joinedAt: new Date(),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-    }
-
-    logger.info(`Memberships created for DAO: ${dao.id}`);
-
     // ── 9. Respond ──────────────────────────────────────────────────────────
 
     return res.status(201).json({
@@ -834,8 +806,8 @@ export async function daoDeployHandler(req: Request, res: Response) {
         vaultId: vault.id,
         withdrawalMode: treasuryConfig.withdrawalMode,
         durationModel,
-        signers: signers.map((s, i) => ({
-          address: s,
+        signers: signerRefs.map((ref, i) => ({
+          address: ref,
           role: i === 0 ? 'founder' : 'elder',
         })),
         requiredSignatures,

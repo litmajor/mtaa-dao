@@ -765,8 +765,9 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
   });
   
   // Backwards compatibility (deprecated alias)
-  app.post('/api/dao-deploy', isAuthenticated, async (req, res, next) => {
+  app.post('/api/dao-deploy', isAuthenticated, validate({ body: daoDeploySchema }), async (req, res, next) => {
     try {
+      req.body = sanitizeObject(req.body);
       res.set('X-Deprecated', 'true');
       res.set('X-Redirect-To', '/api/dao/deploy');
       await daoDeployHandler(req, res);
@@ -871,7 +872,10 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
 
       const checkoutRequestId = stkData?.CheckoutRequestID;
       const reference = `SPAWN-${Date.now()}-${founderWallet.slice(2, 8)}`;
-      const userId = (req as RequestWithUser).user?.id || founderWallet;
+      const userId = (req as RequestWithUser).user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
 
       // Persist the pending payment with full DAO creation payload embedded via CommandBus
       const { commandBus } = await import('./domain/setup');

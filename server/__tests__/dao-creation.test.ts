@@ -66,8 +66,8 @@ describe('Tier 3: DAO Creation', () => {
     } as any);
 
     // Simulate concurrent processing using idempotency manager
-    const req1 = { body: reqData, headers: { 'idempotency-key': idempotencyKey } } as unknown as Request;
-    const req2 = { body: reqData, headers: { 'idempotency-key': idempotencyKey } } as unknown as Request;
+    const req1 = { body: reqData, user: { id: founderWallet }, headers: { 'idempotency-key': idempotencyKey } } as unknown as Request;
+    const req2 = { body: reqData, user: { id: founderWallet }, headers: { 'idempotency-key': idempotencyKey } } as unknown as Request;
     const res1 = mockResponse();
     const res2 = mockResponse();
 
@@ -128,8 +128,8 @@ describe('Tier 3: DAO Creation', () => {
     } as any);
 
     // No idempotency key, relying on DB unique constraints on name/slug
-    const req1 = { body: reqData, headers: {} } as unknown as Request;
-    const req2 = { body: reqData, headers: {} } as unknown as Request;
+    const req1 = { body: reqData, user: { id: founderWallet }, headers: {} } as unknown as Request;
+    const req2 = { body: reqData, user: { id: founderWallet }, headers: {} } as unknown as Request;
     const res1 = mockResponse();
     const res2 = mockResponse();
 
@@ -182,7 +182,7 @@ describe('Tier 3: DAO Creation', () => {
       },
     ] as any);
 
-    const req = { body: reqData, headers: {} } as unknown as Request;
+    const req = { body: reqData, user: { id: founderWallet }, headers: {} } as unknown as Request;
     const res = mockResponse();
 
     await daoDeployHandler(req, res);

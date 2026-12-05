@@ -45,7 +45,8 @@ export class AuthApiError extends Error {
 async function responseError(response: Response): Promise<AuthApiError> {
   const payload = await response.json().catch(() => undefined) as AuthResponse | undefined;
   return new AuthApiError(
-    payload?.error?.message || `HTTP ${response.status}`,
+    // Many endpoints send `error` as a plain string rather than an object.
+    (typeof payload?.error === 'string' ? payload.error : payload?.error?.message) || `HTTP ${response.status}`,
     payload?.error?.code,
     response.status,
   );
