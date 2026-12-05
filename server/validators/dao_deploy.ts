@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 const ethAddress = z.string().regex(/^0x[a-fA-F0-9]{40}$/, 'Invalid Ethereum address');
 const uuidOrAddress = z.union([ethAddress, z.string().uuid()]);
+// A person: user ID, wallet address, email, phone number or username.
+const userRef = z.string().trim().min(1).max(200);
 
 export const daoDataSchema = z.object({
   name: z.string().min(1).max(200),
@@ -19,9 +21,11 @@ export const daoDataSchema = z.object({
 
 export const daoDeploySchema = z.object({
   daoData: daoDataSchema,
-  founderWallet: uuidOrAddress,
-  invitedMembers: z.array(uuidOrAddress).optional(),
-  selectedElders: z.array(uuidOrAddress).min(1),
+  // The founder is always the signed-in user. A wallet is optional and can be
+  // linked to the profile later.
+  founderWallet: z.string().max(200).optional(),
+  invitedMembers: z.array(userRef).max(500).optional(),
+  selectedElders: z.array(userRef).min(1).max(20),
   multisig: z
     .object({
       enabled: z.boolean().optional(),

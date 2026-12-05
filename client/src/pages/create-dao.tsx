@@ -37,6 +37,7 @@ import MultisigManager from '@/components/multisig/MultisigManager';
 import { useToast } from '@/hooks/use-toast';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { authClient } from '@/utils/authClient';
+import { useAuth } from '@/hooks/useAuth';
 
 // Fallback lightweight icon components (emoji) to avoid build failures during onboarding edits.
 const Icon = ({ children, className }: any) => <span className={className} aria-hidden>{children}</span>;
@@ -180,7 +181,10 @@ const CreateDAOFlowContent: React.FC = () => {
   const [showExplainer, setShowExplainer] = useState(true);
   const [currentStep, setCurrentStep] = useState(1);
   const [isDeploying, setIsDeploying] = useState(false);
-  const { address: walletAddress, isConnected } = useWallet();
+  const { address: walletAddress } = useWallet();
+  const { user } = useAuth();
+  // A wallet is optional: without one the founder is identified by account ID.
+  const founderRef: string = walletAddress || (user?.id ? String(user.id) : '');
   
   // Initialize treasury hook
   const {
@@ -224,18 +228,18 @@ const CreateDAOFlowContent: React.FC = () => {
   const { isValid: isStepValid, errors: validationErrors } = useStepValidation(currentStep, daoData);
 
   useEffect(() => {
-    if (walletAddress) {
+    if (founderRef) {
       setDaoData(prev => ({
         ...prev,
-        founderWallet: walletAddress,
+        founderWallet: walletAddress || '',
         members: prev.members.length === 0
-          ? [{ address: walletAddress, role: 'governor', name: 'You (Founder)' }]
+          ? [{ address: founderRef, role: 'governor', name: 'You (Founder)' }]
           : prev.members.map((m, i) =>
-              i === 0 ? { ...(m as Member), address: walletAddress } : m as Member
+              i === 0 ? { ...(m as Member), address: founderRef } : m as Member
             )
       }));
     }
-  }, [walletAddress]);
+  }, [founderRef, walletAddress]);
 
   const [newMember, setNewMember] = useState({ address: '', role: 'member', name: '' });
   const [newMultisigSigner, setNewMultisigSigner] = useState('');
@@ -400,7 +404,7 @@ const CreateDAOFlowContent: React.FC = () => {
     queryFn: async () => {
       return await authClient.get('/api/user/subscription');
     },
-    enabled: isConnected, // Only fetch if wallet is connected
+    enabled: !!user,
     staleTime: 1000 * 60 * 5, // Cache for 5 minutes
   });
 
@@ -569,12 +573,12 @@ const CreateDAOFlowContent: React.FC = () => {
   // Pre-populate multisig signers when multisig is enabled
   useEffect(() => {
     if (daoData.enableMultisig && (!daoData.multisigSigners || daoData.multisigSigners.length === 0)) {
-      const founders = [walletAddress || ''];
+      const founders = [founderRef];
       const elders = daoData.selectedElders || [];
       const unique = Array.from(new Set([...founders.filter(Boolean), ...elders]));
       setDaoData(prev => ({ ...prev, multisigSigners: unique, multisigRequiredSignatures: Math.max(2, Math.min(prev.multisigRequiredSignatures || 2, unique.length)) }));
     }
-  }, [daoData.enableMultisig, daoData.selectedElders, walletAddress]);
+  }, [daoData.enableMultisig, daoData.selectedElders, founderRef]);
 
   // Initialize treasury when DAO type is selected
   useEffect(() => {
@@ -769,8 +773,8 @@ const CreateDAOFlowContent: React.FC = () => {
         return;
       }
 
-      if (!walletAddress || !isConnected) {
-        alert('Please connect your wallet before deploying.');
+      if (!founderRef) {
+        alert('Please sign in before creating a group.');
         setIsDeploying(false);
         return;
       }
@@ -785,7 +789,7 @@ const CreateDAOFlowContent: React.FC = () => {
 
       // Extract invited members (exclude founder)
       const invitedMembers = daoData.members
-        .filter(m => m.address !== walletAddress)
+        .filter(m => m.address !== founderRef)
         .map(m => m.address);
 
       // NOTE: DAO type tier gating removed per pricing.md § 3, § 7.
@@ -810,7 +814,7 @@ const CreateDAOFlowContent: React.FC = () => {
               ? Number(daoData.rotationContributionAmountKes)
               : undefined
           },
-          founderWallet: walletAddress,
+          founderWallet: walletAddress || undefined,
           invitedMembers: invitedMembers,
           selectedElders: daoData.selectedElders,
           multisig: {
@@ -833,7 +837,7 @@ const CreateDAOFlowContent: React.FC = () => {
       }
     } catch (err) {
       console.error('Deployment error:', err);
-      alert('Failed to deploy DAO. Please try again.');
+      alert(err instanceof Error && err.message ? `Failed to create DAO: ${err.message}` : 'Failed to create DAO. Please try again.');
     }
     setIsDeploying(false);
   };
@@ -1142,7 +1146,7 @@ const CreateDAOFlowContent: React.FC = () => {
   // Step 3 - Select Elders (Trustees)
   const renderElderSelection = () => {
     // Get members excluding founder for elder selection
-    const selectableMembers = daoData.members.filter(m => m.address !== walletAddress);
+    const selectableMembers = daoData.members.filter(m => m.address !== founderRef);
     const minElders = daoData.daoType === 'shortTerm' || daoData.daoType === 'free' ? 1 : 2;
     const maxElders = daoData.daoType === 'shortTerm' || daoData.daoType === 'free' ? 3 : 5;
     const isElderValid = daoData.selectedElders.length >= minElders && daoData.selectedElders.length <= maxElders;

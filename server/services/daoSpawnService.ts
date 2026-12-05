@@ -172,7 +172,7 @@ export async function triggerDAOSpawnFromPayment(txReference: string): Promise<v
     logger.info(`[DAOSpawn] paySpawnFee tx: ${spawnTx}`);
 
     // 4. Synthesize a pseudo-request object and call the DAO deploy handler
-    const daoResult = await deployDAOInternal(pendingDaoData);
+    const daoResult = await deployDAOInternal(pendingDaoData, txRecord.userId);
     const daoId = daoResult?.daoId;
     logger.info(`[DAOSpawn] DAO deployed: ${daoId}`);
 
@@ -299,12 +299,16 @@ async function callPaySpawnFee(
 /**
  * Internally invoke the DAO deploy handler using stored pending data.
  */
-async function deployDAOInternal(pendingDaoData: DaoDeployRequest): Promise<{ daoId: string }> {
+async function deployDAOInternal(
+  pendingDaoData: DaoDeployRequest,
+  founderUserId: string | null,
+): Promise<{ daoId: string }> {
   return new Promise((resolve, reject) => {
     // Synthetic Express-like request/response pair
     const req: any = {
       body: pendingDaoData,
-      user: { id: pendingDaoData.founderWallet },
+      // The founder is the account that initiated (and owns) the payment.
+      user: { id: founderUserId },
     };
     const res: any = {
       status(code: number) {

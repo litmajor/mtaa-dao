@@ -37,4 +37,11 @@ describe('DAO deployment validation', () => {
       },
     }).success).toBe(false);
   });
+
+  it('accepts a founder with no wallet and elders named by phone', () => {
+    expect(daoDeploySchema.safeParse({
+      daoData: { name: 'Weekly Chama', daoType: 'savings' },
+      selectedElders: ['+254712345678'],
+    }).success).toBe(true);
+  });
 });
