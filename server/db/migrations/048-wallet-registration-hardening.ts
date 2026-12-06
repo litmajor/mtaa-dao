@@ -16,7 +16,7 @@ export async function migrateWalletRegistrationHardening(): Promise<void> {
         IF EXISTS (
           SELECT 1
           FROM public.wallets
-          WHERE is_active = true
+          WHERE is_active = true AND dao_id IS NULL
           GROUP BY user_id, currency, wallet_type
           HAVING COUNT(*) > 1
         ) THEN
@@ -39,9 +39,23 @@ export async function migrateWalletRegistrationHardening(): Promise<void> {
       ALTER TABLE public.wallets
         ADD COLUMN IF NOT EXISTS label TEXT;
 
+      -- Applies to a person's own wallets only; a founder can own many DAO wallets.
+      -- An older, broader version of this index is replaced once.
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_indexes
+          WHERE schemaname = 'public' AND indexname = 'wallets_user_currency_type_active_uq'
+            AND indexdef NOT LIKE '%dao_id IS NULL%'
+        ) THEN
+          DROP INDEX public.wallets_user_currency_type_active_uq;
+        END IF;
+      END
+      $$;
+
       CREATE UNIQUE INDEX IF NOT EXISTS wallets_user_currency_type_active_uq
         ON public.wallets (user_id, currency, wallet_type)
-        WHERE is_active = true;
+        WHERE is_active = true AND dao_id IS NULL;
 
       CREATE UNIQUE INDEX IF NOT EXISTS wallets_address_uq
         ON public.wallets (lower(address));
