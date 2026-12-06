@@ -176,7 +176,8 @@ import {
   getUserProfileHandler,
   updateUserProfileHandler,
   changePasswordHandler,
-  updateWalletAddressHandler
+  updateWalletAddressHandler,
+  walletChallengeHandler
 } from './api/user_profile';
 
 // Auth middleware (JWT token validation)
@@ -993,7 +994,8 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
   app.post('/api/dao/:daoId/rotation/cycles/:cycleId/mark-paid', isAuthenticated, validateDaoIdMiddleware, requireDAORole('owner', 'admin', 'elder', 'treasurer'), markCyclePaidHandler);
   app.post('/api/dao/:daoId/rotation/initialize', isAuthenticated, validateDaoIdMiddleware, requireDAORole('owner', 'admin', 'elder'), initializeRotationHandler);
   app.post('/api/dao/:daoId/rotation/contributions', isAuthenticated, validateDaoIdMiddleware, recordRotationContributionHandler);
-  app.post('/api/dao/:daoId/rotation/cycles/:cycleId/complete', isAuthenticated, validateDaoIdMiddleware, requireDAORole('owner', 'admin', 'elder', 'treasurer'), completeManualRotationHandler);
+  // 'member' passes this guard so small groups can use a witness; the service decides who may actually confirm.
+  app.post('/api/dao/:daoId/rotation/cycles/:cycleId/complete', isAuthenticated, validateDaoIdMiddleware, requireDAORole('owner', 'admin', 'elder', 'treasurer', 'member'), completeManualRotationHandler);
   app.get('/api/dao/:daoId/rotation/next-recipient', isAuthenticated, validateDaoIdMiddleware, getNextRecipientHandler);
 
   // DAO Invitation Management (DAO admin/owner for managing, members for accepting)
@@ -1144,10 +1146,14 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
     }
   });
 
-  app.put('/api/user/profile/wallet', isAuthenticated, (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  app.get('/api/user/profile/wallet/challenge', isAuthenticated, (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    Promise.resolve(walletChallengeHandler(req, res)).catch(next);
+  });
+
+  app.put('/api/user/profile/wallet', isAuthenticated, async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
       req.body = sanitizeObject(req.body || {});
-      return updateWalletAddressHandler(req, res);
+      return await updateWalletAddressHandler(req, res);
     } catch (err) {
       next(err);
     }
