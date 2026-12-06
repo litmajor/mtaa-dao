@@ -4,7 +4,9 @@ import { unifiedTransactionLimits, p2pTransfers } from '../../shared/p2pTransfer
 import { kycTransactionHistory } from '../../shared/transactionLimitSchema';
 import { kycService, KYC_TIERS } from './kycService';
 import { exchangeRateService } from './exchangeRateService';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, gte, lte, sql } from 'drizzle-orm';
+
+type LimitExecutor = Pick<typeof db, 'select' | 'insert' | 'update'>;
 
 export class TransactionLimitService {
 
@@ -15,7 +17,8 @@ export class TransactionLimitService {
   async canTransact(
     userId: string,
     amountUSD: number,
-    transactionType: 'deposit' | 'withdrawal' | 'p2p_send'
+    transactionType: 'deposit' | 'withdrawal' | 'p2p_send',
+    executor: LimitExecutor = db
   ): Promise<{
     allowed: boolean;
     reason?: string;
@@ -28,10 +31,13 @@ export class TransactionLimitService {
     try {
       const tier = await kycService.getCurrentTier(userId);
       const today = new Date().toISOString().split('T')[0];
-      const usage = await this.getOrCreateUnifiedUsage(userId, today);
+      const usage = await this.getOrCreateUnifiedUsage(userId, today, executor);
+      const dailyUsage = await this.getDailyUsage(userId, today, executor);
+      const monthStart = `${today.slice(0, 7)}-01`;
+      const monthlyUsage = await this.getMonthlyUsage(userId, monthStart, executor);
 
-      const dailyUsed = parseFloat(usage.dailyTotalVolume || '0');
-      const monthlyUsed = parseFloat(usage.monthlyTotalVolume || '0');
+      const dailyUsed = parseFloat(dailyUsage.dailyTotalVolume || '0');
+      const monthlyUsed = parseFloat(monthlyUsage.monthlyTotalVolume || '0');
 
       const dailyLimitUSD = tier.dailyLimit;
       const monthlyLimitUSD = tier.monthlyLimit;
@@ -70,12 +76,9 @@ export class TransactionLimitService {
         dailyLimit: dailyLimitUSD,
         monthlyLimit: monthlyLimitUSD,
       };
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error checking transaction limits:', error);
-      return {
-        allowed: false,
-        reason: 'Error validating transaction limits',
-      };
+      throw error;
     }
   }
 
@@ -87,21 +90,24 @@ export class TransactionLimitService {
     amountUSD: number,
     transactionType: 'deposit' | 'withdrawal' | 'p2p_send',
     status: 'approved' | 'rejected' = 'approved',
-    rejectionReason?: string
+    rejectionReason?: string,
+    executor: LimitExecutor = db
   ): Promise<void> {
     try {
       const tier = await kycService.getCurrentTier(userId);
       const today = new Date().toISOString().split('T')[0];
-      const usage = await this.getOrCreateUnifiedUsage(userId, today);
+      const usage = await this.getOrCreateUnifiedUsage(userId, today, executor);
+      const dailyUsage = await this.getDailyUsage(userId, today, executor);
+      const monthlyUsage = await this.getMonthlyUsage(userId, `${today.slice(0, 7)}-01`, executor);
 
-      const dailyUsed = parseFloat(usage.dailyTotalVolume || '0');
-      const monthlyUsed = parseFloat(usage.monthlyTotalVolume || '0');
+      const dailyUsed = parseFloat(dailyUsage.dailyTotalVolume || '0');
+      const monthlyUsed = parseFloat(monthlyUsage.monthlyTotalVolume || '0');
 
       // Get current exchange rate
       const exchangeRate = await exchangeRateService.getUSDtoKESRate();
 
       // Record in history
-      await db.insert(kycTransactionHistory).values({
+      await executor.insert(kycTransactionHistory).values({
         userId,
         transactionType,
         amountUSD: amountUSD.toString(),
@@ -117,31 +123,28 @@ export class TransactionLimitService {
 
       // Update unified usage tracking only if approved
       if (status === 'approved') {
-        const updates: any = {
-          dailyTotalVolume: (dailyUsed + amountUSD).toString(),
-          monthlyTotalVolume: (monthlyUsed + amountUSD).toString(),
+        const updates: Partial<typeof unifiedTransactionLimits.$inferInsert> = {
+          dailyTotalVolume: (parseFloat(usage.dailyTotalVolume || '0') + amountUSD).toString(),
+          monthlyTotalVolume: (parseFloat(usage.monthlyTotalVolume || '0') + amountUSD).toString(),
           updatedAt: new Date(),
         };
 
         // Update specific volume fields
         if (transactionType === 'deposit') {
           const currentDeposit = parseFloat(usage.dailyDepositVolume || '0');
-          const currentMonthlyDeposit = parseFloat(usage.monthlyDepositVolume || '0');
           updates.dailyDepositVolume = (currentDeposit + amountUSD).toString();
-          updates.monthlyDepositVolume = (currentMonthlyDeposit + amountUSD).toString();
+          updates.monthlyDepositVolume = (parseFloat(usage.monthlyDepositVolume || '0') + amountUSD).toString();
         } else if (transactionType === 'withdrawal') {
           const currentWithdrawal = parseFloat(usage.dailyWithdrawalVolume || '0');
-          const currentMonthlyWithdrawal = parseFloat(usage.monthlyWithdrawalVolume || '0');
           updates.dailyWithdrawalVolume = (currentWithdrawal + amountUSD).toString();
-          updates.monthlyWithdrawalVolume = (currentMonthlyWithdrawal + amountUSD).toString();
+          updates.monthlyWithdrawalVolume = (parseFloat(usage.monthlyWithdrawalVolume || '0') + amountUSD).toString();
         } else if (transactionType === 'p2p_send') {
           const currentP2p = parseFloat(usage.dailyP2pSentVolume || '0');
-          const currentMonthlyP2p = parseFloat(usage.monthlyP2pSentVolume || '0');
           updates.dailyP2pSentVolume = (currentP2p + amountUSD).toString();
-          updates.monthlyP2pSentVolume = (currentMonthlyP2p + amountUSD).toString();
+          updates.monthlyP2pSentVolume = (parseFloat(usage.monthlyP2pSentVolume || '0') + amountUSD).toString();
         }
 
-        await db
+        await executor
           .update(unifiedTransactionLimits)
           .set(updates)
           .where(
@@ -160,8 +163,8 @@ export class TransactionLimitService {
   /**
    * Get or create unified usage tracking
    */
-  private async getOrCreateUnifiedUsage(userId: string, date: string) {
-    const [existing] = await db
+  private async getOrCreateUnifiedUsage(userId: string, date: string, executor: LimitExecutor = db) {
+    const [existing] = await executor
       .select()
       .from(unifiedTransactionLimits)
       .where(
@@ -172,57 +175,10 @@ export class TransactionLimitService {
       )
       .limit(1);
 
-    if (existing) {
-      // Check if we need to reset daily
-      const lastReset = existing.lastResetDaily ? new Date(existing.lastResetDaily) : new Date();
-      const today = new Date();
-      if (today.toDateString() !== lastReset.toDateString()) {
-        await db
-          .update(unifiedTransactionLimits)
-          .set({
-            dailyDepositVolume: '0',
-            dailyWithdrawalVolume: '0',
-            dailyP2pSentVolume: '0',
-            dailyTotalVolume: '0',
-            lastResetDaily: today,
-            updatedAt: today,
-          })
-          .where(
-            and(
-              eq(unifiedTransactionLimits.userId, userId),
-              eq(unifiedTransactionLimits.transactionDate, date)
-            )
-          );
-        return { ...existing, dailyTotalVolume: '0' };
-      }
-
-      // Check if we need to reset monthly
-      const lastMonthlyReset = existing.lastResetMonthly ? new Date(existing.lastResetMonthly) : new Date();
-      if (today.getMonth() !== lastMonthlyReset.getMonth()) {
-        await db
-          .update(unifiedTransactionLimits)
-          .set({
-            monthlyDepositVolume: '0',
-            monthlyWithdrawalVolume: '0',
-            monthlyP2pSentVolume: '0',
-            monthlyTotalVolume: '0',
-            lastResetMonthly: today,
-            updatedAt: today,
-          })
-          .where(
-            and(
-              eq(unifiedTransactionLimits.userId, userId),
-              eq(unifiedTransactionLimits.transactionDate, date)
-            )
-          );
-        return { ...existing, monthlyTotalVolume: '0' };
-      }
-
-      return existing;
-    }
+    if (existing) return existing;
 
     // Create new tracking record
-    const [newTracking] = await db
+    const [newTracking] = await executor
       .insert(unifiedTransactionLimits)
       .values({
         userId,
@@ -231,6 +187,41 @@ export class TransactionLimitService {
       .returning();
 
     return newTracking;
+  }
+
+  private async getMonthlyUsage(userId: string, monthStart: string, executor: LimitExecutor = db) {
+    const [usage] = await executor
+      .select({
+        monthlyTotalVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.monthlyTotalVolume}), 0)::text`,
+        monthlyDepositVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.monthlyDepositVolume}), 0)::text`,
+        monthlyWithdrawalVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.monthlyWithdrawalVolume}), 0)::text`,
+        monthlyP2pSentVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.monthlyP2pSentVolume}), 0)::text`,
+      })
+      .from(unifiedTransactionLimits)
+      .where(and(
+        eq(unifiedTransactionLimits.userId, userId),
+        gte(unifiedTransactionLimits.transactionDate, monthStart),
+        lte(unifiedTransactionLimits.transactionDate, new Date().toISOString().split('T')[0]),
+      ));
+
+    return usage;
+  }
+
+  private async getDailyUsage(userId: string, date: string, executor: LimitExecutor = db) {
+    const [usage] = await executor
+      .select({
+        dailyTotalVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.dailyTotalVolume}), 0)::text`,
+        dailyDepositVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.dailyDepositVolume}), 0)::text`,
+        dailyWithdrawalVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.dailyWithdrawalVolume}), 0)::text`,
+        dailyP2pSentVolume: sql<string>`COALESCE(SUM(${unifiedTransactionLimits.dailyP2pSentVolume}), 0)::text`,
+      })
+      .from(unifiedTransactionLimits)
+      .where(and(
+        eq(unifiedTransactionLimits.userId, userId),
+        eq(unifiedTransactionLimits.transactionDate, date),
+      ));
+
+    return usage;
   }
 
   /**
@@ -253,9 +244,11 @@ export class TransactionLimitService {
     const tier = await kycService.getCurrentTier(userId);
     const today = new Date().toISOString().split('T')[0];
     const usage = await this.getOrCreateUnifiedUsage(userId, today);
+    const dailyUsage = await this.getDailyUsage(userId, today);
+    const monthlyUsage = await this.getMonthlyUsage(userId, `${today.slice(0, 7)}-01`);
 
-    const dailyUsed = parseFloat(usage.dailyTotalVolume || '0');
-    const monthlyUsed = parseFloat(usage.monthlyTotalVolume || '0');
+    const dailyUsed = parseFloat(dailyUsage.dailyTotalVolume || '0');
+    const monthlyUsed = parseFloat(monthlyUsage.monthlyTotalVolume || '0');
 
     return {
       tier: tier.tier,
@@ -267,16 +260,16 @@ export class TransactionLimitService {
       monthlyRemaining: Math.max(0, tier.monthlyLimit - monthlyUsed),
       breakdown: {
         deposits: {
-          daily: parseFloat(usage.dailyDepositVolume || '0'),
-          monthly: parseFloat(usage.monthlyDepositVolume || '0'),
+          daily: parseFloat(dailyUsage.dailyDepositVolume || '0'),
+          monthly: parseFloat(monthlyUsage.monthlyDepositVolume || '0'),
         },
         withdrawals: {
-          daily: parseFloat(usage.dailyWithdrawalVolume || '0'),
-          monthly: parseFloat(usage.monthlyWithdrawalVolume || '0'),
+          daily: parseFloat(dailyUsage.dailyWithdrawalVolume || '0'),
+          monthly: parseFloat(monthlyUsage.monthlyWithdrawalVolume || '0'),
         },
         p2pSent: {
-          daily: parseFloat(usage.dailyP2pSentVolume || '0'),
-          monthly: parseFloat(usage.monthlyP2pSentVolume || '0'),
+          daily: parseFloat(dailyUsage.dailyP2pSentVolume || '0'),
+          monthly: parseFloat(monthlyUsage.monthlyP2pSentVolume || '0'),
         },
       },
     };

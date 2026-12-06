@@ -9,6 +9,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { and, eq } from 'drizzle-orm';
 import { daoMemberships } from '@shared/schema';
 import { db } from '../../../../../db';
+import { TreasuryValidationService } from '../../../../../services/treasuryValidationService';
 
 async function findActiveMembership(daoId: string, userId: string) {
   const [membership] = await db
@@ -155,21 +156,38 @@ export async function multisigGuard(
   try {
     const { amount } = req.body;
 
-    if (!amount) {
+    if (amount === undefined || amount === null || amount === '') {
       return next(); // No amount = skip multisig (metadata operations)
     }
 
-    // In production: check if DAO has multisig configured
-    // This is simplified for implementation
-    const threshold = 50000; // Example threshold
-    const requiredApprovals = 2;
-
-    // If amount exceeds threshold, operation will need multisig approval
-    if (amount > threshold) {
-      (req as any).requiresMultisig = true;
-      (req as any).approvalsNeeded = requiredApprovals;
+    const parsedAmount = Number(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Transfer amount must be a positive finite number',
+      });
     }
 
+    const daoId = req.params.daoId;
+    if (!daoId) {
+      return res.status(400).json({ success: false, error: 'DAO ID is required for treasury limit checks' });
+    }
+    const limits = await TreasuryValidationService.getTreasuryLimits(daoId);
+
+    if (parsedAmount > limits.multisigThreshold) {
+      (req as any).requiresMultisig = true;
+      (req as any).approvalsNeeded = limits.multisigRequiredSignatures;
+      return res.status(409).json({
+        success: false,
+        code: 'MULTISIG_REQUIRED',
+        error: 'This transfer must be submitted through the DAO treasury multisig flow',
+        thresholdUSD: limits.multisigThreshold,
+        approvalsNeeded: limits.multisigRequiredSignatures,
+      });
+    }
+
+    (req as any).requiresMultisig = false;
+    (req as any).approvalsNeeded = 0;
     next();
   } catch (error) {
     console.error('[Treasury] Multisig guard error:', error);

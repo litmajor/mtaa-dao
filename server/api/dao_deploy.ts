@@ -562,11 +562,16 @@ export async function daoDeployHandler(req: Request, res: Response) {
       .values({
         id: vaultId,
         daoId: dao.id,
+        treasuryId: dao.id,
+        ownerType: 'dao',
+        ownerId: dao.id,
+        creatorId: founderId,
         vaultType: 'dao_treasury',
         name: `${dao.name} Treasury`,
         balance: '0',
         currency: treasuryType === 'dual' ? 'CELO' : 'cUSD',
         address: treasuryAddress || null,
+        isActive: true,
         createdAt: new Date(),
         updatedAt: new Date(),
       } as any)

@@ -4,7 +4,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  * 
  * Complete client API for multisig workflows:
- * - Create multisig wallet (admin only)
+ * - Register an existing deployed treasury (admin only)
  * - Propose withdrawals (admin only)
  * - List pending approvals (all members)
  * - Sign approvals (signers only)
@@ -15,15 +15,23 @@
 
 import { authClient } from '@/utils/authClient';
 
+const CHAMA_TREASURY_ABI = [
+  'function isSigner(address account) view returns (bool)',
+  'function proposeWithdrawal(address recipient, uint256 amount, uint256 amountKES, string reason, uint8 proposalType, uint256 strategyId) returns (uint256 proposalId)',
+  'function confirmProposal(uint256 proposalId)',
+  'function executeProposal(uint256 proposalId)',
+  'function cancelProposal(uint256 proposalId)',
+] as const;
+
 // ────────────────────────────────────────────────────────────────────────────────
 // TYPE DEFINITIONS
 // ────────────────────────────────────────────────────────────────────────────────
 
 export interface MultisigCreateRequest {
-  signers: string[]; // wallet addresses or user IDs
+  signers: string[];
   requiredSignatures: number;
-  chainId?: number; // default 44787
-  simulation?: boolean; // if true, don't deploy on-chain
+  chainId?: number;
+  simulation?: false;
 }
 
 export interface MultisigCreateResponse {
@@ -35,20 +43,24 @@ export interface MultisigCreateResponse {
   chainId: number;
   createdAt: string;
   createdBy: string;
-  status: 'pending' | 'deployed' | 'simulation';
+  status: 'deployed';
 }
 
 export interface MultisigConfig {
+  configured: boolean;
+  multisigEnabled: boolean;
+  chamaTreasuryAddress: string | null;
+  mode: 'LEDGER_ONLY' | 'LIVE_VAULT' | null;
+  stablecoin: string | null;
+  chainId: number | null;
   requiredApprovals: number;
   totalSigners: number;
-  withdrawalThreshold: string;
-  approvalTimeout: number;
-  depositThreshold: null;
 }
 
 export interface MultisigConfigResponse {
   success: boolean;
   daoId: string;
+  userRole: string;
   config: MultisigConfig;
 }
 
@@ -56,6 +68,7 @@ export interface MultisigProposeRequest {
   recipient: string;
   amount: string;
   purpose: string;
+  proposerAddress?: string;
 }
 
 export interface MultisigApproval {
@@ -67,16 +80,21 @@ export interface MultisigApproval {
   purpose: string;
   requiredSignatures: number;
   currentSignatures: number;
-  status: 'pending' | 'approved' | 'executed' | 'rejected' | 'expired';
+  status: 'pending' | 'submitted' | 'approved' | 'executed' | 'rejected' | 'expired';
   approvalCount?: number;
   remainingApprovals?: number;
   approvers?: string[];
   timeUntilExpiry?: number;
   expiresAt: string;
   createdAt: string;
+  contractAddress?: string;
+  chainId?: number;
+  onChainProposalId?: string | null;
+  metadata?: Record<string, unknown> | null;
   signers?: Array<{
     address: string;
-    signed: boolean;
+    userId?: string;
+    signed?: boolean;
     signedAt?: string;
   }>;
 }
@@ -95,14 +113,10 @@ export interface MultisigApprovalsListResponse {
 export interface MultisigSignResponse {
   success: boolean;
   approvalId: string;
-  status: 'pending' | 'approved';
+  status: 'submitted' | 'approved';
   requiredSignatures: number;
   currentSignatures: number;
-  signers: Array<{
-    address: string;
-    signed: boolean;
-    signedAt?: string;
-  }>;
+  transactionHash: string;
   message?: string;
 }
 
@@ -112,16 +126,19 @@ export interface MultisigExecuteResponse {
   status: 'executed';
   transactionHash?: string;
   newBalance?: string;
+  stablecoin?: string;
+  netAmount?: string;
   executedAt: string;
 }
 
 export interface MultisigSigner {
   id: string;
   address: string;
-  role: 'admin' | 'elder' | 'member';
+  role: 'admin' | 'elder' | 'member' | 'signer' | 'lead_signer';
   name?: string;
-  activeSince: string;
+  activeSince?: string;
   approvalsCount?: number;
+  isCurrentUserSigner?: boolean;
 }
 
 export interface MultisigSignersResponse {
@@ -135,7 +152,7 @@ export interface MultisigSignersResponse {
 // ────────────────────────────────────────────────────────────────────────────────
 
 export class MultisigTreasuryAPI {
-  private baseUrl = '/v1/daos';
+  private baseUrl = '/api/v1/daos';
 
   private getHeaders() {
     const authHeaders = authClient.getAuthHeaders();
@@ -145,8 +162,27 @@ export class MultisigTreasuryAPI {
     };
   }
 
+  private async getTreasurySigner(chainId: number, treasuryAddress: string) {
+    if (!window.ethereum) {
+      throw new Error('Connect a supported wallet to submit on-chain treasury transactions');
+    }
+    const { BrowserProvider, Contract } = await import('ethers');
+    const provider = new BrowserProvider(window.ethereum);
+    const network = await provider.getNetwork();
+    if (Number(network.chainId) !== chainId) {
+      throw new Error(`Switch your wallet to chain ${chainId} before continuing`);
+    }
+    const signer = await provider.getSigner();
+    const signerAddress = await signer.getAddress();
+    const treasury = new Contract(treasuryAddress, CHAMA_TREASURY_ABI, signer);
+    if (!(await treasury.getFunction('isSigner')(signerAddress))) {
+      throw new Error('Connected wallet is not an authorized on-chain treasury signer');
+    }
+    return { signerAddress, treasury };
+  }
+
   /**
-   * Create a new multisig wallet for the DAO treasury.
+   * Verify and register the DAO's existing deployed treasury.
    * 
    * REQUIRES: Admin or elder role in DAO
    * SECURITY: Logs CRITICAL audit event
@@ -171,13 +207,13 @@ export class MultisigTreasuryAPI {
 
       if (!response.ok) {
         const error = await response.json();
-        throw new Error(error?.error || 'Failed to create multisig');
+        throw new Error(error?.error || 'Failed to register treasury');
       }
 
       const data = await response.json();
       return data;
     } catch (error: any) {
-      console.error('Multisig create error:', error);
+      console.error('Treasury registration error:', error);
       throw error;
     }
   }
@@ -227,12 +263,26 @@ export class MultisigTreasuryAPI {
     request: MultisigProposeRequest
   ): Promise<MultisigApproval> {
     try {
+      const { config } = await this.getConfig(daoId);
+      if (!config.configured || !config.chamaTreasuryAddress || !config.chainId) {
+        throw new Error('Deploy and register the DAO treasury contract before proposing a withdrawal');
+      }
+      if (config.mode !== 'LIVE_VAULT') {
+        throw new Error('Activate the treasury in LIVE_VAULT mode before proposing a withdrawal');
+      }
+      const { treasury, signerAddress } = await this.getTreasurySigner(
+        config.chainId,
+        config.chamaTreasuryAddress
+      );
+      const { parseUnits } = await import('ethers');
+      const amount = parseUnits(request.amount, 18);
+
       const response = await fetch(
         `${this.baseUrl}/${daoId}/treasury/multisig/propose`,
         {
           method: 'POST',
           headers: this.getHeaders(),
-          body: JSON.stringify(request),
+          body: JSON.stringify({ ...request, proposerAddress: signerAddress }),
         }
       );
 
@@ -241,7 +291,47 @@ export class MultisigTreasuryAPI {
         throw new Error(error?.error || 'Failed to propose transfer');
       }
 
-      return await response.json();
+      const payload = await response.json();
+      const draft = payload.transaction as MultisigApproval;
+      if (!draft?.id) {
+        throw new Error('Treasury proposal draft was not created');
+      }
+      const expectedProposer = draft.metadata?.proposerAddress;
+      if (
+        typeof expectedProposer !== 'string' ||
+        expectedProposer.toLowerCase() !== signerAddress.toLowerCase()
+      ) {
+        throw new Error('Connected wallet does not match the proposal signer linked to your account');
+      }
+
+      const tx = await treasury.getFunction('proposeWithdrawal')(
+        request.recipient,
+        amount,
+        0n,
+        request.purpose,
+        0,
+        0n
+      );
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) {
+        throw new Error('Treasury proposal transaction was not confirmed');
+      }
+
+      const linked = await fetch(
+        `${this.baseUrl}/${daoId}/treasury/multisig/${draft.id}/proposal-submitted`,
+        {
+          method: 'POST',
+          headers: this.getHeaders(),
+          body: JSON.stringify({ transactionHash: tx.hash }),
+        }
+      );
+      const linkedPayload = await linked.json();
+      if (!linked.ok) {
+        throw new Error(
+          `${linkedPayload?.error || 'Failed to link the proposal'}; on-chain transaction ${tx.hash} may already exist`
+        );
+      }
+      return { ...draft, status: 'submitted', onChainProposalId: linkedPayload.onChainProposalId };
     } catch (error: any) {
       console.error('Propose transfer error:', error);
       throw error;
@@ -291,6 +381,18 @@ export class MultisigTreasuryAPI {
     }
   }
 
+  async getApprovalDetails(daoId: string, approvalId: string): Promise<MultisigApproval> {
+    const response = await fetch(
+      `${this.baseUrl}/${daoId}/treasury/multisig/${approvalId}`,
+      { method: 'GET', headers: this.getHeaders() }
+    );
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload?.error || 'Failed to fetch approval details');
+    }
+    return payload.data as MultisigApproval;
+  }
+
   /**
    * Sign (approve) a multisig proposal.
    * 
@@ -308,12 +410,38 @@ export class MultisigTreasuryAPI {
     comment?: string
   ): Promise<MultisigSignResponse> {
     try {
+      const approval = await this.getApprovalDetails(daoId, approvalId);
+      if (!approval.contractAddress || !approval.onChainProposalId || !approval.chainId) {
+        throw new Error('This approval has not been submitted to the DAO treasury contract');
+      }
+      const { treasury, signerAddress } = await this.getTreasurySigner(
+        approval.chainId,
+        approval.contractAddress
+      );
+      const proposerAddress = approval.metadata?.proposedByAddress;
+      if (
+        typeof proposerAddress === 'string' &&
+        proposerAddress.toLowerCase() === signerAddress.toLowerCase()
+      ) {
+        throw new Error('The proposal submitter cannot provide an independent approval');
+      }
+      if (approval.signers?.some((signer) =>
+        signer.address.toLowerCase() === signerAddress.toLowerCase()
+      )) {
+        throw new Error('Connected wallet has already confirmed this proposal');
+      }
+      const tx = await treasury.getFunction('confirmProposal')(BigInt(approval.onChainProposalId));
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) {
+        throw new Error('Treasury confirmation transaction was not confirmed');
+      }
+
       const response = await fetch(
         `${this.baseUrl}/${daoId}/treasury/multisig/${approvalId}/sign`,
         {
           method: 'POST',
           headers: this.getHeaders(),
-          body: JSON.stringify({ comment }),
+          body: JSON.stringify({ transactionHash: tx.hash, comment }),
         }
       );
 
@@ -327,6 +455,55 @@ export class MultisigTreasuryAPI {
       console.error('Sign approval error:', error);
       throw error;
     }
+  }
+
+  async cancelApproval(
+    daoId: string,
+    approvalId: string,
+    reason?: string
+  ): Promise<{ success: boolean; approvalId: string; status: 'rejected'; transactionHash: string }> {
+    const approval = await this.getApprovalDetails(daoId, approvalId);
+    if (!approval.contractAddress || !approval.onChainProposalId || !approval.chainId) {
+      throw new Error('This approval has not been submitted to the DAO treasury contract');
+    }
+    if (!['submitted', 'approved'].includes(approval.status)) {
+      throw new Error(`This approval is ${approval.status} and cannot be cancelled`);
+    }
+
+    const { treasury, signerAddress } = await this.getTreasurySigner(
+      approval.chainId,
+      approval.contractAddress
+    );
+    const proposerAddress = approval.metadata?.proposedByAddress;
+    if (
+      approval.status === 'approved' &&
+      (typeof proposerAddress !== 'string' ||
+        proposerAddress.toLowerCase() !== signerAddress.toLowerCase())
+    ) {
+      throw new Error('Only the original proposer can cancel an approved proposal');
+    }
+
+    const tx = await treasury.getFunction('cancelProposal')(BigInt(approval.onChainProposalId));
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) {
+      throw new Error('Treasury cancellation transaction was not confirmed');
+    }
+
+    const response = await fetch(
+      `${this.baseUrl}/${daoId}/treasury/multisig/${approvalId}/reject`,
+      {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({ transactionHash: tx.hash, reason }),
+      }
+    );
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(
+        `${payload?.error || 'Failed to record cancellation'}; on-chain transaction ${tx.hash} may already exist`
+      );
+    }
+    return payload;
   }
 
   /**
@@ -344,12 +521,23 @@ export class MultisigTreasuryAPI {
    */
   async executeApproval(daoId: string, approvalId: string): Promise<MultisigExecuteResponse> {
     try {
+      const approval = await this.getApprovalDetails(daoId, approvalId);
+      if (!approval.contractAddress || !approval.onChainProposalId || !approval.chainId) {
+        throw new Error('This approval has not been submitted to the DAO treasury contract');
+      }
+      const { treasury } = await this.getTreasurySigner(approval.chainId, approval.contractAddress);
+      const tx = await treasury.getFunction('executeProposal')(BigInt(approval.onChainProposalId));
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) {
+        throw new Error('Treasury execution transaction was not confirmed');
+      }
+
       const response = await fetch(
         `${this.baseUrl}/${daoId}/treasury/multisig/${approvalId}/execute`,
         {
           method: 'POST',
           headers: this.getHeaders(),
-          body: JSON.stringify({}),
+          body: JSON.stringify({ transactionHash: tx.hash }),
         }
       );
 

@@ -6,7 +6,7 @@
 
 import { ethers } from 'ethers';
 import { db } from '../../db';
-import { vaults, vaultPerformance, vaultRiskAssessments, users } from '../../../shared/schema';
+import { daos, daoMemberships, vaults, vaultPerformance, vaultRiskAssessments, vaultTokenHoldings, users } from '../../../shared/schema';
 import { TokenRegistry, YIELD_STRATEGIES } from '../../../shared/tokenRegistry';
 import { Logger } from "../../utils/logger";
 import { getErrorMessage } from '../../utils/errorUtils';
@@ -16,12 +16,157 @@ import { z } from "zod";
 import { createVaultSchema } from './types';
 import type { CreateVaultRequest } from './types';
 import type { Vault } from '../../../shared/schema';
-import { gte, lte, and, eq } from 'drizzle-orm';
+import { and, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
+import treasuryConfig from '../../config/treasury';
+
+export interface CreateDaoVaultRequest {
+  daoId: string;
+  creatorId: string;
+  name: string;
+  description?: string;
+  currency: string;
+  vaultType: string;
+  riskLevel: 'low' | 'medium' | 'high';
+  yieldStrategy?: string;
+  minDeposit?: string;
+  maxDeposit?: string;
+  lockedUntil?: Date | null;
+  vaultConfig?: Record<string, unknown>;
+  allocations?: Array<{ symbol: string }>;
+}
+
+export function assertDaoVaultCapacity(currentCount: number, maxVaults: number): void {
+  if (
+    !Number.isSafeInteger(currentCount) ||
+    currentCount < 0 ||
+    !Number.isSafeInteger(maxVaults) ||
+    maxVaults < 1
+  ) {
+    throw new ValidationError('DAO vault capacity values are invalid');
+  }
+  if (currentCount >= maxVaults) {
+    throw new ValidationError(`DAO vault limit reached (${currentCount}/${maxVaults})`);
+  }
+}
 
 /**
  * VaultCreationService - Handles vault creation and initialization
  */
 export class VaultCreationService {
+  /**
+   * Create a DAO vault under a DAO row lock so concurrent requests cannot
+   * exceed the configured per-DAO cap.
+   */
+  async createDaoVault(request: CreateDaoVaultRequest): Promise<Vault> {
+    if (typeof request.name !== 'string' || !request.name.trim()) {
+      throw new ValidationError('Vault name is required');
+    }
+    if (typeof request.currency !== 'string' || !TokenRegistry.getToken(request.currency)) {
+      throw new ValidationError(`Unsupported token: ${request.currency}`);
+    }
+    if (
+      typeof request.vaultType !== 'string' ||
+      !['regular', 'savings', 'locked_savings', 'yield', 'dao_treasury'].includes(request.vaultType)
+    ) {
+      throw new ValidationError(`Invalid vault type: ${request.vaultType}`);
+    }
+    if (!['low', 'medium', 'high'].includes(request.riskLevel)) {
+      throw new ValidationError(`Invalid vault risk level: ${request.riskLevel}`);
+    }
+    if (request.allocations?.some(
+      (allocation) => typeof allocation.symbol !== 'string' || !allocation.symbol.trim(),
+    )) {
+      throw new ValidationError('Vault allocation symbols must be non-empty');
+    }
+
+    const newVault = await db.transaction(async (tx) => {
+      const [dao] = await tx.select({ id: daos.id })
+        .from(daos)
+        .where(eq(daos.id, request.daoId))
+        .for('update')
+        .limit(1);
+      if (!dao) {
+        throw new ValidationError('DAO not found');
+      }
+
+      const [membership] = await tx.select({
+        role: daoMemberships.role,
+        status: daoMemberships.status,
+        isBanned: daoMemberships.isBanned,
+        isAdmin: daoMemberships.isAdmin,
+        isElder: daoMemberships.isElder,
+      })
+        .from(daoMemberships)
+        .where(and(
+          eq(daoMemberships.daoId, request.daoId),
+          eq(daoMemberships.userId, request.creatorId),
+        ))
+        .limit(1);
+      if (
+        !membership ||
+        membership.status !== 'approved' ||
+        membership.isBanned ||
+        !['admin', 'elder'].includes((membership.role || '').toLowerCase()) &&
+          membership.isAdmin !== true &&
+          membership.isElder !== true
+      ) {
+        throw new AppError('Only approved DAO administrators and elders can create DAO vaults', 403);
+      }
+
+      const [vaultCount] = await tx.select({
+        count: sql<number>`CAST(COUNT(*) AS INTEGER)`,
+      })
+        .from(vaults)
+        .where(and(
+          or(eq(vaults.daoId, request.daoId), eq(vaults.treasuryId, request.daoId)),
+          or(eq(vaults.isActive, true), isNull(vaults.isActive)),
+        ));
+      const currentCount = Number(vaultCount?.count ?? 0);
+      const maxVaults = treasuryConfig.vaults.maxVaultsPerDAO;
+      assertDaoVaultCapacity(currentCount, maxVaults);
+
+      const [createdVault] = await tx.insert(vaults)
+        .values({
+          name: request.name.trim(),
+          description: request.description,
+          userId: null,
+          daoId: request.daoId,
+          treasuryId: request.daoId,
+          creatorId: request.creatorId,
+          currency: request.currency,
+          vaultType: request.vaultType,
+          riskLevel: request.riskLevel,
+          yieldStrategy: request.yieldStrategy,
+          minDeposit: request.minDeposit || '0',
+          maxDeposit: request.maxDeposit,
+          lockedUntil: request.lockedUntil,
+          isActive: true,
+          ownerType: 'dao',
+          ownerId: request.daoId,
+          vaultConfig: request.vaultConfig,
+        })
+        .returning();
+
+      if (request.allocations?.length) {
+        await tx.insert(vaultTokenHoldings).values(
+          request.allocations.map((allocation) => ({
+            vaultId: createdVault.id,
+            tokenSymbol: allocation.symbol,
+            balance: '0',
+            valueUSD: '0',
+          })),
+        );
+      }
+
+      return createdVault;
+    });
+
+    await this.initializePerformanceTracking(newVault.id);
+    await this.performInitialRiskAssessment(newVault.id);
+    Logger.getLogger().info(`DAO vault created successfully: ${newVault.id}`);
+    return newVault;
+  }
+
   /**
    * Create a new vault
    */
@@ -95,6 +240,25 @@ export class VaultCreationService {
       if (validatedRequest.vaultType === 'locked_savings') {
         const lockDurationDays = 30; // Default 30 days lock period
         lockedUntil = new Date(Date.now() + lockDurationDays * 24 * 60 * 60 * 1000);
+      }
+
+      if (validatedRequest.daoId) {
+        if (!validatedRequest.creatorId) {
+          throw new ValidationError('Creator ID is required for DAO vault creation');
+        }
+        return await this.createDaoVault({
+          daoId: validatedRequest.daoId,
+          creatorId: validatedRequest.creatorId,
+          name: validatedRequest.name,
+          description: validatedRequest.description,
+          currency: validatedRequest.primaryCurrency,
+          vaultType: validatedRequest.vaultType,
+          riskLevel: validatedRequest.riskLevel,
+          yieldStrategy: validatedRequest.yieldStrategy,
+          minDeposit: validatedRequest.minDeposit,
+          maxDeposit: validatedRequest.maxDeposit,
+          lockedUntil,
+        });
       }
 
       const [newVault] = await db.insert(vaults).values({

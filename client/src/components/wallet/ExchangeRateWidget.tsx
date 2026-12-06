@@ -9,7 +9,8 @@ import { Skeleton } from '../ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { Alert, AlertDescription } from '../ui/alert';
 import { useQuery } from '@tanstack/react-query';
-import { useAccount, useBalance } from 'wagmi'; // For wallet integration
+import { formatUnits } from 'viem';
+import { useAccount, useBalance } from 'wagmi';
 
 interface ExchangeRate {
   pair: string;
@@ -44,7 +45,9 @@ export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProp
   const [toAmount, setToAmount] = useState('0');
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
   const { address } = useAccount();
-  const { data: balance } = useBalance({ address, token: fromCurrency === 'CELO' ? undefined : '0x...' }); // Token address for non-CELO
+  const { data: balance } = useBalance({
+    address: fromCurrency === 'CELO' ? address : undefined,
+  });
 
   const { data: rates = {}, isLoading, error, refetch } = useQuery<Record<string, ExchangeRate>>({
     queryKey: ['exchange-rates'],
@@ -128,7 +131,10 @@ export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProp
     return `${symbol} ${amount}`;
   };
 
-  const walletBalance = useMemo(() => balance?.formatted || 'N/A', [balance]);
+  const walletBalance = useMemo(
+    () => balance ? formatUnits(balance.value, balance.decimals) : 'N/A',
+    [balance]
+  );
 
   if (error) return (
     <Alert variant="destructive">

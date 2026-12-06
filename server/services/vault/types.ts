@@ -30,6 +30,7 @@ export interface CreateVaultRequest {
   description?: string;
   userId?: string;
   daoId?: string;
+  creatorId?: string;
   vaultType: 'regular' | 'savings' | 'locked_savings' | 'yield' | 'dao_treasury';
   primaryCurrency: SupportedToken;
   chainId: number; // blockchain network ID (42220 = Celo, 1 = Ethereum, 8453 = Base, etc.)
@@ -72,6 +73,7 @@ export const createVaultSchema = z.object({
   description: z.string().optional(),
   userId: z.string().optional(),
   daoId: z.string().optional(),
+  creatorId: z.string().optional(),
   vaultType: z.enum(['regular', 'savings', 'locked_savings', 'yield', 'dao_treasury']),
   primaryCurrency: z.enum(['CELO', 'cUSD', 'cEUR', 'USDT', 'USDC', 'MTAA'] as const),
   chainId: z.number().int().positive("Chain ID must be a positive integer"),

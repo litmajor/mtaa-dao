@@ -13,7 +13,7 @@ import { db } from '../../../../../storage';
 import { eq, desc, and, sql } from 'drizzle-orm';
 import { authenticate } from '../../../../../auth';
 import { rateLimitPerUser } from '../../../../../middleware/rateLimit';
-import { treasuryAdminGuard, holdAction } from './security';
+import { multisigGuard, treasuryAdminGuard, holdAction } from './security';
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
 import { TreasuryService, type TreasuryDepositEvidence } from '../../../../../services/treasuryService';
 import treasuryConfig from '../../../../../config/treasury';
@@ -304,6 +304,7 @@ router.post(
   '/withdraw',
   authenticate,
   treasuryAdminGuard,
+  multisigGuard,
   holdAction('Records withdrawals as completed without settling funds'),
   rateLimitPerUser('treasury-withdraw', treasuryConfig.rateLimits.withdraw.limit, treasuryConfig.rateLimits.withdraw.window),
   async (req: TreasuryRequest<{ daoId: string }, WithdrawalBody>, res: Response) => {

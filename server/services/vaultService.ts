@@ -32,6 +32,7 @@ import { cacheInvalidationManager } from './cacheInvalidationManager';
 import { priceOracle } from './priceOracle';
 import { dbOptimizationLayer } from './databaseOptimizationLayer';
 import EventEmitter from 'events';
+import { vaultCreationService } from './vault/vault-creation';
 
 export interface VaultDepositRequest {
   vaultId: string;
@@ -54,6 +55,7 @@ export interface CreateVaultRequest {
   description?: string;
   userId?: string; // for personal vaults
   daoId?: string; // for DAO vaults
+  creatorId?: string;
   vaultType: 'regular' | 'savings' | 'locked_savings' | 'yield' | 'dao_treasury';
   primaryCurrency: SupportedToken;
   yieldStrategy?: string;
@@ -78,6 +80,7 @@ const createVaultSchema = z.object({
   description: z.string().optional(),
   userId: z.string().optional(),
   daoId: z.string().optional(),
+  creatorId: z.string().optional(),
   vaultType: z.enum(['regular', 'savings', 'locked_savings', 'yield', 'dao_treasury']),
   primaryCurrency: z.enum(['CELO', 'cUSD', 'cEUR', 'USDT', 'USDC', 'MTAA'] as const),
   yieldStrategy: z.string().optional(),
@@ -316,6 +319,9 @@ export class VaultService {
       if (!validatedRequest.userId && !validatedRequest.daoId) {
         throw new ValidationError('Either userId or daoId must be specified');
       }
+      if (validatedRequest.userId && validatedRequest.daoId) {
+        throw new ValidationError('Cannot specify both userId and daoId');
+      }
 
       // Check vault limits for personal vaults
       if (validatedRequest.userId) {
@@ -325,10 +331,6 @@ export class VaultService {
           throw new ValidationError(canCreate.reason || 'Vault limit reached');
         }
       }
-      if (validatedRequest.userId && validatedRequest.daoId) {
-        throw new ValidationError('Cannot specify both userId and daoId');
-      }
-
       // Validate token
       const token = TokenRegistry.getToken(validatedRequest.primaryCurrency);
       if (!token) {
@@ -357,6 +359,25 @@ export class VaultService {
       if (validatedRequest.vaultType === 'locked_savings') {
         const lockDurationDays = 30; // Default 30 days lock period
         lockedUntil = new Date(Date.now() + lockDurationDays * 24 * 60 * 60 * 1000);
+      }
+
+      if (validatedRequest.daoId) {
+        if (!validatedRequest.creatorId) {
+          throw new ValidationError('Creator ID is required for DAO vault creation');
+        }
+        return await vaultCreationService.createDaoVault({
+          daoId: validatedRequest.daoId,
+          creatorId: validatedRequest.creatorId,
+          name: validatedRequest.name,
+          description: validatedRequest.description,
+          currency: validatedRequest.primaryCurrency,
+          vaultType: validatedRequest.vaultType,
+          riskLevel: validatedRequest.riskLevel,
+          yieldStrategy: validatedRequest.yieldStrategy,
+          minDeposit: validatedRequest.minDeposit,
+          maxDeposit: validatedRequest.maxDeposit,
+          lockedUntil,
+        });
       }
 
       const [newVault] = await db.insert(vaults).values({

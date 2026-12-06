@@ -100,6 +100,7 @@ import {
   rollbackFinancialReconciliationRegistry,
 } from './064-financial-reconciliation-registry';
 import { migrateP2pTransfers } from './065-p2p-transfers';
+import { migrateDaoTreasuryControls } from './066-dao-treasury-controls';
 
 export interface MigrationResult {
   success: boolean;
@@ -473,6 +474,13 @@ export async function runAllMigrations(): Promise<MigrationResult> {
       await migrateP2pTransfers();
     } catch (err: any) {
       errors.push(`P2P transfers migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateDaoTreasuryControls();
+    } catch (err: any) {
+      errors.push(`DAO treasury controls migration failed: ${err.message}`);
       throw err;
     }
 

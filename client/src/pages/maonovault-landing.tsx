@@ -88,7 +88,7 @@ export default function MaanoVaultLanding() {
 
       {/* Header */}
       <header className="w-full py-4 px-6 flex items-center justify-between bg-gradient-to-r from-purple-900/80 to-slate-900/80 backdrop-blur-md border-b border-white/10 z-40 sticky top-0 relative">
-        <Link href="/maonovault">
+        <Link to="/maonovault">
           <div className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition">
             <div className="w-8 h-8 bg-gradient-to-br from-orange-500 to-pink-500 rounded-lg flex items-center justify-center">
               <TrendingUp className="w-5 h-5 text-white" aria-label="MaanoVault yield growth icon" />
@@ -97,12 +97,12 @@ export default function MaanoVaultLanding() {
           </div>
         </Link>
         <div className="flex gap-4">
-          <Link href="/maonovault">
+          <Link to="/maonovault">
             <Button variant="outline" className="text-white border-white/30 hover:bg-white/10">
               Back to Mtaa
             </Button>
           </Link>
-          <Link href="/vault">
+          <Link to="/vault">
             <Button variant="primary">
               Launch Dashboard
               <ArrowRight className="w-4 h-4 ml-2" />
@@ -128,7 +128,7 @@ export default function MaanoVaultLanding() {
           </p>
 
           <div className="flex flex-wrap gap-4 justify-center mb-12">
-            <Link href="/vault">
+            <Link to="/vault">
               <Button size="lg" variant="primary" className="px-8 py-6 text-lg font-bold rounded-xl">
                 Get Started Now
                 <ArrowRight className="w-5 h-5 ml-2" />

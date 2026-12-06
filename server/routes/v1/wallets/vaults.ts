@@ -21,10 +21,12 @@ import { randomUUID } from 'crypto';
 import { authenticate } from '../../../auth';
 import { rateLimitPerUser } from '../../../middleware/rateLimit';
 import { logConsolidatedAuditEvent } from '../../../services/auditConsolidated';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../../../storage';
-import { vaults, vaultTransactions, vaultTokenHoldings } from '@shared/schema';
+import { daoMemberships, vaults, vaultTransactions, vaultTokenHoldings } from '@shared/schema';
 import { getEventEmitter } from '../../../middleware/websocket-event-emitter';
+import { vaultCreationService } from '../../../services/vault/vault-creation';
+import { AppError } from '../../../middleware/errorHandler';
 
 const router = express.Router({ mergeParams: true });
 
@@ -65,20 +67,99 @@ router.post(
       const userId = (req as any).user?.id;
       const { name, description, vaultType, primaryCurrency, daoId, ...config } = req.body;
 
-      // Ensure limit for personal vaults (Free Tier = 3 maximum)
-      if (!daoId) {
-        const existingPersonalVaults = await db
-          .select()
-          .from(vaults)
-          .where(eq(vaults.ownerId, userId));
+      if (daoId) {
+        if (typeof daoId !== 'string' || typeof name !== 'string' || !name.trim()) {
+          return res.status(400).json({ error: 'DAO ID and vault name are required' });
+        }
+        const [membership] = await db.select({
+          role: daoMemberships.role,
+          status: daoMemberships.status,
+          isBanned: daoMemberships.isBanned,
+          isAdmin: daoMemberships.isAdmin,
+          isElder: daoMemberships.isElder,
+        })
+          .from(daoMemberships)
+          .where(and(
+            eq(daoMemberships.daoId, daoId),
+            eq(daoMemberships.userId, userId),
+          ))
+          .limit(1);
+        if (!membership || membership.status !== 'approved' || membership.isBanned) {
+          return res.status(403).json({ error: 'Approved DAO membership is required to create a DAO vault' });
+        }
+        if (
+          !['admin', 'elder'].includes((membership.role || '').toLowerCase()) &&
+          membership.isAdmin !== true &&
+          membership.isElder !== true
+        ) {
+          return res.status(403).json({ error: 'Only DAO administrators and elders can create DAO vaults' });
+        }
 
-        // Let's assume standard tier logic here, currently capping at 3
-        if (existingPersonalVaults.length >= 3) {
+        const riskLevel = config.riskLevel || config.riskProfile || 'medium';
+        if (!['low', 'medium', 'high'].includes(riskLevel)) {
+          return res.status(400).json({ error: 'Risk level must be low, medium, or high' });
+        }
+
+        const allocationInputs = config.isMultiAsset && Array.isArray(config.allocations)
+          ? config.allocations as unknown[]
+          : [];
+        if (allocationInputs.some((allocation) => {
+          const symbol = (allocation as { symbol?: unknown } | null)?.symbol;
+          return typeof symbol !== 'string' || !symbol.trim();
+        })) {
           return res.status(400).json({
-            error: 'Vault limit reached',
-            reason: 'You can only create up to 3 personal vaults on the Free tier.',
+            error: 'Each multi-asset allocation must include a token symbol',
           });
         }
+        const allocations = allocationInputs.length
+          ? allocationInputs.map((allocation) => ({
+              symbol: ((allocation as { symbol: string }).symbol).trim(),
+            }))
+          : undefined;
+        const vault = await vaultCreationService.createDaoVault({
+          daoId,
+          creatorId: userId,
+          name: name || 'DAO Treasury Vault',
+          description,
+          currency: primaryCurrency || 'cUSD',
+          vaultType: vaultType || 'regular',
+          riskLevel: riskLevel as 'low' | 'medium' | 'high',
+          vaultConfig: config,
+          allocations,
+        });
+
+        await logConsolidatedAuditEvent({
+          user_id: userId,
+          dao_id: daoId,
+          action: 'vault_created',
+          severity: 'high',
+          details: {
+            vaultId: vault.id,
+            name: vault.name,
+            vaultType: vault.vaultType,
+            isDaoVault: true,
+          },
+        } as any);
+
+        return res.status(201).json({
+          success: true,
+          vaultId: vault.id,
+          message: 'DAO vault created successfully',
+        });
+      }
+
+      // Ensure limit for personal vaults (Free Tier = 3 maximum)
+      const existingPersonalVaults = await db
+        .select()
+        .from(vaults)
+        .where(eq(vaults.ownerId, userId));
+
+      // Let's assume standard tier logic here, currently capping at 3
+      if (existingPersonalVaults.length >= 3) {
+        return res.status(400).json({
+          error: 'Vault limit reached',
+          reason: 'You can only create up to 3 personal vaults on the Free tier.',
+        });
       }
 
       const vaultId = randomUUID();
@@ -88,10 +169,9 @@ router.post(
         name: name || 'Personal Vault',
         vaultType: vaultType || 'regular',
         currency: primaryCurrency || 'cUSD',
-        ownerId: daoId || userId,
-        ownerType: daoId ? 'dao' : 'user',
-        userId: daoId ? undefined : userId,
-        daoId: daoId || undefined,
+        ownerId: userId,
+        ownerType: 'user',
+        userId,
         creatorId: userId,
         balance: '0',
         vaultConfig: config,
@@ -133,6 +213,9 @@ router.post(
       });
     } catch (error) {
       console.error('Vault creation error:', error);
+      if (error instanceof AppError) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
       res.status(500).json({ error: 'Failed to create vault' });
     }
   }

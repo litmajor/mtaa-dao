@@ -21,6 +21,7 @@ import { contributionGraph } from '../../shared/reputationSchema';
 import { isAuthenticated } from '../auth';
 import { ReputationService } from '../reputationService';
 import { logger } from '../utils/logger';
+import { requireDAOMembership } from '../middleware/daoMembershipValidator';
 
 const router = express.Router();
 
@@ -479,6 +480,7 @@ router.get('/ledger/:daoId', async (req, res) => {
 router.get(
   '/ledger/:daoId/export',
   isAuthenticated,
+  requireDAOMembership,
   async (req, res) => {
     try {
       const userId = getUserId(req);

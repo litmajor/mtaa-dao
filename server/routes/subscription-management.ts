@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { subscriptionService } from '../services/subscriptionService';
 import { isAuthenticated } from '../auth';
 import { Logger } from '../utils/logger';
+import { requireDAOMembership } from '../middleware/daoMembershipValidator';
 
 const router = Router();
 const logger = Logger.getLogger();
@@ -12,7 +13,7 @@ function getUserId(req: any): string | undefined {
 }
 
 // Get subscription details for a DAO
-router.get('/:daoId', isAuthenticated, async (req, res) => {
+router.get('/:daoId', isAuthenticated, requireDAOMembership, async (req, res) => {
   try {
     const { daoId } = req.params;
     const userId = getUserId(req);

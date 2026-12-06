@@ -1,0 +1,290 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import { apiGet, apiPost } from '@/lib/api';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+
+type Recipient = { id: string; username: string | null; name: string | null };
+type Transfer = {
+  transferId: string;
+  type: 'sent' | 'received';
+  amount: number;
+  amountKES: number;
+  currency: string;
+  status: string;
+  createdAt: string | null;
+};
+type Requirements = {
+  pinRequired: boolean;
+  pinConfigured: boolean;
+  wallets: Array<{ currency: string; availableBalance: number }>;
+};
+type TransferResponse = {
+  transferId: string;
+  amount: number;
+  currency: string;
+  receiver: Recipient;
+  status: string;
+};
+
+export default function P2PTransferPanel() {
+  const [requirements, setRequirements] = useState<Requirements | null>(null);
+  const [currency, setCurrency] = useState('');
+  const [recipients, setRecipients] = useState<Recipient[]>([]);
+  const [history, setHistory] = useState<Transfer[]>([]);
+  const [search, setSearch] = useState('');
+  const [selectedRecipient, setSelectedRecipient] = useState<Recipient | null>(null);
+  const [amount, setAmount] = useState('');
+  const [reference, setReference] = useState('');
+  const [pin, setPin] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const loadHistory = useCallback(async () => {
+    const result = await apiGet<Transfer[]>('/api/p2p-transfers/history?limit=10');
+    setHistory(result);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      apiGet<Requirements>('/api/p2p-transfers/requirements'),
+      apiGet<Transfer[]>('/api/p2p-transfers/history?limit=10'),
+    ])
+      .then(([transferRequirements, transfers]) => {
+        if (!active) return;
+        setRequirements(transferRequirements);
+        setCurrency(transferRequirements.wallets[0]?.currency || '');
+        setHistory(transfers);
+      })
+      .catch((loadError: unknown) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load P2P transfers.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (selectedRecipient || search.trim().length < 2) {
+      setRecipients([]);
+      return;
+    }
+
+    let active = true;
+    const timer = window.setTimeout(() => {
+      apiGet<Recipient[]>(`/api/p2p-transfers/recipients?q=${encodeURIComponent(search.trim())}`)
+        .then((result) => {
+          if (active) setRecipients(result);
+        })
+        .catch((searchError: unknown) => {
+          if (active) setError(searchError instanceof Error ? searchError.message : 'Unable to search recipients.');
+        });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [search, selectedRecipient]);
+
+  async function submitTransfer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const selectedWallet = requirements?.wallets.find((wallet) => wallet.currency === currency);
+    if (!requirements || !selectedRecipient || !selectedWallet) return;
+
+    const parsedAmount = Number(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0.01 || parsedAmount > selectedWallet.availableBalance) {
+      setError('Enter an amount within your available balance.');
+      return;
+    }
+
+    setError('');
+    setNotice('');
+    setSending(true);
+    try {
+      const transfer = await apiPost<TransferResponse>('/api/p2p-transfers/send', {
+        receiverId: selectedRecipient.id,
+        amountUSD: parsedAmount,
+        currency,
+        reference: reference.trim() || undefined,
+        idempotencyKey,
+        ...(requirements.pinRequired ? { pin } : {}),
+      });
+      setNotice(`Sent ${transfer.amount.toFixed(2)} ${transfer.currency} to @${transfer.receiver.username || 'recipient'}.`);
+      setIdempotencyKey(crypto.randomUUID());
+      setSelectedRecipient(null);
+      setSearch('');
+      setAmount('');
+      setReference('');
+      setPin('');
+      try {
+        const [updatedRequirements] = await Promise.all([
+          apiGet<Requirements>('/api/p2p-transfers/requirements'),
+          loadHistory(),
+        ]);
+        setRequirements(updatedRequirements);
+        setCurrency(updatedRequirements.wallets.find((wallet) => wallet.currency === currency)?.currency
+          || updatedRequirements.wallets[0]?.currency
+          || '');
+      } catch (refreshError: unknown) {
+        setError(`Transfer completed, but the latest wallet details could not be refreshed: ${
+          refreshError instanceof Error ? refreshError.message : 'refresh failed'
+        }`);
+      }
+    } catch (sendError: unknown) {
+      setError(sendError instanceof Error ? sendError.message : 'Transfer failed.');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Send to a member</CardTitle>
+        <CardDescription>Send a direct wallet transfer to another member and review recent activity.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+        {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
+
+        {loading ? (
+          <p className="text-sm text-gray-500">Loading transfer requirements...</p>
+        ) : !requirements?.wallets.length ? (
+          <p className="text-sm text-amber-700">An active USD-denominated stablecoin wallet is required to send P2P transfers.</p>
+        ) : (
+          <>
+            {requirements.pinRequired && !requirements.pinConfigured && (
+              <p role="alert" className="text-sm text-amber-700">
+                Set up an application PIN in Settings &gt; Security before sending a transfer.
+              </p>
+            )}
+            <label className="block text-sm">
+              Wallet currency
+              <select
+                className="mt-1 block w-full rounded-md border border-gray-300 bg-background px-3 py-2"
+                value={currency}
+                onChange={(event) => {
+                  setIdempotencyKey(crypto.randomUUID());
+                  setCurrency(event.target.value);
+                }}
+              >
+                {requirements.wallets.map((wallet) => (
+                  <option key={wallet.currency} value={wallet.currency}>{wallet.currency}</option>
+                ))}
+              </select>
+            </label>
+            <p className="text-sm text-gray-600">
+              Available: {(requirements.wallets.find((wallet) => wallet.currency === currency)?.availableBalance || 0).toFixed(2)} {currency}
+            </p>
+            <form onSubmit={submitTransfer} className="grid gap-3 md:grid-cols-2">
+              <div className="relative md:col-span-2">
+                <Input
+                  aria-label="Find recipient by username"
+                  placeholder="Find recipient by username"
+                  value={selectedRecipient ? `@${selectedRecipient.username || selectedRecipient.name || selectedRecipient.id}` : search}
+                  onChange={(event) => {
+                    setIdempotencyKey(crypto.randomUUID());
+                    setSelectedRecipient(null);
+                    setSearch(event.target.value);
+                  }}
+                  autoComplete="off"
+                />
+                {recipients.length > 0 && !selectedRecipient && (
+                  <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-auto rounded-md border bg-white shadow">
+                    {recipients.map((recipient) => (
+                      <li key={recipient.id}>
+                        <button
+                          type="button"
+                          className="w-full px-3 py-2 text-left text-sm hover:bg-gray-100"
+                          onClick={() => {
+                            setIdempotencyKey(crypto.randomUUID());
+                            setSelectedRecipient(recipient);
+                            setSearch('');
+                            setRecipients([]);
+                          }}
+                        >
+                          @{recipient.username || recipient.id}{recipient.name ? ` · ${recipient.name}` : ''}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <Input
+                aria-label={`Amount in ${currency}`}
+                type="number"
+                min="0.01"
+                max={requirements.wallets.find((wallet) => wallet.currency === currency)?.availableBalance}
+                step="0.01"
+                placeholder={`Amount (${currency})`}
+                value={amount}
+                onChange={(event) => {
+                  setIdempotencyKey(crypto.randomUUID());
+                  setAmount(event.target.value);
+                }}
+                required
+              />
+              <Input
+                aria-label="Transfer reference (optional)"
+                placeholder="Reference (optional)"
+                maxLength={140}
+                value={reference}
+                onChange={(event) => {
+                  setIdempotencyKey(crypto.randomUUID());
+                  setReference(event.target.value);
+                }}
+              />
+              {requirements.pinRequired && requirements.pinConfigured && (
+                <Input
+                  aria-label="Wallet PIN"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  minLength={4}
+                  maxLength={6}
+                  pattern="([0-9]{4}|[0-9]{6})"
+                  placeholder="Wallet PIN"
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value)}
+                  required
+                />
+              )}
+              <Button
+                type="submit"
+                disabled={sending || !selectedRecipient || !currency || (requirements.pinRequired && !requirements.pinConfigured)}
+              >
+                {sending ? 'Sending...' : 'Send transfer'}
+              </Button>
+            </form>
+          </>
+        )}
+
+        <div>
+          <h3 className="mb-2 font-semibold">Recent P2P transfers</h3>
+          {history.length === 0 ? (
+            <p className="text-sm text-gray-500">No P2P transfers yet.</p>
+          ) : (
+            <ul className="divide-y">
+              {history.map((transfer) => (
+                <li key={transfer.transferId} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span>{transfer.type === 'sent' ? 'Sent' : 'Received'} · {transfer.status}</span>
+                  <span className={transfer.type === 'sent' ? 'text-gray-700' : 'text-green-700'}>
+                    {transfer.type === 'sent' ? '−' : '+'}{transfer.amount.toFixed(2)} {transfer.currency}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

@@ -114,6 +114,9 @@ export class TreasuryEventListenerWorker {
       case 'ProposalCreated':
         await this.handleProposalCreated(contractAddress, eventData);
         break;
+      case 'ProposalConfirmed':
+        await this.handleProposalConfirmed(contractAddress, eventData);
+        break;
       case 'ProposalExecuted':
         await this.handleProposalExecuted(contractAddress, eventData);
         break;
@@ -168,8 +171,25 @@ export class TreasuryEventListenerWorker {
         )
       ))
       .limit(2);
+    const proposalState = eventData.proposalType === 0 && candidates.length > 0
+      ? await treasuryOnchainService.getProposalState(contractAddress, eventData.proposalId)
+      : undefined;
+    const matchingCandidates = proposalState
+      ? candidates.filter((candidate) => {
+          const metadata = asMetadataRecord(candidate.metadata);
+          return typeof metadata.proposerAddress === 'string' &&
+            metadata.proposerAddress.toLowerCase() === eventData.proposedBy.toLowerCase() &&
+            proposalState.proposalType === 0 &&
+            proposalState.proposedBy.toLowerCase() === eventData.proposedBy.toLowerCase() &&
+            proposalState.recipient.toLowerCase() === eventData.recipient.toLowerCase() &&
+            proposalState.reason === candidate.purpose &&
+            BigInt(proposalState.amount) === BigInt(
+              TreasuryOnchainService.parseAmount(candidate.amount, 18)
+            );
+        })
+      : [];
 
-    if (candidates.length === 0) {
+    if (matchingCandidates.length === 0) {
       const [alreadyRecorded] = await db
         .select({ id: treasuryMultisigTransactions.id })
         .from(treasuryMultisigTransactions)
@@ -177,7 +197,7 @@ export class TreasuryEventListenerWorker {
           eq(treasuryMultisigTransactions.multisigWalletId, wallet.id),
           inArray(treasuryMultisigTransactions.status, ['submitted', 'executed']),
           eq(treasuryMultisigTransactions.submittedTxHash, eventData.transactionHash),
-          sql`${treasuryMultisigTransactions.metadata}->>'proposalId' = ${eventData.proposalId}`
+          sql`coalesce(${treasuryMultisigTransactions.metadata}->>'onChainProposalId', ${treasuryMultisigTransactions.metadata}->>'proposalId') = ${eventData.proposalId}`
         ))
         .limit(1);
       if (alreadyRecorded) return;
@@ -196,7 +216,7 @@ export class TreasuryEventListenerWorker {
       });
       return;
     }
-    if (candidates.length > 1) {
+    if (matchingCandidates.length > 1) {
       await recordUnmatchedOnchainProposalEvent({
         eventType: 'ProposalCreated',
         contractAddress,
@@ -213,7 +233,13 @@ export class TreasuryEventListenerWorker {
       );
     }
 
-    const transaction = candidates[0];
+    const transaction = matchingCandidates[0];
+    const existingSigners = Array.isArray(transaction.signers)
+      ? transaction.signers as Array<Record<string, unknown>>
+      : [];
+    const independentSigners = existingSigners.filter((signer) =>
+      String(signer.address || '').toLowerCase() !== eventData.proposedBy.toLowerCase()
+    );
     const updated = await db.transaction(async (tx) => {
       const [result] = await tx
         .update(treasuryMultisigTransactions)
@@ -221,9 +247,14 @@ export class TreasuryEventListenerWorker {
           status: 'submitted',
           submittedAt: new Date(),
           submittedTxHash: eventData.transactionHash,
+          currentSignatures: Number(proposalState?.confirmations || 0),
+          requiredSignatures: proposalState
+            ? Number(proposalState.requiredApprovals)
+            : transaction.requiredSignatures,
+          signers: independentSigners,
           metadata: {
             ...asMetadataRecord(transaction.metadata),
-            proposalId: eventData.proposalId,
+            onChainProposalId: eventData.proposalId,
             proposalType: eventData.proposalType,
             proposedByAddress: eventData.proposedBy,
             onChainAmount: eventData.amount,
@@ -242,38 +273,31 @@ export class TreasuryEventListenerWorker {
 
       if (!result) return false;
       const metadata = asMetadataRecord(transaction.metadata);
-      if (typeof metadata.proposalId === 'string' && eventData.transactionHash) {
+      const governanceProposalId =
+        typeof metadata.governanceProposalId === 'string'
+          ? metadata.governanceProposalId
+          : typeof metadata.proposalId === 'string' && !/^\d+$/.test(metadata.proposalId)
+            ? metadata.proposalId
+            : undefined;
+      if (governanceProposalId && eventData.transactionHash) {
         await tx.update(proposalExecutionQueue)
           .set({
-            status: 'completed',
+            status: 'submitted',
             externalReference: transaction.id,
             externalTxHash: eventData.transactionHash,
             executionResult: {
-              status: 'completed',
+              status: 'submitted',
               treasuryMultisigTransactionId: transaction.id,
-              submissionTxHash: transaction.submittedTxHash,
-              executionTxHash: eventData.transactionHash,
+              proposalTxHash: eventData.transactionHash,
               eventBlockNumber: eventData.blockNumber,
               eventLogIndex: eventData.logIndex,
             },
-            errorMessage: null,
             updatedAt: new Date(),
           })
           .where(and(
             eq(proposalExecutionQueue.daoId, transaction.daoId),
-            eq(proposalExecutionQueue.proposalId, metadata.proposalId),
+            eq(proposalExecutionQueue.proposalId, governanceProposalId),
             sql`${proposalExecutionQueue.status} IN ('settlement_pending', 'submitted', 'failed', 'reconciliation_required')`,
-          ));
-        await tx.update(proposals)
-          .set({
-            status: 'executed',
-            executedAt: new Date(),
-            executionTxHash: eventData.transactionHash,
-            updatedAt: new Date(),
-          })
-          .where(and(
-            eq(proposals.daoId, transaction.daoId),
-            eq(proposals.id, metadata.proposalId),
           ));
       }
       await this.logAuditEvent(tx, {
@@ -314,8 +338,8 @@ export class TreasuryEventListenerWorker {
       .from(treasuryMultisigTransactions)
       .where(and(
         eq(treasuryMultisigTransactions.multisigWalletId, wallet.id),
-        eq(treasuryMultisigTransactions.status, 'submitted'),
-        sql`${treasuryMultisigTransactions.metadata}->>'proposalId' = ${proposalId}`
+        inArray(treasuryMultisigTransactions.status, ['submitted', 'approved']),
+        sql`coalesce(${treasuryMultisigTransactions.metadata}->>'onChainProposalId', ${treasuryMultisigTransactions.metadata}->>'proposalId') = ${proposalId}`
       ))
       .limit(2);
 
@@ -327,6 +351,61 @@ export class TreasuryEventListenerWorker {
       this.logger.warn(`No submitted transaction found for proposal ${proposalId}`);
     }
     return transaction;
+  }
+
+  private async handleProposalConfirmed(
+    contractAddress: string,
+    eventData: TreasuryContractEvent
+  ): Promise<void> {
+    if (eventData.eventType !== 'ProposalConfirmed') {
+      throw new AppError('ProposalConfirmed job has an invalid event payload', 400);
+    }
+
+    const transaction = await this.findSubmittedTransaction(contractAddress, eventData.proposalId);
+    if (!transaction) return;
+
+    const existingSigners = Array.isArray(transaction.signers)
+      ? transaction.signers as Array<Record<string, unknown>>
+      : [];
+    const alreadyRecorded = existingSigners.some(
+      (signer) => String(signer.address || '').toLowerCase() === eventData.confirmedBy.toLowerCase()
+    );
+    const signers = alreadyRecorded
+      ? existingSigners
+      : [...existingSigners, {
+          address: eventData.confirmedBy,
+          signedAt: new Date().toISOString(),
+          transactionHash: eventData.transactionHash,
+        }];
+    const confirmations = Number(eventData.totalConfirmations);
+    if (!Number.isSafeInteger(confirmations) || confirmations < 1) {
+      throw new AppError('ProposalConfirmed event has an invalid confirmation count', 502);
+    }
+    const isApproved = confirmations >= transaction.requiredSignatures;
+    const status = isApproved ? 'approved' : 'submitted';
+    const updated = await db
+      .update(treasuryMultisigTransactions)
+      .set({
+        status,
+        currentSignatures: confirmations,
+        signers,
+        approvedAt: isApproved ? new Date() : transaction.approvedAt,
+        metadata: {
+          ...asMetadataRecord(transaction.metadata),
+          latestConfirmationTxHash: eventData.transactionHash,
+          latestConfirmedByAddress: eventData.confirmedBy,
+        },
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(treasuryMultisigTransactions.id, transaction.id),
+        inArray(treasuryMultisigTransactions.status, ['submitted', 'approved'])
+      ))
+      .returning({ id: treasuryMultisigTransactions.id });
+
+    if (updated.length > 0) {
+      this.emitTransactionUpdate(transaction.proposedBy, transaction.id, status, eventData);
+    }
   }
 
   private async handleProposalExecuted(
@@ -346,7 +425,7 @@ export class TreasuryEventListenerWorker {
           .where(and(
             eq(treasuryMultisigTransactions.multisigWalletId, wallet.id),
             eq(treasuryMultisigTransactions.status, 'executed'),
-            sql`${treasuryMultisigTransactions.metadata}->>'proposalId' = ${eventData.proposalId}`,
+            sql`coalesce(${treasuryMultisigTransactions.metadata}->>'onChainProposalId', ${treasuryMultisigTransactions.metadata}->>'proposalId') = ${eventData.proposalId}`,
             sql`${treasuryMultisigTransactions.metadata}->>'executionTxHash' = ${eventData.transactionHash}`
           ))
           .limit(1)
@@ -365,6 +444,35 @@ export class TreasuryEventListenerWorker {
       return;
     }
 
+    if (
+      !transaction.recipient ||
+      transaction.recipient.toLowerCase() !== eventData.recipient.toLowerCase() ||
+      TreasuryOnchainService.parseAmount(transaction.amount, 18) !== eventData.amount
+    ) {
+      throw new AppError(
+        `Proposal ${eventData.proposalId} execution does not match treasury transaction ${transaction.id}`,
+        409
+      );
+    }
+
+    const metadata = asMetadataRecord(transaction.metadata);
+    const proposedBy = metadata.proposedByAddress ?? metadata.proposerAddress;
+    if (typeof proposedBy !== 'string') {
+      throw new AppError(
+        `Proposal ${eventData.proposalId} has no verified proposer address`,
+        409
+      );
+    }
+
+    const settlement = await treasuryOnchainService.verifyProposalExecution(contractAddress, {
+      proposalId: eventData.proposalId,
+      recipient: transaction.recipient,
+      amount: transaction.amount,
+      transactionHash: eventData.transactionHash,
+      reason: transaction.purpose,
+      proposedBy,
+    });
+
     const status = 'executed';
     const updated = await db.transaction(async (tx) => {
       const [result] = await tx
@@ -378,6 +486,11 @@ export class TreasuryEventListenerWorker {
             executedByAddress: eventData.executedBy,
             onChainAmount: eventData.amount,
             executionTxHash: eventData.transactionHash,
+            settlementVerified: true,
+            stablecoin: settlement.stablecoin,
+            netAmount: settlement.netAmount,
+            settlementBlockNumber: settlement.receipt.blockNumber,
+            settlementBlockHash: settlement.receipt.blockHash,
             eventBlockNumber: eventData.blockNumber,
             eventBlockHash: eventData.blockHash,
             eventLogIndex: eventData.logIndex
@@ -386,11 +499,53 @@ export class TreasuryEventListenerWorker {
         })
         .where(and(
           eq(treasuryMultisigTransactions.id, transaction.id),
-          eq(treasuryMultisigTransactions.status, 'submitted')
+          inArray(treasuryMultisigTransactions.status, ['submitted', 'approved'])
         ))
         .returning({ id: treasuryMultisigTransactions.id });
 
       if (!result) return false;
+      const metadata = asMetadataRecord(transaction.metadata);
+      const governanceProposalId =
+        typeof metadata.governanceProposalId === 'string'
+          ? metadata.governanceProposalId
+          : typeof metadata.proposalId === 'string' && !/^\d+$/.test(metadata.proposalId)
+            ? metadata.proposalId
+            : undefined;
+      if (governanceProposalId) {
+        await tx.update(proposalExecutionQueue)
+          .set({
+            status: 'completed',
+            externalReference: transaction.id,
+            externalTxHash: eventData.transactionHash,
+            executionResult: {
+              status: 'completed',
+              treasuryMultisigTransactionId: transaction.id,
+              proposalTxHash: transaction.submittedTxHash,
+              executionTxHash: eventData.transactionHash,
+              eventBlockNumber: eventData.blockNumber,
+              eventLogIndex: eventData.logIndex,
+              settlementVerified: true,
+            },
+            errorMessage: null,
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(proposalExecutionQueue.daoId, transaction.daoId),
+            eq(proposalExecutionQueue.proposalId, governanceProposalId),
+            sql`${proposalExecutionQueue.status} IN ('settlement_pending', 'submitted', 'failed', 'reconciliation_required')`,
+          ));
+        await tx.update(proposals)
+          .set({
+            status: 'executed',
+            executedAt: new Date(),
+            executionTxHash: eventData.transactionHash,
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(proposals.daoId, transaction.daoId),
+            eq(proposals.id, governanceProposalId),
+          ));
+      }
       await this.logAuditEvent(tx, {
         daoId: transaction.daoId,
         actorId: transaction.proposedBy,
@@ -414,38 +569,6 @@ export class TreasuryEventListenerWorker {
     if (updated) {
       this.emitTransactionUpdate(transaction.proposedBy, transaction.id, status, eventData);
       this.logger.info(`Marked transaction ${transaction.id} as ${status}`);
-    }
-    const [execution] = await db
-      .select({
-        id: proposalExecutionQueue.id,
-        externalReference: proposalExecutionQueue.externalReference,
-        status: proposalExecutionQueue.status,
-        externalTxHash: proposalExecutionQueue.externalTxHash,
-      })
-      .from(proposalExecutionQueue)
-      .where(and(
-        eq(proposalExecutionQueue.daoId, transaction.daoId),
-        sql`${proposalExecutionQueue.proposalId} = ${eventData.proposalId}`
-      ))
-      .limit(1);
-    const executionHashMatches = execution?.externalTxHash === eventData.transactionHash ||
-      execution?.externalTxHash === transaction.submittedTxHash;
-    if (
-      !execution ||
-      execution.status !== 'completed' ||
-      execution.externalReference !== transaction.id ||
-      !executionHashMatches
-    ) {
-      await recordUnmatchedOnchainProposalEvent({
-        eventType: 'ProposalExecuted',
-        contractAddress,
-        proposalId: eventData.proposalId,
-        transactionHash: eventData.transactionHash,
-        blockNumber: eventData.blockNumber,
-        blockHash: eventData.blockHash,
-        logIndex: eventData.logIndex,
-        reason: 'On-chain execution does not match a completed proposal execution queue record',
-      });
     }
   }
 

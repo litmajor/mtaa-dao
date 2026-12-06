@@ -47,9 +47,9 @@ router.get('/leaderboard', async (req: GovernanceRequest, res: Response) => {
     const { daoId } = req.params as GovernanceParams;
     const { limit = 50, offset = 0 } = req.query;
     const parsedLimit = Math.min(parseInt(limit as string) || 50, 100);
-    const parsedOffset = parseInt(offset as string) || 0;
+    const parsedOffset = Math.max(parseInt(offset as string) || 0, 0);
     const leaderboard = await getGovernanceLeaderboard(daoId, parsedLimit, parsedOffset);
-    res.json({ daoId, ...leaderboard });
+    res.json({ daoId, leaderboard });
   } catch (error) {
     logger.error(`Error fetching governance leaderboard for DAO ${req.params.daoId}:`, error);
     res.status(500).json({ error: 'Failed to fetch leaderboard' });
@@ -71,7 +71,7 @@ router.get('/members/:userId/rank', async (req: GovernanceRequest, res: Response
   try {
     const { daoId, userId } = req.params as GovernanceParams & { userId: string };
     const rank = await getGovernanceMemberRank(daoId, userId);
-    res.json({ daoId, userId, ...rank });
+    res.json(rank);
   } catch (error) {
     logger.error(`Error fetching member rank for DAO ${req.params.daoId}:`, error);
     res.status(500).json({ error: 'Failed to fetch member rank' });

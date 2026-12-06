@@ -11,7 +11,7 @@
  */
 
 import { db } from '../storage';
-import { daos, daoMemberships, treasuryWhitelist, treasuryLimits, treasuryApprovals, treasuryTransactions } from '../../shared/schema';
+import { daos, daoMemberships, treasuryWhitelist, treasuryLimits, treasuryApprovals, treasuryPositions, treasuryTransactions } from '../../shared/schema';
 import { eq, and, desc, gte, lte, sql } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 
@@ -32,10 +32,128 @@ export interface WhitelistEntry {
 export interface DaoTreasuryLimits {
   daoId: string;
   dailyCapPercentage: number; // % of treasury (e.g., 10 = 10%)
+  dailyCapUSD: number;
+  monthlyCapUSD: number | null;
   singleTransferMaxPercentage: number; // % of treasury (e.g., 5 = 5%)
+  singleTransferMaxUSD: number | null;
   multisigThreshold: number; // Amount in USD (e.g., 10000)
   multisigRequiredSignatures: number; // Number of sigs needed (e.g., 2/3 = 2)
   updatedAt: Date;
+}
+
+export interface TransferLimitUsage {
+  treasuryBalanceUSD: number;
+  dailySpentUSD: number;
+  monthlySpentUSD: number;
+}
+
+type TreasuryLimitsRow = typeof treasuryLimits.$inferSelect;
+
+function parsePersistedLimit(value: string | null, field: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`Invalid persisted treasury limit: ${field}`);
+  }
+  return parsed;
+}
+
+function mapTreasuryLimits(row: TreasuryLimitsRow, daoId: string): DaoTreasuryLimits {
+  return {
+    daoId,
+    dailyCapPercentage: parsePersistedLimit(row.dailyCapPercentage, 'dailyCapPercentage'),
+    dailyCapUSD: parsePersistedLimit(row.dailyCapUSD, 'dailyCapUSD'),
+    monthlyCapUSD: row.monthlyCapUSD === null
+      ? null
+      : parsePersistedLimit(row.monthlyCapUSD, 'monthlyCapUSD'),
+    singleTransferMaxPercentage: parsePersistedLimit(
+      row.singleTransferMaxPercentage,
+      'singleTransferMaxPercentage',
+    ),
+    singleTransferMaxUSD: row.singleTransferMaxUSD === null
+      ? null
+      : parsePersistedLimit(row.singleTransferMaxUSD, 'singleTransferMaxUSD'),
+    multisigThreshold: parsePersistedLimit(row.multisigThresholdUSD, 'multisigThresholdUSD'),
+    multisigRequiredSignatures: row.multisigRequiredSignatures,
+    updatedAt: row.updatedAt || new Date(),
+  };
+}
+
+export class TreasuryLimitValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TreasuryLimitValidationError';
+  }
+}
+
+export function evaluateTransferLimits(
+  transferAmount: number,
+  limits: DaoTreasuryLimits,
+  usage: TransferLimitUsage,
+): { valid: boolean; reason?: string } {
+  if (!Number.isFinite(transferAmount) || transferAmount <= 0) {
+    return { valid: false, reason: 'Transfer amount must be a positive finite number' };
+  }
+  if (
+    !Number.isFinite(usage.dailySpentUSD) ||
+    usage.dailySpentUSD < 0 ||
+    !Number.isFinite(usage.monthlySpentUSD) ||
+    usage.monthlySpentUSD < 0
+  ) {
+    return { valid: false, reason: 'Treasury spending totals are invalid' };
+  }
+  if (!Number.isFinite(usage.treasuryBalanceUSD) || usage.treasuryBalanceUSD <= 0) {
+    return { valid: false, reason: 'Treasury balance is unavailable or empty' };
+  }
+  if (
+    !Number.isFinite(limits.dailyCapPercentage) ||
+    limits.dailyCapPercentage < 0 ||
+    limits.dailyCapPercentage > 100 ||
+    !Number.isFinite(limits.dailyCapUSD) ||
+    limits.dailyCapUSD < 0 ||
+    !Number.isFinite(limits.singleTransferMaxPercentage) ||
+    limits.singleTransferMaxPercentage < 0 ||
+    limits.singleTransferMaxPercentage > 100 ||
+    (limits.monthlyCapUSD !== null &&
+      (!Number.isFinite(limits.monthlyCapUSD) || limits.monthlyCapUSD < 0)) ||
+    (limits.singleTransferMaxUSD !== null &&
+      (!Number.isFinite(limits.singleTransferMaxUSD) || limits.singleTransferMaxUSD < 0))
+  ) {
+    return { valid: false, reason: 'Persisted treasury limits are invalid' };
+  }
+
+  const maxSingleByPercentage =
+    (usage.treasuryBalanceUSD * limits.singleTransferMaxPercentage) / 100;
+  const maxSingle = limits.singleTransferMaxUSD === null
+    ? maxSingleByPercentage
+    : Math.min(maxSingleByPercentage, limits.singleTransferMaxUSD);
+  if (transferAmount > maxSingle) {
+    return {
+      valid: false,
+      reason: `Transfer amount $${transferAmount.toFixed(2)} exceeds single transfer limit of $${maxSingle.toFixed(2)}`,
+    };
+  }
+
+  const dailyPercentageCap =
+    (usage.treasuryBalanceUSD * limits.dailyCapPercentage) / 100;
+  const dailyCap = Math.min(dailyPercentageCap, limits.dailyCapUSD);
+  if (usage.dailySpentUSD + transferAmount > dailyCap) {
+    return {
+      valid: false,
+      reason: `Daily transfer limit exceeded. Limit: $${dailyCap.toFixed(2)}, already spent: $${usage.dailySpentUSD.toFixed(2)}`,
+    };
+  }
+
+  if (
+    limits.monthlyCapUSD !== null &&
+    usage.monthlySpentUSD + transferAmount > limits.monthlyCapUSD
+  ) {
+    return {
+      valid: false,
+      reason: `Monthly transfer limit exceeded. Limit: $${limits.monthlyCapUSD.toFixed(2)}, already spent: $${usage.monthlySpentUSD.toFixed(2)}`,
+    };
+  }
+
+  return { valid: true };
 }
 
 export class TreasuryValidationService {
@@ -100,51 +218,22 @@ export class TreasuryValidationService {
    */
   static async validateTransferAmount(
     daoId: string,
-    transferAmount: number
+    transferAmount: number,
+    usageOverrides: Partial<TransferLimitUsage> = {},
   ): Promise<{ valid: boolean; reason?: string }> {
-    try {
-      // Get DAO treasury balance
-      const daoRecord = await db.select()
-        .from(daos)
-        .where(eq(daos.id, daoId))
-        .limit(1);
+    const limits = await this.getTreasuryLimits(daoId);
+    const treasuryBalanceUSD = usageOverrides.treasuryBalanceUSD ??
+      await this.getTreasuryBalanceUSD(daoId);
+    const dailySpentUSD = usageOverrides.dailySpentUSD ??
+      await this.getDailyTransferTotal(daoId);
+    const monthlySpentUSD = usageOverrides.monthlySpentUSD ??
+      await this.getMonthlyTransferTotal(daoId);
 
-      if (!daoRecord.length) {
-        return { valid: false, reason: 'DAO not found' };
-      }
-
-      const treasuryBalance = parseFloat(daoRecord[0].treasuryBalance || '0');
-      if (treasuryBalance <= 0) {
-        return { valid: false, reason: 'Treasury is empty' };
-      }
-
-      // Get DAO limits (defaults if not configured)
-      const limits = await this.getTreasuryLimits(daoId);
-
-      // Check single transfer max
-      const maxSingleTransfer = (treasuryBalance * limits.singleTransferMaxPercentage) / 100;
-      if (transferAmount > maxSingleTransfer) {
-        return {
-          valid: false,
-          reason: `Transfer amount $${transferAmount} exceeds single transfer limit of $${maxSingleTransfer.toFixed(2)} (${limits.singleTransferMaxPercentage}% of treasury)`
-        };
-      }
-
-      // Check daily cap
-      const dailyTotal = await this.getDailyTransferTotal(daoId);
-      const dailyCap = (treasuryBalance * limits.dailyCapPercentage) / 100;
-      if (dailyTotal + transferAmount > dailyCap) {
-        return {
-          valid: false,
-          reason: `Daily transfer limit exceeded. Already transferred: $${dailyTotal.toFixed(2)}, remaining: $${(dailyCap - dailyTotal).toFixed(2)}`
-        };
-      }
-
-      return { valid: true };
-    } catch (error) {
-      logger.error(`[TREASURY] Error validating transfer amount:`, error);
-      return { valid: false, reason: 'Validation error' };
-    }
+    return evaluateTransferLimits(transferAmount, limits, {
+      treasuryBalanceUSD,
+      dailySpentUSD,
+      monthlySpentUSD,
+    });
   }
 
   /**
@@ -154,26 +243,16 @@ export class TreasuryValidationService {
     daoId: string,
     transferAmount: number
   ): Promise<boolean> {
-    try {
-      const limits = await this.getTreasuryLimits(daoId);
-      return transferAmount > limits.multisigThreshold;
-    } catch (error) {
-      logger.error(`[TREASURY] Error checking multisig requirement:`, error);
-      return true; // Fail secure - require multisig if check fails
-    }
+    const limits = await this.getTreasuryLimits(daoId);
+    return transferAmount > limits.multisigThreshold;
   }
 
   /**
    * Get required number of signatures for multisig
    */
   static async getMultisigRequiredSignatures(daoId: string): Promise<number> {
-    try {
-      const limits = await this.getTreasuryLimits(daoId);
-      return limits.multisigRequiredSignatures;
-    } catch (error) {
-      logger.error(`[TREASURY] Error getting multisig signatures:`, error);
-      return 2; // Default to 2-of-3
-    }
+    const limits = await this.getTreasuryLimits(daoId);
+    return limits.multisigRequiredSignatures;
   }
 
   /**
@@ -308,57 +387,44 @@ export class TreasuryValidationService {
    * Get treasury limits for a DAO (with defaults)
    */
   static async getTreasuryLimits(daoId: string): Promise<DaoTreasuryLimits> {
-    try {
-      // Query from treasury_limits table
-      const result = await db.select()
-        .from(treasuryLimits)
-        .where(eq(treasuryLimits.daoId, daoId))
-        .limit(1);
+    let [limits] = await db.select()
+      .from(treasuryLimits)
+      .where(eq(treasuryLimits.daoId, daoId))
+      .limit(1);
 
-      if (result.length) {
-        const limits = result[0];
-        return {
-          daoId,
-          dailyCapPercentage: parseFloat(limits.dailyCapPercentage as any) || 10,
-          singleTransferMaxPercentage: parseFloat(limits.singleTransferMaxPercentage as any) || 5,
-          multisigThreshold: parseFloat(limits.multisigThresholdUSD as any) || 10000,
-          multisigRequiredSignatures: limits.multisigRequiredSignatures || 2,
-          updatedAt: limits.updatedAt || new Date()
-        };
+    if (!limits) {
+      const [dao] = await db.select({
+        dailyLimit: daos.treasuryDailyLimit,
+        monthlyBudget: daos.treasuryMonthlyBudget,
+      })
+        .from(daos)
+        .where(eq(daos.id, daoId))
+        .limit(1);
+      if (!dao) {
+        throw new Error(`Cannot load treasury limits: DAO ${daoId} was not found`);
       }
 
-      // Create default limits if none exist
-      logger.info(`[TREASURY] No limits found for DAO ${daoId}, creating defaults`);
       await db.insert(treasuryLimits).values({
-        daoId: daoId as any,
+        daoId,
         dailyCapPercentage: '10',
+        dailyCapUSD: dao.dailyLimit || '10000',
+        monthlyCapUSD: dao.monthlyBudget,
         singleTransferMaxPercentage: '5',
         multisigThresholdUSD: '10000',
         multisigRequiredSignatures: 2,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      });
+      }).onConflictDoNothing({ target: treasuryLimits.daoId });
 
-      return {
-        daoId,
-        dailyCapPercentage: 10, // 10% of treasury per day
-        singleTransferMaxPercentage: 5, // 5% of treasury per transfer
-        multisigThreshold: 10000, // $10,000 USD
-        multisigRequiredSignatures: 2, // 2 signatures required
-        updatedAt: new Date()
-      };
-    } catch (error) {
-      logger.error(`[TREASURY] Error getting treasury limits:`, error);
-      // Return conservative defaults on error
-      return {
-        daoId,
-        dailyCapPercentage: 5,
-        singleTransferMaxPercentage: 2,
-        multisigThreshold: 5000,
-        multisigRequiredSignatures: 2,
-        updatedAt: new Date()
-      };
+      [limits] = await db.select()
+        .from(treasuryLimits)
+        .where(eq(treasuryLimits.daoId, daoId))
+        .limit(1);
     }
+
+    if (!limits) {
+      throw new Error(`Treasury limits could not be initialized for DAO ${daoId}`);
+    }
+
+    return mapTreasuryLimits(limits, daoId);
   }
 
   /**
@@ -366,77 +432,145 @@ export class TreasuryValidationService {
    */
   static async updateTreasuryLimits(
     daoId: string,
-    limits: Partial<DaoTreasuryLimits> & { updatedAt: Date }
+    updates: Partial<DaoTreasuryLimits> & { updatedAt: Date; updatedBy?: string }
   ): Promise<void> {
-    try {
-      // Security: Validate constraints
-      if (limits.dailyCapPercentage && limits.singleTransferMaxPercentage) {
-        if (limits.singleTransferMaxPercentage > limits.dailyCapPercentage) {
-          throw new Error('Single transfer max cannot exceed daily cap');
-        }
+    await this.getTreasuryLimits(daoId);
+    const updatedLimits = await db.transaction(async (tx) => {
+      await tx.select({ id: daos.id })
+        .from(daos)
+        .where(eq(daos.id, daoId))
+        .for('update')
+        .limit(1);
+      const [row] = await tx.select()
+        .from(treasuryLimits)
+        .where(eq(treasuryLimits.daoId, daoId))
+        .limit(1);
+      if (!row) {
+        throw new Error(`Treasury limits are missing for DAO ${daoId}`);
       }
 
-      if (limits.multisigRequiredSignatures && limits.multisigRequiredSignatures < 1) {
-        throw new Error('Multisig required signatures must be at least 1');
+      const current = mapTreasuryLimits(row, daoId);
+      const next = {
+        dailyCapPercentage: updates.dailyCapPercentage ?? current.dailyCapPercentage,
+        dailyCapUSD: updates.dailyCapUSD ?? current.dailyCapUSD,
+        monthlyCapUSD: updates.monthlyCapUSD === undefined
+          ? current.monthlyCapUSD
+          : updates.monthlyCapUSD,
+        singleTransferMaxPercentage:
+          updates.singleTransferMaxPercentage ?? current.singleTransferMaxPercentage,
+        singleTransferMaxUSD: updates.singleTransferMaxUSD === undefined
+          ? current.singleTransferMaxUSD
+          : updates.singleTransferMaxUSD,
+        multisigThreshold: updates.multisigThreshold ?? current.multisigThreshold,
+        multisigRequiredSignatures:
+          updates.multisigRequiredSignatures ?? current.multisigRequiredSignatures,
+      };
+
+      if (
+        !Number.isFinite(next.dailyCapPercentage) ||
+        next.dailyCapPercentage < 1 ||
+        next.dailyCapPercentage > 100
+      ) {
+        throw new TreasuryLimitValidationError('Daily cap percentage must be between 1 and 100');
+      }
+      if (
+        !Number.isFinite(next.singleTransferMaxPercentage) ||
+        next.singleTransferMaxPercentage < 1 ||
+        next.singleTransferMaxPercentage > 100
+      ) {
+        throw new TreasuryLimitValidationError(
+          'Single transfer max percentage must be between 1 and 100',
+        );
+      }
+      for (const [field, value] of [
+        ['dailyCapUSD', next.dailyCapUSD],
+        ['monthlyCapUSD', next.monthlyCapUSD],
+        ['singleTransferMaxUSD', next.singleTransferMaxUSD],
+        ['multisigThreshold', next.multisigThreshold],
+      ] as const) {
+        if (value !== null && (!Number.isFinite(value) || value < 0)) {
+          throw new TreasuryLimitValidationError(`${field} must be a non-negative finite amount`);
+        }
+      }
+      if (
+        !Number.isSafeInteger(next.multisigRequiredSignatures) ||
+        next.multisigRequiredSignatures < 1
+      ) {
+        throw new TreasuryLimitValidationError('Multisig required signatures must be a positive integer');
       }
 
-      // Update or create
-      await db.insert(treasuryLimits).values({
-        daoId: daoId as any,
-        dailyCapPercentage: limits.dailyCapPercentage?.toString() || '10',
-        singleTransferMaxPercentage: limits.singleTransferMaxPercentage?.toString() || '5',
-        multisigThresholdUSD: limits.multisigThreshold?.toString() || '10000',
-        multisigRequiredSignatures: limits.multisigRequiredSignatures || 2,
-        updatedAt: limits.updatedAt,
-        createdAt: new Date()
-      }).onConflictDoUpdate({
-        target: treasuryLimits.daoId,
-        set: {
-          dailyCapPercentage: limits.dailyCapPercentage?.toString() || treasuryLimits.dailyCapPercentage,
-          singleTransferMaxPercentage: limits.singleTransferMaxPercentage?.toString() || treasuryLimits.singleTransferMaxPercentage,
-          multisigThresholdUSD: limits.multisigThreshold?.toString() || treasuryLimits.multisigThresholdUSD,
-          multisigRequiredSignatures: limits.multisigRequiredSignatures || treasuryLimits.multisigRequiredSignatures,
-          updatedAt: limits.updatedAt
-        }
-      });
+      await tx.update(treasuryLimits)
+        .set({
+          dailyCapPercentage: String(next.dailyCapPercentage),
+          dailyCapUSD: String(next.dailyCapUSD),
+          monthlyCapUSD: next.monthlyCapUSD === null ? null : String(next.monthlyCapUSD),
+          singleTransferMaxPercentage: String(next.singleTransferMaxPercentage),
+          singleTransferMaxUSD: next.singleTransferMaxUSD === null
+            ? null
+            : String(next.singleTransferMaxUSD),
+          multisigThresholdUSD: String(next.multisigThreshold),
+          multisigRequiredSignatures: next.multisigRequiredSignatures,
+          updatedBy: updates.updatedBy,
+          updatedAt: updates.updatedAt,
+        })
+        .where(eq(treasuryLimits.daoId, daoId));
+      return next;
+    });
 
-      logger.info(`[TREASURY] Treasury limits updated for DAO ${daoId}:`, {
-        dailyCapPercentage: limits.dailyCapPercentage,
-        singleTransferMaxPercentage: limits.singleTransferMaxPercentage,
-        multisigThresholdUSD: limits.multisigThreshold,
-        multisigRequiredSignatures: limits.multisigRequiredSignatures
-      });
-    } catch (error) {
-      logger.error(`[TREASURY] Error updating treasury limits:`, error);
-      throw new Error(`Failed to update treasury limits: ${(error as any).message}`);
-    }
+    logger.info(`[TREASURY] Treasury limits updated for DAO ${daoId}`, {
+      ...updatedLimits,
+      updatedBy: updates.updatedBy,
+    });
   }
 
   /**
    * Get total transferred in the last 24 hours
    */
   private static async getDailyTransferTotal(daoId: string): Promise<number> {
-    try {
-      // Query treasury_transactions for last 24 hours
-      const twenty4HoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [result] = await db.select({
+      total: sql<number>`COALESCE(SUM(CAST(${treasuryTransactions.amountUSD} AS NUMERIC)), 0)`,
+    })
+      .from(treasuryTransactions)
+      .where(and(
+        eq(treasuryTransactions.daoId, daoId),
+        gte(treasuryTransactions.createdAt, twentyFourHoursAgo),
+        eq(treasuryTransactions.status, 'executed'),
+      ));
 
-      const result = await db.select({
-        total: sql<number>`COALESCE(SUM(CAST(${treasuryTransactions.amountUSD} AS NUMERIC)), 0)`
-      })
-        .from(treasuryTransactions)
-        .where(
-          and(
-            eq(treasuryTransactions.daoId, daoId),
-            gte(treasuryTransactions.createdAt, twenty4HoursAgo),
-            eq(treasuryTransactions.status, 'executed') // Only count executed transfers
-          )
-        );
+    return Number(result?.total ?? 0);
+  }
 
-      return result.length && result[0].total ? parseFloat(result[0].total.toString()) : 0;
-    } catch (error) {
-      logger.error(`[TREASURY] Error getting daily transfer total:`, error);
-      return 0;
-    }
+  private static async getMonthlyTransferTotal(daoId: string): Promise<number> {
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const [result] = await db.select({
+      total: sql<number>`COALESCE(SUM(CAST(${treasuryTransactions.amountUSD} AS NUMERIC)), 0)`,
+    })
+      .from(treasuryTransactions)
+      .where(and(
+        eq(treasuryTransactions.daoId, daoId),
+        gte(treasuryTransactions.createdAt, monthStart),
+        eq(treasuryTransactions.status, 'executed'),
+      ));
+
+    return Number(result?.total ?? 0);
+  }
+
+  private static async getTreasuryBalanceUSD(daoId: string): Promise<number> {
+    const [result] = await db.select({
+      balance: sql<number>`COALESCE(SUM(COALESCE(
+        ${treasuryPositions.balanceUsd},
+        CASE WHEN UPPER(${treasuryPositions.symbol}) = 'CUSD'
+          THEN CAST(${treasuryPositions.balance} AS NUMERIC)
+          ELSE 0
+        END
+      )), 0)`,
+    })
+      .from(treasuryPositions)
+      .where(eq(treasuryPositions.daoId, daoId));
+
+    return Number(result?.balance ?? 0);
   }
 
   /**

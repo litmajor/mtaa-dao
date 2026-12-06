@@ -2,6 +2,7 @@
 import express from 'express';
 import { authenticate } from '../auth';
 import { daoAbusePreventionService } from '../services/daoAbusePreventionService';
+import { requireDAORole } from '../middleware/rbac';
 
 const router = express.Router();
 
@@ -17,7 +18,7 @@ router.get('/check-eligibility', authenticate, async (req, res) => {
 });
 
 // Add social verification to a DAO
-router.post('/verify/:daoId', authenticate, async (req, res) => {
+router.post('/verify/:daoId', authenticate, requireDAORole('owner', 'admin'), async (req, res) => {
   try {
     const { daoId } = req.params;
     const verifierUserId = req.user!.id;
@@ -36,7 +37,7 @@ router.post('/verify/:daoId', authenticate, async (req, res) => {
 });
 
 // Mint DAO Identity NFT
-router.post('/mint-nft/:daoId', authenticate, async (req, res) => {
+router.post('/mint-nft/:daoId', authenticate, requireDAORole('owner', 'admin'), async (req, res) => {
   try {
     const { daoId } = req.params;
     const userId = req.user!.id;

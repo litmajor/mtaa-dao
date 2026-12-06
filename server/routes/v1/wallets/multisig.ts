@@ -1,600 +1,244 @@
-﻿/**
- * Multisig Router - Complete Implementation (9 Endpoints)
- * 
- * Handles multi-signature wallet operations including:
- * - Creating multi-signature wallets (with DAO support)
- * - Listing multisig deployments
- * - Approving/rejecting pending transactions
- * - Viewing pending approvals
- * - Adding/removing signatories
- * - Configuring signature requirements
- * 
- * All operations verified against wallet ownership via walletOwnershipGuard
- * 
- * Routes:
- * POST   /multisig/:daoId         Create multisig wallet
- * GET    /multisig/:daoId         List multisigs
- * GET    /multisig/:daoId/:id     Get multisig details
- * POST   /multisig/:daoId/:id/approve    Approve pending transaction
- * POST   /multisig/:daoId/:id/reject     Reject pending transaction
- * GET    /multisig/:daoId/:id/pending    List pending approvals
- * POST   /multisig/:daoId/:id/signers    Manage signers (add/remove)
- * GET    /multisig/:daoId/:id/signers    List signers
- * PUT    /multisig/:daoId/:id/config     Update signature requirements
- * 
- * Rate limiting: 20/hour per user (multisigLimiter), 50/min for signatures
- */
-
 import express, { type Request, type Response } from 'express';
+import { and, desc, eq } from 'drizzle-orm';
 import { isAuthenticated } from '../../../auth';
-import { walletOwnershipGuard } from '../../../middleware/walletValidation';
+import { db } from '../../../db';
+import { requireDAORole } from '../../../middleware/rbac';
 import { createRateLimiter } from '../../../middleware/rateLimiting';
+import {
+  daos,
+  treasuryMultisigTransactions,
+} from '../../../../shared/schema';
+import { treasuryOnchainService } from '../../../services/treasuryOnchainService';
 
 const router = express.Router({ mergeParams: true });
 
-// Rate limiters
-const multisigLimiter = createRateLimiter({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  maxRequests: 20,
-  keyGenerator: (req: any) => `multisig:${req.user?.id}`,
+const readLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 30,
+  keyGenerator: (req: any) => `dao-multisig-read:${req.user?.id || req.ip}`,
 });
 
-const multisigSignatureLimiter = createRateLimiter({
-  windowMs: 60 * 1000, // 1 minute (signatures are time-sensitive)
-  maxRequests: 50,
-  keyGenerator: (req: any) => `multisig_sig:${req.user?.id}`,
+const writeLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 10,
+  keyGenerator: (req: any) => `dao-multisig-write:${req.user?.id || req.ip}`,
 });
 
-// ============================================================================
-// CORE MULTISIG OPERATIONS (3 endpoints)
-// ============================================================================
+const memberRoles = ['member', 'elder', 'manager', 'rebalancer', 'secretary', 'admin', 'owner'] as const;
+const adminRoles = ['owner', 'admin', 'elder'] as const;
 
-/**
- * POST /multisig/:daoId - Create multisig wallet
- * Creates a new multi-signature wallet with specified signers and requirements
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- * 
- * Body:
- *   - name: string
- *   - signers: string[] (array of signer addresses)
- *   - requiredSignatures: number (minimum signatures needed)
- *   - description?: string
- */
-router.post('/:daoId', isAuthenticated, walletOwnershipGuard, multisigLimiter, async (req: Request, res: Response) => {
+function getUserId(req: Request): string | null {
+  return (req as any).user?.id || (req as any).user?.claims?.sub || null;
+}
+
+router.use('/:daoId', requireDAORole(...memberRoles));
+
+router.post('/:daoId', isAuthenticated, requireDAORole(...adminRoles), writeLimiter, async (req: Request, res: Response) => {
+  return res.status(409).json({
+    success: false,
+    error: 'Database-only multisig configuration is disabled; register the deployed ChamaTreasury through the unified treasury API',
+  });
+});
+
+router.get('/:daoId', isAuthenticated, readLimiter, async (req: Request, res: Response) => {
   try {
     const { daoId } = req.params;
-    const { name, signers, requiredSignatures, description } = req.body;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
+    const skip = Math.max(0, parseInt(String(req.query.skip || '0')) || 0);
+    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '20')) || 20));
 
-    // Validation
-    if (!name || !signers?.length || !requiredSignatures) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'name, signers, and requiredSignatures required' 
-      });
-    }
+    const all = await db.select()
+      .from(treasuryMultisigTransactions)
+      .where(eq(treasuryMultisigTransactions.daoId, daoId))
+      .orderBy(desc(treasuryMultisigTransactions.createdAt));
 
-    if (requiredSignatures > signers.length) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'requiredSignatures cannot exceed signer count' 
-      });
-    }
-
-    if (requiredSignatures < 1) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'requiredSignatures must be at least 1' 
-      });
-    }
-
-    // Generate multisig wallet
-    const multisigId = `multisig_${daoId}_${Date.now()}`;
-    const walletAddress = `0x${Math.random().toString(16).slice(2).padEnd(40, '0')}`;
-
-    return res.status(201).json({
-      success: true,
-      data: {
-        multisigId,
-        daoId,
-        walletAddress,
-        name,
-        description: description || '',
-        signers,
-        requiredSignatures,
-        totalSigners: signers.length,
-        status: 'active',
-        createdBy: userId,
-        createdAt: new Date().toISOString(),
-      },
-    });
-  } catch (error) {
-    console.error('Failed to create multisig:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_CREATE_FAILED'
-    });
-  }
-});
-
-/**
- * GET /multisig/:daoId - List multisig wallets
- * Retrieves all multisig wallets for the DAO
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- * 
- * Query:
- *   - skip?: number (default: 0)
- *   - limit?: number (default: 20)
- *   - status?: 'active' | 'pending' | 'archived'
- */
-router.get('/:daoId', isAuthenticated, multisigLimiter, async (req: Request, res: Response) => {
-  try {
-    const { daoId } = req.params;
-    const { skip = 0, limit = 20, status = 'active' } = req.query;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
-
-    const skipNum = parseInt(skip as string) || 0;
-    const limitNum = parseInt(limit as string) || 20;
-
-    // In real implementation, query from database
-    const multisigs = [
-      {
-        multisigId: `multisig_${daoId}_1`,
-        daoId,
-        walletAddress: `0x${Math.random().toString(16).slice(2).padEnd(40, '0')}`,
-        name: 'DAO Treasury',
-        signers: 3,
-        requiredSignatures: 2,
-        balance: '5000.00',
-        status,
-        createdAt: new Date().toISOString(),
-      }
-    ];
-
-    return res.status(200).json({
+    return res.json({
       success: true,
       data: {
         daoId,
-        multisigs,
-        total: multisigs.length,
-        skip: skipNum,
-        limit: limitNum,
-        status,
+        multisigs: all.slice(skip, skip + limit).map((tx) => ({
+          multisigId: tx.multisigWalletId,
+          transactionId: tx.id,
+          daoId: tx.daoId,
+          status: tx.status,
+          recipient: tx.recipient,
+          amount: tx.amount,
+          currency: tx.currency,
+          requiredSignatures: tx.requiredSignatures,
+          currentSignatures: tx.currentSignatures,
+          createdAt: tx.createdAt,
+        })),
+        total: all.length,
+        skip,
+        limit,
       },
     });
   } catch (error) {
-    console.error('Failed to list multisigs:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_LIST_FAILED'
-    });
+    console.error('Failed to list DAO multisig transactions:', error);
+    return res.status(500).json({ success: false, error: 'Failed to list DAO multisig transactions' });
   }
 });
 
-/**
- * GET /multisig/:daoId/:id - Get multisig details
- * Retrieves full details of a specific multisig wallet
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- *   - id: string (multisig wallet ID)
- */
-router.get('/:daoId/:id', isAuthenticated, multisigLimiter, async (req: Request, res: Response) => {
+router.get('/:daoId/:id', isAuthenticated, readLimiter, async (req: Request, res: Response) => {
   try {
     const { daoId, id } = req.params;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
+    const [transaction] = await db.select()
+      .from(treasuryMultisigTransactions)
+      .where(and(
+        eq(treasuryMultisigTransactions.id, id),
+        eq(treasuryMultisigTransactions.daoId, daoId),
+      ))
+      .limit(1);
 
-    // In real implementation, query from database with daoId verification
-    return res.status(200).json({
-      success: true,
-      data: {
-        multisigId: id,
-        daoId,
-        walletAddress: `0x${Math.random().toString(16).slice(2).padEnd(40, '0')}`,
-        name: 'DAO Treasury',
-        signers: ['signer1', 'signer2', 'signer3'],
-        requiredSignatures: 2,
-        totalSigners: 3,
-        balance: '5000.00',
-        pendingTransactions: 1,
-        status: 'active',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-    });
+    if (!transaction) {
+      return res.status(404).json({ success: false, error: 'Multisig transaction not found' });
+    }
+    return res.json({ success: true, data: transaction });
   } catch (error) {
-    console.error('Failed to get multisig details:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_DETAIL_FAILED'
-    });
+    console.error('Failed to get DAO multisig transaction:', error);
+    return res.status(500).json({ success: false, error: 'Failed to get DAO multisig transaction' });
   }
 });
 
-// ============================================================================
-// SIGNATURE OPERATIONS (3 endpoints)
-// ============================================================================
-
-/**
- * POST /multisig/:daoId/:id/approve - Approve pending transaction
- * Adds user's signature to a pending multisig transaction
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- *   - id: string (multisig wallet ID)
- * 
- * Body:
- *   - transactionId: string
- *   - signature: string (cryptographic signature)
- */
-router.post('/:daoId/:id/approve', isAuthenticated, multisigSignatureLimiter, async (req: Request, res: Response) => {
+router.post('/:daoId/:id/approve', isAuthenticated, requireDAORole(...adminRoles), writeLimiter, async (req: Request, res: Response) => {
   try {
     const { daoId, id } = req.params;
-    const { transactionId, signature } = req.body;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
 
-    // Validation
-    if (!transactionId || !signature) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'transactionId and signature required' 
-      });
+    const [transaction] = await db.select({ daoId: treasuryMultisigTransactions.daoId })
+      .from(treasuryMultisigTransactions)
+      .where(eq(treasuryMultisigTransactions.id, id))
+      .limit(1);
+    if (!transaction || transaction.daoId !== daoId) {
+      return res.status(404).json({ success: false, error: 'Multisig transaction not found' });
     }
 
-    // In real implementation:
-    // 1. Verify user is a signer for this multisig
-    // 2. Verify daoId matches multisig's DAO
-    // 3. Validate signature cryptographically
-    // 4. Update transaction with approval
-    // 5. Check if threshold is met for execution
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        multisigId: id,
-        daoId,
-        transactionId,
-        status: 'approved',
-        approver: userId,
-        approvedAt: new Date().toISOString(),
-        signatureCount: 1,
-        requiredSignatures: 2,
-        pendingSignatures: 1,
-        canExecute: false,
-      },
+    return res.status(409).json({
+      success: false,
+      error: 'Detached signatures are disabled; submit a wallet confirmation through the unified treasury multisig API',
     });
   } catch (error) {
-    console.error('Failed to approve transaction:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_APPROVE_FAILED'
-    });
+    console.error('Failed to approve DAO multisig transaction:', error);
+    return res.status(500).json({ success: false, error: 'Failed to approve transaction' });
   }
 });
 
-/**
- * POST /multisig/:daoId/:id/reject - Reject pending transaction
- * Rejects a pending multisig transaction
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- *   - id: string (multisig wallet ID)
- * 
- * Body:
- *   - transactionId: string
- *   - reason?: string (optional rejection reason)
- */
-router.post('/:daoId/:id/reject', isAuthenticated, multisigSignatureLimiter, async (req: Request, res: Response) => {
+router.post('/:daoId/:id/reject', isAuthenticated, requireDAORole(...adminRoles), writeLimiter, async (req: Request, res: Response) => {
   try {
     const { daoId, id } = req.params;
-    const { transactionId, reason } = req.body;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
+    const userId = getUserId(req);
+    const [transaction] = await db.select()
+      .from(treasuryMultisigTransactions)
+      .where(and(
+        eq(treasuryMultisigTransactions.id, id),
+        eq(treasuryMultisigTransactions.daoId, daoId),
+      ))
+      .limit(1);
+    if (!transaction) {
+      return res.status(404).json({ success: false, error: 'Multisig transaction not found' });
+    }
+    if (transaction.status !== 'pending') {
+      return res.status(409).json({ success: false, error: `Transaction is ${transaction.status}` });
+    }
 
-    // Validation
-    if (!transactionId) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'transactionId required' 
+    const metadata = transaction.metadata && typeof transaction.metadata === 'object'
+      ? transaction.metadata as Record<string, unknown>
+      : {};
+    if (
+      metadata.onChainProposalId !== undefined ||
+      (typeof metadata.proposalId === 'string' && /^\d+$/.test(metadata.proposalId))
+    ) {
+      return res.status(409).json({
+        success: false,
+        error: 'On-chain proposals must be cancelled through the unified treasury multisig API',
       });
     }
 
-    // In real implementation:
-    // 1. Verify user is a signer for this multisig
-    // 2. Verify daoId matches multisig's DAO
-    // 3. Update transaction status to rejected
-    // 4. Audit log the rejection
-    // 5. Notify other signers
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        multisigId: id,
-        daoId,
-        transactionId,
+    const [updated] = await db.update(treasuryMultisigTransactions)
+      .set({
         status: 'rejected',
-        rejectedBy: userId,
-        reason: reason || 'Rejected by signer',
-        rejectedAt: new Date().toISOString(),
-      },
-    });
+        metadata: {
+          ...(transaction.metadata && typeof transaction.metadata === 'object' ? transaction.metadata : {}),
+          rejectedAt: new Date().toISOString(),
+          rejectedBy: userId,
+          rejectionReason: typeof req.body?.reason === 'string' ? req.body.reason : null,
+        },
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(treasuryMultisigTransactions.id, id),
+        eq(treasuryMultisigTransactions.daoId, daoId),
+        eq(treasuryMultisigTransactions.status, 'pending')
+      ))
+      .returning({ id: treasuryMultisigTransactions.id });
+    if (!updated) {
+      return res.status(409).json({ success: false, error: 'Draft changed before it could be rejected' });
+    }
+
+    return res.json({ success: true, data: { transactionId: id, status: 'rejected', rejectedBy: userId } });
   } catch (error) {
-    console.error('Failed to reject transaction:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_REJECT_FAILED'
-    });
+    console.error('Failed to reject DAO multisig transaction:', error);
+    return res.status(500).json({ success: false, error: 'Failed to reject transaction' });
   }
 });
 
-/**
- * GET /multisig/:daoId/:id/pending - List pending approvals
- * Retrieves all pending transactions awaiting signatures
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- *   - id: string (multisig wallet ID)
- * 
- * Query:
- *   - skip?: number (default: 0)
- *   - limit?: number (default: 20)
- */
-router.get('/:daoId/:id/pending', isAuthenticated, multisigLimiter, async (req: Request, res: Response) => {
+router.get('/:daoId/:id/pending', isAuthenticated, readLimiter, async (req: Request, res: Response) => {
   try {
     const { daoId, id } = req.params;
-    const { skip = 0, limit = 20 } = req.query;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
-
-    const skipNum = parseInt(skip as string) || 0;
-    const limitNum = parseInt(limit as string) || 20;
-
-    // In real implementation:
-    // 1. Query transactions with status = 'pending'
-    // 2. Filter by daoId and multisigId
-    // 3. Include signature counts and required approvals
-    // 4. Pagination handled
-
-    const pending = [
-      {
-        transactionId: `txn_${Date.now()}`,
-        description: 'Transfer 100 CELO',
-        amount: '100.00',
-        recipient: '0x...',
-        status: 'pending',
-        approvals: 1,
-        requiredApprovals: 2,
-        createdAt: new Date().toISOString(),
-      }
-    ];
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        multisigId: id,
-        daoId,
-        pending,
-        total: pending.length,
-        skip: skipNum,
-        limit: limitNum,
-      },
-    });
+    const pending = await db.select()
+      .from(treasuryMultisigTransactions)
+      .where(and(
+        eq(treasuryMultisigTransactions.daoId, daoId),
+        eq(treasuryMultisigTransactions.status, 'pending'),
+      ))
+      .orderBy(desc(treasuryMultisigTransactions.createdAt));
+    const filtered = pending.filter((tx) => tx.multisigWalletId === id || id === 'all');
+    return res.json({ success: true, data: { daoId, pending: filtered } });
   } catch (error) {
-    console.error('Failed to list pending transactions:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_PENDING_FAILED'
-    });
+    console.error('Failed to list pending DAO multisig transactions:', error);
+    return res.status(500).json({ success: false, error: 'Failed to list pending transactions' });
   }
 });
 
-// ============================================================================
-// SIGNER MANAGEMENT (2 endpoints)
-// ============================================================================
+router.post('/:daoId/:id/signers', isAuthenticated, requireDAORole(...adminRoles), writeLimiter, async (req: Request, res: Response) => {
+  return res.status(409).json({
+    success: false,
+    error: 'Database-only signer changes are disabled; signer updates must be executed by the treasury contract',
+  });
+});
 
-/**
- * POST /multisig/:daoId/:id/signers - Manage signers
- * Adds or removes signers from the multisig wallet
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- *   - id: string (multisig wallet ID)
- * 
- * Body:
- *   - action: 'add' | 'remove'
- *   - signerAddress: string
- *   - signature?: string (required for security)
- */
-router.post('/:daoId/:id/signers', isAuthenticated, walletOwnershipGuard, multisigLimiter, async (req: Request, res: Response) => {
+router.get('/:daoId/:id/signers', isAuthenticated, readLimiter, async (req: Request, res: Response) => {
   try {
-    const { daoId, id } = req.params;
-    const { action, signerAddress, signature } = req.body;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
-
-    // Validation
-    if (!action || !signerAddress) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'action and signerAddress required' 
-      });
+    const { daoId } = req.params;
+    const [dao] = await db.select({ chamaTreasuryAddress: daos.chamaTreasuryAddress })
+      .from(daos)
+      .where(eq(daos.id, daoId))
+      .limit(1);
+    if (!dao) return res.status(404).json({ success: false, error: 'DAO not found' });
+    if (!dao.chamaTreasuryAddress) {
+      return res.json({ success: true, data: { daoId, signers: [] } });
     }
-
-    if (!['add', 'remove'].includes(action)) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'action must be "add" or "remove"' 
-      });
-    }
-
-    // Validate signer address format
-    if (!signerAddress.match(/^0x[a-fA-F0-9]{40}$/)) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'Invalid Ethereum address format' 
-      });
-    }
-
-    // In real implementation:
-    // 1. Verify caller is owner/admin of multisig
-    // 2. Verify daoId matches
-    // 3. Check if removing last signer
-    // 4. Create pending transaction for signer change
-    // 5. May require other signers' approval
-
-    return res.status(201).json({
+    const runtimeConfig = await treasuryOnchainService.getTreasuryRuntimeConfig(dao.chamaTreasuryAddress);
+    const signers = runtimeConfig.signers;
+    return res.json({
       success: true,
-      data: {
-        multisigId: id,
-        daoId,
-        action,
-        signerAddress,
-        status: 'pending_confirmation',
-        transactionId: `txn_${Date.now()}`,
-        requiredApprovals: 2,
-        requestedBy: userId,
-        createdAt: new Date().toISOString(),
-      },
+      data: { daoId, signers: signers.map((address, index) => ({
+        id: `${daoId}-${index}`,
+        address,
+        active: true,
+      })) },
     });
   } catch (error) {
-    console.error('Failed to manage signers:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_SIGNERS_MGMT_FAILED'
-    });
+    console.error('Failed to list DAO multisig signers:', error);
+    return res.status(500).json({ success: false, error: 'Failed to list signers' });
   }
 });
 
-/**
- * GET /multisig/:daoId/:id/signers - List signers
- * Retrieves all signers and their details for a multisig wallet
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- *   - id: string (multisig wallet ID)
- */
-router.get('/:daoId/:id/signers', isAuthenticated, multisigLimiter, async (req: Request, res: Response) => {
-  try {
-    const { daoId, id } = req.params;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
-
-    // In real implementation:
-    // 1. Query signers from database
-    // 2. Filter by multisigId and daoId
-    // 3. Include signer status, permissions, joined date
-    // 4. Check if current user is a signer
-
-    const signers = [
-      {
-        address: '0xabc123...',
-        name: 'Signer 1',
-        status: 'active',
-        joinedAt: new Date().toISOString(),
-        approvalsCount: 5,
-        isCurrentUser: userId === 'signer1',
-      },
-      {
-        address: '0xdef456...',
-        name: 'Signer 2',
-        status: 'active',
-        joinedAt: new Date().toISOString(),
-        approvalsCount: 3,
-        isCurrentUser: userId === 'signer2',
-      }
-    ];
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        multisigId: id,
-        daoId,
-        signers,
-        total: signers.length,
-      },
-    });
-  } catch (error) {
-    console.error('Failed to list signers:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_SIGNERS_LIST_FAILED'
-    });
-  }
-});
-
-// ============================================================================
-// CONFIGURATION (1 endpoint)
-// ============================================================================
-
-/**
- * PUT /multisig/:daoId/:id/config - Update signature requirements
- * Modifies signature requirements (threshold) for the multisig wallet
- * 
- * Params:
- *   - daoId: string (DAO identifier)
- *   - id: string (multisig wallet ID)
- * 
- * Body:
- *   - requiredSignatures: number (new signature threshold)
- *   - signature: string (current signer's signature for authorization)
- */
-router.put('/:daoId/:id/config', isAuthenticated, walletOwnershipGuard, multisigLimiter, async (req: Request, res: Response) => {
-  try {
-    const { daoId, id } = req.params;
-    const { requiredSignatures, signature } = req.body;
-    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
-
-    // Validation
-    if (requiredSignatures === undefined) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'requiredSignatures required' 
-      });
-    }
-
-    if (requiredSignatures < 1) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'requiredSignatures must be at least 1' 
-      });
-    }
-
-    // In real implementation:
-    // 1. Verify caller is owner/admin
-    // 2. Verify daoId matches
-    // 3. Verify new threshold doesn't exceed signer count
-    // 4. Create config change transaction
-    // 5. May require multi-sig approval
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        multisigId: id,
-        daoId,
-        requiredSignatures,
-        status: 'pending_confirmation',
-        transactionId: `txn_${Date.now()}`,
-        requestedBy: userId,
-        updatedAt: new Date().toISOString(),
-      },
-    });
-  } catch (error) {
-    console.error('Failed to update config:', error);
-    return res.status(500).json({ 
-      success: false, 
-      error: (error as Error).message,
-      code: 'MULTISIG_CONFIG_FAILED'
-    });
-  }
+router.put('/:daoId/:id/config', isAuthenticated, requireDAORole(...adminRoles), writeLimiter, async (req: Request, res: Response) => {
+  return res.status(409).json({
+    success: false,
+    error: 'Database-only threshold changes are disabled; threshold updates must be executed by the treasury contract',
+  });
 });
 
 export default router;
-

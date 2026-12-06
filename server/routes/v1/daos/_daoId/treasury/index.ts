@@ -17,7 +17,7 @@ import coreRouter from './core';
 import contributionsRouter from './contributions';
 import managementRouter from './management';
 import intelligenceRouter from './intelligence';
-import multisigRouter from './multisig';
+import multisigRouter from './multisig-unified';
 import vaultsRouter from './vaults';
 
 const router = express.Router({ mergeParams: true });

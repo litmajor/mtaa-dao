@@ -4,6 +4,7 @@ import { db } from '../db';
 import { daos, daoMemberships, proposals, quorumHistory } from '../../shared/schema';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { isAuthenticated } from '../auth';
+import { requireDAORole } from '../middleware/rbac';
 
 const router = express.Router();
 
@@ -113,7 +114,7 @@ router.put('/dao/:daoId/quorum', isAuthenticated, async (req, res) => {
  * POST /api/dao/:daoId/quorum/check
  * Check if a specific proposal meets quorum requirements (NEW - consolidated endpoint)
  */
-router.post('/dao/:daoId/quorum/check', isAuthenticated, async (req, res) => {
+router.post('/dao/:daoId/quorum/check', isAuthenticated, requireDAORole('owner', 'admin', 'elder'), async (req, res) => {
   try {
     const { daoId } = req.params;
     const { proposalId } = req.body;

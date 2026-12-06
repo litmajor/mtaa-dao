@@ -47,9 +47,6 @@ declare global {
         userAgent?: string;
         timestamp: Date;
       };
-      user?: {
-        id: string;
-      };
     }
   }
 }

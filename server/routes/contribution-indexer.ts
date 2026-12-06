@@ -6,11 +6,12 @@ import { db } from '../db';
 import { wallets } from '../../shared/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { ethers } from 'ethers';
+import { requireDAOMembership } from '../middleware/daoMembershipValidator';
 
 const router = express.Router();
 
 // Get pending contributions for a DAO
-router.get('/pending/:daoId', isAuthenticated, async (req, res) => {
+router.get('/pending/:daoId', isAuthenticated, requireDAOMembership, async (req, res) => {
   try {
     const { daoId } = req.params;
     const pending = await contributionIndexer.getPendingContributions(daoId);

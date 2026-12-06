@@ -275,6 +275,7 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
 
   (req as RequestWithLogger).requestId = requestId;
   res.setHeader('X-Request-ID', requestId);
+  const userClaimsSub = (req as Request & { user?: { claims?: Record<string, unknown> } }).user?.claims?.sub;
 
   const reqLogger = logger.child({
     requestId,
@@ -282,7 +283,7 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
     url: req.url,
     ipAddress: req.ip,
     userAgent: req.get('User-Agent') || '',
-    userId: (req as Request & { user?: { claims?: Record<string, unknown> } }).user?.claims?.sub,
+    userId: typeof userClaimsSub === 'string' ? userClaimsSub : undefined,
   });
 
   (req as RequestWithLogger).logger = reqLogger;

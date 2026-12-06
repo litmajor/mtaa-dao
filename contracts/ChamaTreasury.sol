@@ -27,7 +27,8 @@ interface IFloatingAPYCalculator {
  * @notice On-chain treasury for informal savings groups (chamas)
  *
  * Design principles:
- * - Configurable multisig: 2-of-3 up to N-of-M, set at deployment
+ * - Configurable multisig: signer requests require the configured threshold of
+ *   independent signers, capped at the number of signers other than the proposer
  * - Dual mode: LEDGER_ONLY (manual M-Pesa recording) → LIVE_VAULT (real cUSD)
  * Same contract, same address, same history. Flip mode when M-Pesa→cUSD is live.
  * - Tiered timelock: small transfers fast, large transfers slower
@@ -43,7 +44,7 @@ interface IFloatingAPYCalculator {
  *
  * Withdrawal flow:
  * 1. Any signer proposes withdrawal (recipient, amount, reason)
- * 2. Required number of signers confirm
+ * 2. Required other signers confirm; the submitter never counts toward quorum
  * 3. Timelock expires (small: 1h, large: 24h)
  * 4. Any signer executes
  */
@@ -141,6 +142,8 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     // --- Proposals ---
     uint256 public proposalCount;
     mapping(uint256 => Proposal) public proposals;
+    mapping(uint256 => uint256) public proposalRequiredApprovals;
+    mapping(uint256 => bool) public proposalExcludesSubmitter;
     address public strategyRegistry;
     address public apyCalculator;
     // Modules (contracts) allowed to create proposals on behalf of external modules
@@ -240,6 +243,7 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     error ProposalAlreadyExecuted();
     error ProposalCancelledError();
     error AlreadyConfirmed();
+    error SubmitterCannotConfirm();
     error NotConfirmed();
     error TimelockNotExpired(uint256 executableAfter);
     error InsufficientConfirmations(uint256 have, uint256 need);
@@ -529,12 +533,15 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         p.amountKES = amountKES;
         p.reason = reason;
         p.status = ProposalStatus.PENDING;
-        p.confirmations = 1;
+        p.confirmations = 0;
         p.createdAt = block.timestamp;
         p.executableAfter = block.timestamp + delay;
-        p.confirmedBy[msg.sender] = true;
+        proposalRequiredApprovals[proposalId] = requiredSignatures < signers.length
+            ? requiredSignatures
+            : signers.length - 1;
+        proposalExcludesSubmitter[proposalId] = true;
 
-        if (p.confirmations >= requiredSignatures) {
+        if (p.confirmations >= proposalRequiredApprovals[proposalId]) {
             p.status = ProposalStatus.APPROVED;
         }
 
@@ -546,8 +553,6 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
             amount,
             p.executableAfter
         );
-        emit ProposalConfirmed(proposalId, msg.sender, 1);
-
         return proposalId;
     }
 
@@ -600,6 +605,7 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         p.confirmations = 0;
         p.createdAt = block.timestamp;
         p.executableAfter = block.timestamp + delay;
+        proposalRequiredApprovals[proposalId] = requiredSignatures;
         emit ProposalCreated(
             proposalId,
             p.proposalType,
@@ -645,13 +651,16 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         Proposal storage p = proposals[proposalId];
         if (p.cancelled) revert ProposalCancelledError();
         if (p.status == ProposalStatus.EXECUTED) revert ProposalAlreadyExecuted();
+        if (proposalExcludesSubmitter[proposalId] && msg.sender == p.proposedBy) {
+            revert SubmitterCannotConfirm();
+        }
         if (p.confirmedBy[msg.sender]) revert AlreadyConfirmed();
 
         p.confirmedBy[msg.sender] = true;
         p.confirmations++;
         emit ProposalConfirmed(proposalId, msg.sender, p.confirmations);
 
-        if (p.confirmations >= requiredSignatures) {
+        if (p.confirmations >= proposalRequiredApprovals[proposalId]) {
             p.status = ProposalStatus.APPROVED;
         }
     }
@@ -668,7 +677,7 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         p.confirmedBy[msg.sender] = false;
         p.confirmations--;
         if (p.status == ProposalStatus.APPROVED &&
-            p.confirmations < requiredSignatures) {
+            p.confirmations < proposalRequiredApprovals[proposalId]) {
             p.status = ProposalStatus.PENDING;
         }
 
@@ -686,7 +695,7 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         if (p.cancelled) revert ProposalCancelledError();
         if (p.status == ProposalStatus.EXECUTED) revert ProposalAlreadyExecuted();
         if (p.status != ProposalStatus.APPROVED)
-            revert InsufficientConfirmations(p.confirmations, requiredSignatures);
+            revert InsufficientConfirmations(p.confirmations, proposalRequiredApprovals[proposalId]);
         if (block.timestamp < p.executableAfter)
             revert TimelockNotExpired(p.executableAfter);
         

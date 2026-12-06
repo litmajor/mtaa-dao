@@ -18,6 +18,7 @@
 import express from 'express';
 import { isAuthenticated } from '../../../../auth';
 import { validateDaoIdMiddleware } from '../../../../middleware/security';
+import { requireDAOMembership } from '../../../../middleware/daoMembershipValidator';
 import treasuryRouter from './treasury';
 import investmentPoolsRouter from './investment-pools';
 import membersRouter from './members';
@@ -34,7 +35,7 @@ import tasksRouter from './tasks';
 const router = express.Router({ mergeParams: true });
 
 // Validate DAO exists and user has access - applied to ALL DAO-scoped routes
-router.use(isAuthenticated, validateDaoIdMiddleware);
+router.use(isAuthenticated, validateDaoIdMiddleware, requireDAOMembership);
 
 /**
  * Treasury Sub-Router

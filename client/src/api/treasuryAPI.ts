@@ -24,7 +24,10 @@ export interface TreasuryWhitelistEntry {
 export interface TreasuryLimits {
   daoId: string;
   dailyCapPercentage: number;
+  dailyCapUSD: number;
+  monthlyCapUSD: number | null;
   singleTransferMaxPercentage: number;
+  singleTransferMaxUSD: number | null;
   multisigThresholdUSD: number;
   multisigRequiredSignatures: number;
   lastUpdated?: string;
@@ -147,7 +150,12 @@ class TreasuryAPI {
     return {
       daoId,
       dailyCapPercentage: data.data.dailyCapPercentage,
+      dailyCapUSD: Number(data.data.dailyCapUSD),
+      monthlyCapUSD: data.data.monthlyCapUSD === null ? null : Number(data.data.monthlyCapUSD),
       singleTransferMaxPercentage: data.data.singleTransferMaxPercentage,
+      singleTransferMaxUSD: data.data.singleTransferMaxUSD === null
+        ? null
+        : Number(data.data.singleTransferMaxUSD),
       multisigThresholdUSD: data.data.multisigThresholdUSD,
       multisigRequiredSignatures: data.data.multisigRequiredSignatures,
       lastUpdated: data.data.updatedAt,
@@ -175,13 +183,21 @@ class TreasuryAPI {
     }
 
     const data = await response.json();
+    const persisted = data.limits;
     return {
       daoId,
-      dailyCapPercentage: limits.dailyCapPercentage || 10,
-      singleTransferMaxPercentage: limits.singleTransferMaxPercentage || 5,
-      multisigThresholdUSD: limits.multisigThresholdUSD || 10000,
-      multisigRequiredSignatures: limits.multisigRequiredSignatures || 2,
-      lastUpdated: data.data?.updatedAt,
+      dailyCapPercentage: persisted.dailyCapPercentage,
+      dailyCapUSD: Number(persisted.dailyWithdrawalLimit),
+      monthlyCapUSD: persisted.monthlyWithdrawalLimit === null
+        ? null
+        : Number(persisted.monthlyWithdrawalLimit),
+      singleTransferMaxPercentage: persisted.singleTransferMaxPercentage,
+      singleTransferMaxUSD: persisted.perTransactionLimit === null
+        ? null
+        : Number(persisted.perTransactionLimit),
+      multisigThresholdUSD: Number(persisted.multisigThresholdUSD),
+      multisigRequiredSignatures: persisted.multisigRequiredSignatures,
+      lastUpdated: persisted.updatedAt,
     };
   }
 
@@ -201,7 +217,7 @@ class TreasuryAPI {
     }
 
     const data = await response.json();
-    return data.data?.approvals || [];
+    return data.data?.approvals || data.approvals || [];
   }
 
   /**
@@ -214,7 +230,7 @@ class TreasuryAPI {
     signature: string
   ): Promise<void> {
     const response = await fetch(
-      `${this.multisigUrl}/${daoId}/treasury/multisig/approvals/${approvalId}/sign`,
+      `${this.multisigUrl}/${daoId}/treasury/multisig/${approvalId}/sign`,
       {
         method: 'POST',
         headers: this.getHeaders(),
@@ -238,7 +254,7 @@ class TreasuryAPI {
     reason: string
   ): Promise<void> {
     const response = await fetch(
-      `${this.multisigUrl}/${daoId}/treasury/multisig/approvals/${approvalId}/reject`,
+      `${this.multisigUrl}/${daoId}/treasury/multisig/${approvalId}/reject`,
       {
         method: 'POST',
         headers: this.getHeaders(),
@@ -268,7 +284,7 @@ class TreasuryAPI {
     expiresAt: string;
   }> {
     const response = await fetch(
-      `${this.multisigUrl}/${daoId}/approval/${approvalId}/status`,
+      `${this.multisigUrl}/${daoId}/treasury/multisig/${approvalId}/status`,
       {
         method: 'GET',
         headers: this.getHeaders(),
@@ -290,7 +306,7 @@ class TreasuryAPI {
    */
   async getApprovalDetails(daoId: string, approvalId: string): Promise<PendingApproval> {
     const response = await fetch(
-      `${this.multisigUrl}/${daoId}/approval/${approvalId}`,
+      `${this.multisigUrl}/${daoId}/treasury/multisig/${approvalId}`,
       {
         method: 'GET',
         headers: this.getHeaders(),

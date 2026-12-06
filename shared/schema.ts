@@ -3099,7 +3099,11 @@ export const multisigWallets = pgTable("multisig_wallets", {
   isActive: boolean("is_active").default(true),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (table) => ({
+  oneActivePerDao: uniqueIndex("multisig_wallets_one_active_per_dao_uq")
+    .on(table.daoId)
+    .where(sql`${table.isActive} = true`),
+}));
 
 // Multisig Signers - Individual signers for multisig wallets
 export const multisigSigners = pgTable("multisig_signers", {
@@ -4797,7 +4801,10 @@ export const treasuryLimits = pgTable("treasury_limits", {
   id: uuid("id").primaryKey().defaultRandom(),
   daoId: uuid("dao_id").notNull().references(() => daos.id, { onDelete: 'cascade' }),
   dailyCapPercentage: decimal("daily_cap_percentage", { precision: 5, scale: 2 }).notNull().default("10"), // Max % of treasury per day
-  singleTransferMaxPercentage: decimal("single_transfer_max_percentage", { precision: 5, scale: 2 }).notNull().default("20"), // Max % per single transfer
+  dailyCapUSD: decimal("daily_cap_usd", { precision: 18, scale: 2 }).notNull().default("10000"), // Absolute daily ceiling, combined with the percentage cap
+  monthlyCapUSD: decimal("monthly_cap_usd", { precision: 18, scale: 2 }), // Optional absolute monthly ceiling
+  singleTransferMaxPercentage: decimal("single_transfer_max_percentage", { precision: 5, scale: 2 }).notNull().default("5"), // Max % per single transfer
+  singleTransferMaxUSD: decimal("single_transfer_max_usd", { precision: 18, scale: 2 }), // Optional absolute single-transfer ceiling
   multisigThresholdUSD: decimal("multisig_threshold_usd", { precision: 18, scale: 2 }).notNull().default("10000"), // Threshold in USD that requires multisig
   multisigRequiredSignatures: integer("multisig_required_signatures").notNull().default(2), // Number of signatures needed (e.g., 2 of 3)
   multisigWindowDays: integer("multisig_window_days").notNull().default(7), // Days to collect signatures (7 = 7-day expiration)

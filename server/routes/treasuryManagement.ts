@@ -13,7 +13,10 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import { isAuthenticated } from '../auth';
 import { requireDAORole } from '../middleware/rbac';
-import { TreasuryValidationService } from '../services/treasuryValidationService';
+import {
+  TreasuryLimitValidationError,
+  TreasuryValidationService,
+} from '../services/treasuryValidationService';
 import { Logger } from '../utils/logger';
 import { db } from '../db';
 import { daoMemberships, treasuryWhitelist } from '../../shared/schema';
@@ -284,13 +287,23 @@ router.get('/:daoId/limits', isAuthenticated, async (req: Request, res: Response
       data: {
         daoId,
         dailyCapPercentage: limits.dailyCapPercentage,
+        dailyCapUSD: limits.dailyCapUSD,
+        monthlyCapUSD: limits.monthlyCapUSD,
         singleTransferMaxPercentage: limits.singleTransferMaxPercentage,
+        singleTransferMaxUSD: limits.singleTransferMaxUSD,
         multisigThresholdUSD: limits.multisigThreshold,
         multisigRequiredSignatures: limits.multisigRequiredSignatures,
         lastUpdated: limits.updatedAt,
         description: {
           dailyCapPercentage: `Maximum ${limits.dailyCapPercentage}% of treasury can be withdrawn per day`,
+          dailyCapUSD: `Absolute daily withdrawal ceiling: $${limits.dailyCapUSD}`,
+          monthlyCapUSD: limits.monthlyCapUSD === null
+            ? 'No monthly withdrawal ceiling is configured'
+            : `Monthly withdrawal ceiling: $${limits.monthlyCapUSD}`,
           singleTransferMaxPercentage: `Single transfers limited to ${limits.singleTransferMaxPercentage}% of treasury`,
+          singleTransferMaxUSD: limits.singleTransferMaxUSD === null
+            ? 'No absolute per-transfer ceiling is configured'
+            : `Absolute per-transfer ceiling: $${limits.singleTransferMaxUSD}`,
           multisigThresholdUSD: `Transfers exceeding $${limits.multisigThreshold} USD require multisig approval`,
           multisigRequiredSignatures: `${limits.multisigRequiredSignatures} signatures required for large transfers`
         }
@@ -315,7 +328,10 @@ router.get('/:daoId/limits', isAuthenticated, async (req: Request, res: Response
  * 
  * Optional fields (only provide the ones to update):
  * - dailyCapPercentage: number (1-100)
- * - singleTransferMaxPercentage: number (1-100, must be < dailyCapPercentage)
+ * - dailyCapUSD: number (non-negative USD)
+ * - monthlyCapUSD: number | null (non-negative USD; null clears the cap)
+ * - singleTransferMaxPercentage: number (1-100)
+ * - singleTransferMaxUSD: number | null (non-negative USD; null clears the cap)
  * - multisigThresholdUSD: number (in USD)
  * - multisigRequiredSignatures: number (e.g., 2 for 2-of-3)
  */
@@ -324,7 +340,31 @@ router.put('/:daoId/limits', isAuthenticated, async (req: Request, res: Response
     const { daoId } = req.params;
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ success: false, message: 'Authentication required' });
-    const { dailyCapPercentage, singleTransferMaxPercentage, multisigThresholdUSD, multisigRequiredSignatures } = req.body;
+    const {
+      dailyCapPercentage,
+      dailyCapUSD,
+      monthlyCapUSD,
+      singleTransferMaxPercentage,
+      singleTransferMaxUSD,
+      multisigThresholdUSD,
+      multisigRequiredSignatures,
+    } = req.body || {};
+    const suppliedFields = [
+      dailyCapPercentage,
+      dailyCapUSD,
+      monthlyCapUSD,
+      singleTransferMaxPercentage,
+      singleTransferMaxUSD,
+      multisigThresholdUSD,
+      multisigRequiredSignatures,
+    ];
+    if (suppliedFields.every((value) => value === undefined)) {
+      return res.status(400).json({
+        success: false,
+        message: 'At least one treasury limit must be provided',
+        code: 'EMPTY_LIMIT_UPDATE',
+      });
+    }
 
     // Check if user is DAO admin/creator
     const membership = await db.select()
@@ -343,58 +383,81 @@ router.put('/:daoId/limits', isAuthenticated, async (req: Request, res: Response
       });
     }
 
-    // Validate inputs
-    if (dailyCapPercentage !== undefined) {
-      if (typeof dailyCapPercentage !== 'number' || dailyCapPercentage < 1 || dailyCapPercentage > 100) {
+    const nonNegativeAmounts: Array<[string, number | null | undefined, boolean]> = [
+      ['dailyCapUSD', dailyCapUSD, false],
+      ['monthlyCapUSD', monthlyCapUSD, true],
+      ['singleTransferMaxUSD', singleTransferMaxUSD, true],
+      ['multisigThresholdUSD', multisigThresholdUSD, false],
+    ];
+    for (const [field, value, nullable] of nonNegativeAmounts) {
+      if (value === null && !nullable) {
         return res.status(400).json({
           success: false,
-          message: 'Daily cap percentage must be a number between 1 and 100',
-          code: 'INVALID_DAILY_CAP'
+          message: `${field} cannot be cleared`,
+          code: 'INVALID_LIMIT_AMOUNT',
+        });
+      }
+      if (value !== undefined && value !== null &&
+          (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
+        return res.status(400).json({
+          success: false,
+          message: `${field} must be a non-negative finite number`,
+          code: 'INVALID_LIMIT_AMOUNT',
         });
       }
     }
-
-    if (singleTransferMaxPercentage !== undefined) {
-      if (typeof singleTransferMaxPercentage !== 'number' || singleTransferMaxPercentage < 1 || singleTransferMaxPercentage > 100) {
-        return res.status(400).json({
-          success: false,
-          message: 'Single transfer max must be a number between 1 and 100',
-          code: 'INVALID_SINGLE_MAX'
-        });
-      }
-      
-      if (dailyCapPercentage && singleTransferMaxPercentage > dailyCapPercentage) {
-        return res.status(400).json({
-          success: false,
-          message: 'Single transfer max cannot exceed daily cap percentage',
-          code: 'INVALID_COMPARISON'
-        });
-      }
+    if (
+      dailyCapPercentage !== undefined &&
+      (typeof dailyCapPercentage !== 'number' || !Number.isFinite(dailyCapPercentage) ||
+        dailyCapPercentage < 1 || dailyCapPercentage > 100)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Daily cap percentage must be a number between 1 and 100',
+        code: 'INVALID_DAILY_CAP',
+      });
     }
-
-    if (multisigThresholdUSD !== undefined) {
-      if (typeof multisigThresholdUSD !== 'number' || multisigThresholdUSD < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'Multisig threshold must be a non-negative number',
-          code: 'INVALID_THRESHOLD'
-        });
-      }
+    if (
+      singleTransferMaxPercentage !== undefined &&
+      (typeof singleTransferMaxPercentage !== 'number' || !Number.isFinite(singleTransferMaxPercentage) ||
+        singleTransferMaxPercentage < 1 || singleTransferMaxPercentage > 100)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Single transfer max must be a number between 1 and 100',
+        code: 'INVALID_SINGLE_MAX',
+      });
+    }
+    if (
+      multisigRequiredSignatures !== undefined &&
+      (!Number.isSafeInteger(multisigRequiredSignatures) || multisigRequiredSignatures < 1)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Multisig required signatures must be a positive integer',
+        code: 'INVALID_SIGNATURE_COUNT',
+      });
     }
 
     // Update limits
     await TreasuryValidationService.updateTreasuryLimits(daoId, {
-      daoId: daoId as any,
-      dailyCapPercentage: dailyCapPercentage ? parseFloat(dailyCapPercentage as any) : undefined,
-      singleTransferMaxPercentage: singleTransferMaxPercentage ? parseFloat(singleTransferMaxPercentage as any) : undefined,
-      multisigThreshold: multisigThresholdUSD ? parseFloat(multisigThresholdUSD as any) : undefined,
-      multisigRequiredSignatures: multisigRequiredSignatures ? parseInt(multisigRequiredSignatures as any) : undefined,
-      updatedAt: new Date()
+      dailyCapPercentage,
+      dailyCapUSD,
+      monthlyCapUSD,
+      singleTransferMaxPercentage,
+      singleTransferMaxUSD,
+      multisigThreshold: multisigThresholdUSD,
+      multisigRequiredSignatures,
+      updatedBy: userId,
+      updatedAt: new Date(),
     });
 
     logger.info(`[AUDIT] Treasury limits updated for DAO ${daoId} by ${userId}`, {
       dailyCapPercentage,
+      dailyCapUSD,
+      monthlyCapUSD,
       singleTransferMaxPercentage,
+      singleTransferMaxUSD,
       multisigThresholdUSD,
       multisigRequiredSignatures
     });
@@ -406,10 +469,13 @@ router.put('/:daoId/limits', isAuthenticated, async (req: Request, res: Response
       data: {
         daoId,
         updatedFields: {
-          ...(dailyCapPercentage && { dailyCapPercentage }),
-          ...(singleTransferMaxPercentage && { singleTransferMaxPercentage }),
-          ...(multisigThresholdUSD && { multisigThresholdUSD }),
-          ...(multisigRequiredSignatures && { multisigRequiredSignatures })
+          ...(dailyCapPercentage !== undefined && { dailyCapPercentage }),
+          ...(dailyCapUSD !== undefined && { dailyCapUSD }),
+          ...(monthlyCapUSD !== undefined && { monthlyCapUSD }),
+          ...(singleTransferMaxPercentage !== undefined && { singleTransferMaxPercentage }),
+          ...(singleTransferMaxUSD !== undefined && { singleTransferMaxUSD }),
+          ...(multisigThresholdUSD !== undefined && { multisigThresholdUSD }),
+          ...(multisigRequiredSignatures !== undefined && { multisigRequiredSignatures })
         },
         updatedAt: new Date().toISOString(),
         updatedBy: userId
@@ -417,6 +483,13 @@ router.put('/:daoId/limits', isAuthenticated, async (req: Request, res: Response
     });
   } catch (error: any) {
     logger.error('[Treasury] Error updating treasury limits:', error);
+    if (error instanceof TreasuryLimitValidationError) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+        code: 'INVALID_TREASURY_LIMITS',
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Failed to update treasury limits',

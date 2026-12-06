@@ -213,7 +213,9 @@ export const requireDAORole = (...allowedRoles: string[]) => {
         .from(daoMemberships)
         .where(and(
           eq(daoMemberships.userId, userId),
-          eq(daoMemberships.daoId, daoId)
+          eq(daoMemberships.daoId, daoId),
+          eq(daoMemberships.status, 'approved'),
+          eq(daoMemberships.isBanned, false)
         ))
         .limit(1);
 

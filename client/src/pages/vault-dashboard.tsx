@@ -72,13 +72,13 @@ export default function VaultDashboard() {
           <CardTitle>Quick Actions</CardTitle>
         </CardHeader>
         <CardContent className="flex gap-4">
-          <Link href="/vault">
+          <Link to="/vault">
             <Button>Create Vault</Button>
           </Link>
-          <Link href="/proposals">
+          <Link to="/proposals">
             <Button variant="outline">View Proposals</Button>
           </Link>
-          <Link href="/wallet">
+          <Link to="/wallet">
             <Button variant="outline">Manage Wallet</Button>
           </Link>
         </CardContent>

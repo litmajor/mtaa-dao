@@ -1,4 +1,5 @@
 
+import { ethers } from 'ethers';
 import { db } from '../db';
 import { 
   daos, 
@@ -7,13 +8,16 @@ import {
   treasuryAuditLog,
   daoMemberships,
   users,
+  wallets,
   multisigWallets,
   proposalExecutionQueue
 } from '../../shared/schema';
-import { eq, and, desc, gte, lte, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, lte, inArray, or, sql } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { AppError, ValidationError, NotFoundError } from '../middleware/errorHandler';
 import { TreasuryService } from './treasuryService';
+import { TreasuryOnchainService, treasuryOnchainService } from './treasuryOnchainService';
+import { TreasuryValidationService } from './treasuryValidationService';
 
 export class TreasuryMultisigService {
   
@@ -23,13 +27,25 @@ export class TreasuryMultisigService {
   async proposeWithdrawal(
     daoId: string,
     proposedBy: string,
-    amount: number,
+    amount: string | number,
     recipient: string,
     purpose: string,
     currency: string = 'cUSD',
     proposalId?: string,
+    requestedProposerAddress?: string,
   ) {
     try {
+      const amountText = typeof amount === 'number' ? amount.toFixed(2) : amount.trim();
+      if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(amountText)) {
+        throw new ValidationError('Withdrawal amount must be a positive decimal with at most 2 places');
+      }
+      const [wholeAmount, fractionalAmount = ''] = amountText.split('.');
+      const amountCents = BigInt(wholeAmount) * 100n + BigInt(fractionalAmount.padEnd(2, '0'));
+      if (amountCents <= 0n || amountCents > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new ValidationError('Withdrawal amount is outside the supported range');
+      }
+      const amountNumber = Number(amountText);
+
       // Get DAO treasury settings
       const dao = await db.select().from(daos).where(eq(daos.id, daoId)).limit(1);
       if (!dao.length) throw new NotFoundError('DAO not found');
@@ -50,7 +66,7 @@ export class TreasuryMultisigService {
         if (!linkedExecution ||
             linkedExecution.executionType !== 'treasury_transfer' ||
             String(executionData.recipient || '').toLowerCase() !== recipient.toLowerCase() ||
-            Number(executionData.amount) !== amount ||
+            Number(executionData.amount) !== amountNumber ||
             String(executionData.currency || 'cUSD').toUpperCase() !== currency.toUpperCase()) {
           throw new ValidationError('Proposal does not have a matching approved treasury transfer awaiting settlement');
         }
@@ -59,7 +75,7 @@ export class TreasuryMultisigService {
           .from(treasuryMultisigTransactions)
           .where(and(
             eq(treasuryMultisigTransactions.daoId, daoId),
-            sql`${treasuryMultisigTransactions.metadata}->>'proposalId' = ${proposalId}`,
+            sql`${treasuryMultisigTransactions.metadata}->>'governanceProposalId' = ${proposalId}`,
           ))
           .limit(1);
         if (existingLink) throw new ValidationError('A multisig transaction is already linked to this proposal');
@@ -69,11 +85,13 @@ export class TreasuryMultisigService {
       const membership = await db.select().from(daoMemberships)
         .where(and(
           eq(daoMemberships.daoId, daoId),
-          eq(daoMemberships.userId, proposedBy)
+          eq(daoMemberships.userId, proposedBy),
+          eq(daoMemberships.status, 'approved'),
+          eq(daoMemberships.isBanned, false)
         ))
         .limit(1);
 
-      if (!membership.length || !['elder', 'admin'].includes(membership[0].role || '')) {
+      if (!membership.length || !['elder', 'admin', 'owner', 'creator'].includes(membership[0].role || '')) {
         throw new ValidationError('Only elders and admins can propose treasury withdrawals');
       }
 
@@ -81,42 +99,94 @@ export class TreasuryMultisigService {
         throw new ValidationError('Treasury is frozen; new withdrawal proposals are temporarily blocked');
       }
 
-      const wallet = await db.select({ id: multisigWallets.id })
+      if (!daoData.chamaTreasuryAddress) {
+        throw new ValidationError('A deployed ChamaTreasury contract is required before withdrawals can be proposed');
+      }
+      if (!ethers.isAddress(recipient)) {
+        throw new ValidationError('Withdrawal recipient must be a valid wallet address');
+      }
+
+      const wallet = await db.select({
+        id: multisigWallets.id,
+        contractAddress: multisigWallets.contractAddress,
+        chainId: multisigWallets.chainId,
+        requiredSignatures: multisigWallets.requiredSignatures,
+      })
         .from(multisigWallets)
         .where(and(
           eq(multisigWallets.daoId, daoId),
-          eq(multisigWallets.isActive, true)
+          eq(multisigWallets.isActive, true),
+          sql`lower(${multisigWallets.contractAddress}) = lower(${daoData.chamaTreasuryAddress})`
         ))
         .limit(1);
       if (!wallet.length) {
-        throw new ValidationError('No active multisig wallet is configured for this DAO');
+        throw new ValidationError('The DAO treasury contract is not registered as an active multisig wallet');
+      }
+      const network = await treasuryOnchainService.getNetworkInfo();
+      if (network.chainId !== wallet[0].chainId) {
+        throw new ValidationError('Registered treasury wallet chain does not match the configured RPC network');
       }
 
-      // CRITICAL: Check multi-sig threshold
-      const needsMultisig = daoData.treasuryMultisigEnabled && 
-                           amount >= parseFloat(daoData.treasuryWithdrawalThreshold || '1000');
-
-      if (needsMultisig) {
-        // Check sufficient signers available
-        const signers = (daoData.treasurySigners as any[]) || [];
-        if (signers.length < (daoData.treasuryRequiredSignatures || 3)) {
-          throw new ValidationError(`Insufficient signers configured. Need ${daoData.treasuryRequiredSignatures}, have ${signers.length}`);
-        }
+      if (!daoData.treasuryMultisigEnabled) {
+        throw new ValidationError('Treasury multisig must remain enabled for contract withdrawals');
       }
 
-      // CRITICAL: Check daily spending limit
+      if (currency.toUpperCase() !== 'CUSD') {
+        throw new ValidationError('Only cUSD withdrawals are currently supported by the DAO treasury contract');
+      }
+      const amountWei = BigInt(TreasuryOnchainService.parseAmount(amountText, 18));
+      const runtimeConfig = await treasuryOnchainService.getTreasuryRuntimeConfig(wallet[0].contractAddress);
+      if (runtimeConfig.mode !== 1) {
+        throw new ValidationError('Treasury must be activated in LIVE_VAULT mode before withdrawals can be proposed');
+      }
+      if (
+        runtimeConfig.requiredSignatures < 2 ||
+        runtimeConfig.requiredSignatures !== wallet[0].requiredSignatures ||
+        runtimeConfig.signers.length < runtimeConfig.requiredSignatures
+      ) {
+        throw new ValidationError('On-chain multisig configuration is invalid or differs from the registered wallet');
+      }
+
+      const proposerWallets = await db.select({ address: wallets.address })
+        .from(wallets)
+        .where(and(eq(wallets.userId, proposedBy), eq(wallets.isActive, true)));
+      const proposerAddress = proposerWallets
+        .map((entry) => entry.address)
+        .find((address) =>
+          (!requestedProposerAddress ||
+            address.toLowerCase() === requestedProposerAddress.toLowerCase()) &&
+          runtimeConfig.signers.some(
+            (signer) => signer.toLowerCase() === address.toLowerCase()
+          )
+        );
+      if (!proposerAddress) {
+        throw new ValidationError('Your account does not have a linked wallet that is an on-chain treasury signer');
+      }
+
+      const treasuryBalance = BigInt(
+        await treasuryOnchainService.getTreasuryStablecoinBalance(wallet[0].contractAddress)
+      );
+      if (amountWei > treasuryBalance) {
+        throw new ValidationError('Treasury has insufficient on-chain stablecoin balance');
+      }
+
+      // Apply the persisted DAO policy against the live contract balance.
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       const dailySpent = await this.getDailySpending(daoId, today);
-      
-      if (dailySpent + amount > parseFloat(daoData.treasuryDailyLimit || '10000')) {
-        throw new ValidationError(`Daily spending limit exceeded. Limit: ${daoData.treasuryDailyLimit}, Already spent: ${dailySpent}`);
-      }
-
-      // CRITICAL: Check treasury balance
-      const currentBalance = parseFloat(daoData.treasuryBalance || '0');
-      if (amount > currentBalance) {
-        throw new ValidationError(`Insufficient treasury balance. Available: ${currentBalance}, Requested: ${amount}`);
+      const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+      const monthlySpent = await this.getMonthlySpending(daoId, monthStart);
+      const amountValidation = await TreasuryValidationService.validateTransferAmount(
+        daoId,
+        amountNumber,
+        {
+          treasuryBalanceUSD: Number(ethers.formatUnits(treasuryBalance, 18)),
+          dailySpentUSD: dailySpent,
+          monthlySpentUSD: monthlySpent,
+        },
+      );
+      if (!amountValidation.valid) {
+        throw new ValidationError(amountValidation.reason || 'Treasury spending limit exceeded');
       }
 
       // Create multi-sig transaction
@@ -127,19 +197,21 @@ export class TreasuryMultisigService {
         multisigWalletId: wallet[0].id,
         proposedBy,
         transactionType: 'withdrawal',
-        amount: amount.toString(),
+        amount: amountNumber.toFixed(2),
         currency,
         recipient,
         purpose,
-        requiredSignatures: needsMultisig ? (daoData.treasuryRequiredSignatures || 3) : 1,
-        currentSignatures: 1, // proposer auto-signs
-        signers: [{
-          userId: proposedBy,
-          signedAt: new Date().toISOString(),
-          signature: 'auto_proposal'
-        }],
-        status: needsMultisig ? 'pending' : 'approved',
-        ...(proposalId ? { metadata: { proposalId, proposalExecutionQueueId: linkedExecution?.id } } : {}),
+        requiredSignatures: runtimeConfig.requiredSignatures,
+        currentSignatures: 0,
+        signers: [],
+        status: 'pending',
+        metadata: {
+          proposerAddress,
+          ...(proposalId ? {
+            governanceProposalId: proposalId,
+            proposalExecutionQueueId: linkedExecution?.id,
+          } : {}),
+        },
         expiresAt
       }).returning();
 
@@ -148,13 +220,13 @@ export class TreasuryMultisigService {
         daoId,
         actorId: proposedBy,
         action: 'withdrawal_proposed',
-        amount,
+        amount: amountNumber,
         reason: purpose,
         multisigTxId: transaction.id,
-        severity: amount > 5000 ? 'high' : 'medium'
+        severity: amountNumber > 5000 ? 'high' : 'medium'
       });
 
-      Logger.getLogger().info(`Treasury withdrawal proposed: ${transaction.id}, amount: ${amount}, requires ${transaction.requiredSignatures} signatures`);
+      Logger.getLogger().info(`Treasury withdrawal proposed: ${transaction.id}, amount: ${amountText}, requires ${transaction.requiredSignatures} signatures`);
 
       return transaction;
     } catch (error: any) {
@@ -164,82 +236,14 @@ export class TreasuryMultisigService {
   }
 
   /**
-   * CRITICAL: Sign a multi-sig transaction
+   * Legacy detached signing is not supported by ChamaTreasury.
    */
   async signTransaction(txId: string, signerId: string) {
-    try {
-      const tx = await db.select().from(treasuryMultisigTransactions)
-        .where(eq(treasuryMultisigTransactions.id, txId))
-        .limit(1);
-
-      if (!tx.length) throw new NotFoundError('Transaction not found');
-      const transaction = tx[0];
-
-      // Validate status
-      if (transaction.status !== 'pending') {
-        throw new ValidationError(`Transaction is ${transaction.status}, cannot sign`);
-      }
-
-      // Check expiry
-      if (new Date() > new Date(transaction.expiresAt!)) {
-        await db.update(treasuryMultisigTransactions)
-          .set({ status: 'expired' })
-          .where(eq(treasuryMultisigTransactions.id, txId));
-        throw new ValidationError('Transaction has expired');
-      }
-
-      // CRITICAL: Verify signer is authorized elder/admin
-      const dao = await db.select().from(daos).where(eq(daos.id, transaction.daoId)).limit(1);
-      const authorizedSigners = (dao[0].treasurySigners as any[]) || [];
-      
-      if (!authorizedSigners.includes(signerId)) {
-        throw new ValidationError('User is not an authorized signer');
-      }
-
-      // Check if already signed
-      const signers = transaction.signers as any[];
-      if (signers.some((s: any) => s.userId === signerId)) {
-        throw new ValidationError('User has already signed this transaction');
-      }
-
-      // Add signature
-      const updatedSigners = [...signers, {
-        userId: signerId,
-        signedAt: new Date().toISOString(),
-        signature: `sig_${Date.now()}`
-      }];
-
-      const newSignatureCount = updatedSigners.length;
-      const isApproved = newSignatureCount >= transaction.requiredSignatures;
-
-      await db.update(treasuryMultisigTransactions)
-        .set({
-          signers: updatedSigners,
-          currentSignatures: newSignatureCount,
-          status: isApproved ? 'approved' : 'pending',
-          approvedAt: isApproved ? new Date() : undefined,
-          updatedAt: new Date()
-        })
-        .where(eq(treasuryMultisigTransactions.id, txId));
-
-      // Audit log
-      await this.logAudit({
-        daoId: transaction.daoId,
-        actorId: signerId,
-        action: 'withdrawal_signed',
-        amount: parseFloat(transaction.amount),
-        reason: `Signed multi-sig transaction ${txId}`,
-        multisigTxId: txId,
-        severity: 'medium'
-      });
-
-      Logger.getLogger().info(`Transaction ${txId} signed by ${signerId}. Signatures: ${newSignatureCount}/${transaction.requiredSignatures}`);
-
-      return { approved: isApproved, signatures: newSignatureCount };
-    } catch (error: any) {
-      Logger.getLogger().error('Transaction signing failed:', error);
-      throw error;
-    }
+    void txId;
+    void signerId;
+    throw new ValidationError(
+      'Treasury approvals must be confirmed by an authorized wallet on-chain; detached database signatures are not accepted'
+    );
   }
 
   /**
@@ -344,6 +348,7 @@ export class TreasuryMultisigService {
   private async getDailySpending(daoId: string, date: Date): Promise<number> {
     const endOfDay = new Date(date);
     endOfDay.setHours(23, 59, 59, 999);
+    const now = new Date();
 
     const result = await db.select({
       total: sql<number>`COALESCE(SUM(CAST(${treasuryMultisigTransactions.amount} AS DECIMAL)), 0)`
@@ -351,12 +356,46 @@ export class TreasuryMultisigService {
     .from(treasuryMultisigTransactions)
     .where(and(
       eq(treasuryMultisigTransactions.daoId, daoId),
-      eq(treasuryMultisigTransactions.status, 'executed'),
-      gte(treasuryMultisigTransactions.executedAt, date),
-      lte(treasuryMultisigTransactions.executedAt, endOfDay)
+      or(
+        and(
+          eq(treasuryMultisigTransactions.status, 'executed'),
+          gte(treasuryMultisigTransactions.executedAt, date),
+          lte(treasuryMultisigTransactions.executedAt, endOfDay),
+        ),
+        and(
+          inArray(treasuryMultisigTransactions.status, ['pending', 'approved', 'submitted']),
+          gte(treasuryMultisigTransactions.createdAt, date),
+          gte(treasuryMultisigTransactions.expiresAt, now),
+        ),
+      ),
     ));
 
-    return result[0]?.total || 0;
+    return Number(result[0]?.total ?? 0);
+  }
+
+  private async getMonthlySpending(daoId: string, monthStart: Date): Promise<number> {
+    const now = new Date();
+    const result = await db.select({
+      total: sql<number>`COALESCE(SUM(CAST(${treasuryMultisigTransactions.amount} AS DECIMAL)), 0)`,
+    })
+      .from(treasuryMultisigTransactions)
+      .where(and(
+        eq(treasuryMultisigTransactions.daoId, daoId),
+        or(
+          and(
+            eq(treasuryMultisigTransactions.status, 'executed'),
+            gte(treasuryMultisigTransactions.executedAt, monthStart),
+            lte(treasuryMultisigTransactions.executedAt, now),
+          ),
+          and(
+            inArray(treasuryMultisigTransactions.status, ['pending', 'approved', 'submitted']),
+            gte(treasuryMultisigTransactions.createdAt, monthStart),
+            gte(treasuryMultisigTransactions.expiresAt, now),
+          ),
+        ),
+      ));
+
+    return Number(result[0]?.total ?? 0);
   }
 
   /**

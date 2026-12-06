@@ -1960,6 +1960,7 @@ export async function recordRotationContributionForUser(daoId: string, userId: s
       metadata: {
         method: 'on-chain stablecoin',
         chainStatus: 'recording',
+        transferHash: transactionHash,
         onChainTransactionHash: transactionHash,
         cycleNumber: contributionState.cycleNumber,
         stablecoin,
@@ -1981,9 +1982,22 @@ export async function recordRotationContributionForUser(daoId: string, userId: s
         rotationCycleNumber: contributionState.cycleNumber,
       });
     }
-    return { contributionId: contribution.id, status: 'already_recorded', cycleNumber: contributionState.cycleNumber };
+    const metadata = (contribution.metadata || {}) as Record<string, unknown>;
+    const oracleRecordTxHash = typeof metadata.oracleRecordTxHash === 'string'
+      ? metadata.oracleRecordTxHash
+      : null;
+    return {
+      contributionId: contribution.id,
+      status: 'already_recorded',
+      cycleNumber: contributionState.cycleNumber,
+      transferHash: transactionHash,
+      transactionHash,
+      oracleRecordTxHash,
+    };
   }
 
+  let oracleRecordTxHash: string | null = null;
+  let oracleRecordBlockNumber: number | null = null;
   const completion = await db.transaction(async (tx) => {
     await tx.select({ id: daos.id }).from(daos).where(eq(daos.id, daoId)).for('update');
     const [currentContribution] = await tx.select().from(daoContributions)
@@ -1992,6 +2006,10 @@ export async function recordRotationContributionForUser(daoId: string, userId: s
       .limit(1);
     if (!currentContribution) throw new Error('Rotation contribution disappeared while being recorded');
     if (['approved', 'completed', 'rotation_pending'].includes(currentContribution.status || '')) {
+      const metadata = (currentContribution.metadata || {}) as Record<string, unknown>;
+      oracleRecordTxHash = typeof metadata.oracleRecordTxHash === 'string'
+        ? metadata.oracleRecordTxHash
+        : null;
       return { alreadyRecorded: true };
     }
 
@@ -2016,12 +2034,18 @@ export async function recordRotationContributionForUser(daoId: string, userId: s
       if (otherRecordedContribution) {
         throw new Error('Member has already contributed with a different transaction for the current cycle');
       }
+      const metadata = (currentContribution.metadata || {}) as Record<string, unknown>;
+      oracleRecordTxHash = typeof metadata.oracleRecordTxHash === 'string'
+        ? metadata.oracleRecordTxHash
+        : null;
     } else {
-      await recordContributionOnChain(
+      const oracleReceipt = await recordContributionOnChain(
         dao.chamaTreasuryAddress!,
         getRotationMemberId(userId),
         contributionState.monthlyContribution
       );
+      oracleRecordTxHash = oracleReceipt.transactionHash;
+      oracleRecordBlockNumber = oracleReceipt.blockNumber;
     }
 
     await tx.update(daoContributions).set({
@@ -2031,6 +2055,8 @@ export async function recordRotationContributionForUser(daoId: string, userId: s
       metadata: {
         ...((currentContribution.metadata || {}) as Record<string, unknown>),
         chainStatus: 'recorded',
+        ...(oracleRecordTxHash ? { oracleRecordTxHash } : {}),
+        ...(oracleRecordBlockNumber !== null ? { oracleRecordBlockNumber } : {}),
       },
       completedAt: new Date(),
       updatedAt: new Date(),
@@ -2046,7 +2072,14 @@ export async function recordRotationContributionForUser(daoId: string, userId: s
         rotationCycleNumber: contributionState.cycleNumber,
       });
     }
-    return { contributionId: contribution.id, status: 'already_recorded', cycleNumber: contributionState.cycleNumber };
+    return {
+      contributionId: contribution.id,
+      status: 'already_recorded',
+      cycleNumber: contributionState.cycleNumber,
+      transferHash: transactionHash,
+      transactionHash,
+      oracleRecordTxHash,
+    };
   }
 
   if (stableInflowResult?.success && stableInflowResult.stableInflowEventId) {
@@ -2061,7 +2094,10 @@ export async function recordRotationContributionForUser(daoId: string, userId: s
     contributionId: contribution.id,
     status: 'approved',
     cycleNumber: contributionState.cycleNumber,
+    transferHash: transactionHash,
     transactionHash,
+    oracleRecordTxHash,
+    oracleRecordBlockNumber,
     stableInflowEventId: stableInflowResult?.stableInflowEventId,
     stableInflowTrackingError: stableInflowResult?.success ? undefined : stableInflowResult?.error,
   };

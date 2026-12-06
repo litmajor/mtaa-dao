@@ -35,7 +35,7 @@ async function requireDAOMembershipFromSource(
   source: DaoIdSource
 ) {
   try {
-    const userId = req.user?.id;
+    const userId = req.user?.id || req.user?.claims?.sub;
     const daoId = getDaoIdFromRequest(req, source);
 
     if (!userId) {

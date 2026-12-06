@@ -16,7 +16,14 @@ vi.mock('../services/rules-integration', () => ({
 vi.mock('../services/rotation_contract', () => ({
   distributeToRecipientOnChain: vi.fn(),
   initializeRotationOnChain: vi.fn(),
+  getStablecoinDecimals: vi.fn(),
+  getStablecoinSymbol: vi.fn(),
+  inspectRotationContribution: vi.fn(),
   recordContributionOnChain: vi.fn(),
+  verifyStablecoinTransfer: vi.fn(),
+}));
+vi.mock('../services/stableInflowModule', () => ({
+  stableInflowModule: { isEnabled: vi.fn(() => false) },
 }));
 vi.mock('../services/mpesaB2cPayoutService', () => ({
   getB2cCallbackToken: vi.fn(() => 'test-callback-token'),
@@ -28,12 +35,20 @@ import {
   completeManualRotation,
   processRotation,
   reconcileRotationB2cCallback,
+  recordRotationContributionForUser,
   shouldUseOnChainRotationRail,
 } from '../api/rotation_service';
 import { db } from '../db';
-import { distributeToRecipientOnChain } from '../services/rotation_contract';
+import {
+  distributeToRecipientOnChain,
+  getStablecoinDecimals,
+  getStablecoinSymbol,
+  inspectRotationContribution,
+  recordContributionOnChain,
+  verifyStablecoinTransfer,
+} from '../services/rotation_contract';
 
-function createTransaction(selectResults: unknown[]) {
+function createTransaction(selectResults: unknown[], insertedRows: unknown[] = []) {
   let selectIndex = 0;
   const updates: Array<{ values: unknown; where: unknown }> = [];
 
@@ -75,16 +90,119 @@ function createTransaction(selectResults: unknown[]) {
       };
     }),
     insert: vi.fn(() => ({
-      values: vi.fn(() => Promise.resolve([])),
+      values: vi.fn(() => {
+        const result = Promise.resolve(insertedRows);
+        return {
+          returning: vi.fn(() => result),
+          then: result.then.bind(result),
+        };
+      }),
     })),
   };
 
   return { tx, updates };
 }
 
-describe('completeManualRotation', () => {
+describe('rotation service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('returns and persists both the member transfer and oracle recording receipts', async () => {
+    const daoId = 'dao-1';
+    const userId = 'member-1';
+    const treasuryAddress = '0x1111111111111111111111111111111111111111';
+    const stablecoin = '0x2222222222222222222222222222222222222222';
+    const memberWallet = '0x3333333333333333333333333333333333333333';
+    const transferHash = `0x${'a'.repeat(64)}`;
+    const oracleRecordTxHash = `0x${'b'.repeat(64)}`;
+    const dao = { id: daoId, chamaTreasuryAddress: treasuryAddress, daoType: 'community' };
+    const contribution = {
+      id: 'contribution-1',
+      daoId,
+      contributorId: userId,
+      status: 'processing',
+      metadata: {
+        transferHash,
+        onChainTransactionHash: transferHash,
+      },
+    };
+    const initialTx = createTransaction(
+      [[dao], [], [{ id: 'contribution-type-1' }]],
+      [contribution],
+    );
+    const completionTx = createTransaction([[dao], [contribution]]);
+    const dbSelectResults: unknown[] = [
+      [dao],
+      [{ status: 'approved', isBanned: false }],
+      [{ walletAddress: memberWallet }],
+    ];
+    let dbSelectIndex = 0;
+    vi.mocked(db.select).mockImplementation(() => {
+      let resultIndex = -1;
+      const query: any = {
+        from: vi.fn(() => query),
+        where: vi.fn(() => {
+          resultIndex = dbSelectIndex++;
+          return query;
+        }),
+        limit: vi.fn(() => Promise.resolve(dbSelectResults[resultIndex])),
+      };
+      return query;
+    });
+    const transactions = [initialTx.tx, completionTx.tx];
+    vi.mocked(db.transaction).mockImplementation(async (callback: any) => {
+      const tx = transactions.shift();
+      if (!tx) throw new Error('Unexpected database transaction');
+      return callback(tx);
+    });
+    vi.mocked(inspectRotationContribution).mockResolvedValue({
+      totalMembers: 2,
+      monthlyContribution: 2n * 10n ** 18n,
+      stablecoin,
+      cycleNumber: 1,
+      cycleStartTimestamp: 1,
+      hasPaid: false,
+    });
+    vi.mocked(verifyStablecoinTransfer).mockResolvedValue({
+      blockNumber: 100,
+      blockTimestamp: 100,
+      chainId: 42220,
+      confirmations: 3,
+      logIndex: 4,
+      amount: 2n * 10n ** 18n,
+    });
+    vi.mocked(getStablecoinDecimals).mockResolvedValue(18);
+    vi.mocked(getStablecoinSymbol).mockResolvedValue('cUSD');
+    vi.mocked(recordContributionOnChain).mockResolvedValue({
+      transactionHash: oracleRecordTxHash,
+      blockNumber: 101,
+    });
+    const previousStablecoin = process.env.STABLECOIN_ADDRESS;
+    process.env.STABLECOIN_ADDRESS = stablecoin;
+
+    try {
+      const result = await recordRotationContributionForUser(daoId, userId, transferHash);
+
+      expect(result).toMatchObject({
+        status: 'approved',
+        transferHash,
+        transactionHash: transferHash,
+        oracleRecordTxHash,
+        oracleRecordBlockNumber: 101,
+      });
+      expect(recordContributionOnChain).toHaveBeenCalledOnce();
+      expect(completionTx.updates[0].values).toMatchObject({
+        metadata: {
+          chainStatus: 'recorded',
+          oracleRecordTxHash,
+          oracleRecordBlockNumber: 101,
+        },
+      });
+    } finally {
+      if (previousStablecoin === undefined) delete process.env.STABLECOIN_ADDRESS;
+      else process.env.STABLECOIN_ADDRESS = previousStablecoin;
+    }
   });
 
   describe('shouldUseOnChainRotationRail', () => {

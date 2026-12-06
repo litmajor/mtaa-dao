@@ -39,6 +39,7 @@ router.use('/:daoId/*', requireDAORole('member', 'elder', 'manager', 'rebalancer
 router.post(
   '/:daoId/activity/award',
   (authenticateToken as any),
+  requireDAORole('owner', 'admin', 'elder'),
   async (req: any, res: Response) => {
     try {
       const { daoId } = req.params;
@@ -277,13 +278,12 @@ router.get(
 router.post(
   '/:daoId/promotion/accept',
   (authenticateToken as any),
+  requireDAORole('owner', 'admin', 'elder'),
   async (req: any, res: Response) => {
     try {
       const { daoId } = req.params;
       const adminId = (req as any).userId;
       const { requestId } = req.body;
-
-      // TODO: Verify admin permissions
 
       const promotion = await PromotionService.acceptPromotionRequest(
         requestId,
@@ -311,13 +311,12 @@ router.post(
 router.post(
   '/:daoId/promotion/reject',
   (authenticateToken as any),
+  requireDAORole('owner', 'admin', 'elder'),
   async (req: any, res: Response) => {
     try {
       const { daoId } = req.params;
       const adminId = (req as any).userId;
       const { requestId, reason } = req.body;
-
-      // TODO: Verify admin permissions
 
       await PromotionService.rejectPromotionRequest(
         requestId,

@@ -1,4 +1,3 @@
-import 'express';
 import type { TokenPayload } from '../auth';
 
 type DaoMembershipInfo = {
@@ -41,12 +40,16 @@ type AuthenticatedUser = {
   };
 };
 
-declare module 'express' {
-  interface Request {
-    user?: AuthenticatedUser;
-    daoMembership?: DaoMembershipInfo;
-    daoId?: string;
-    daoRole?: string;
-    session?: any;
+declare global {
+  namespace Express {
+    interface User extends AuthenticatedUser {}
+
+    interface Request {
+      user?: User;
+      daoMembership?: DaoMembershipInfo;
+      daoId?: string;
+      daoRole?: string;
+      session?: any;
+    }
   }
 }

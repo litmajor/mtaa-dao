@@ -5,27 +5,35 @@ import { z } from 'zod';
 import { db } from '../storage';
 import { p2pTransfers } from '../../shared/p2pTransferSchema';
 import { users } from '../../shared/schema';
-import { accounts, accountTransactions } from '../../shared/accountSchema';
-import { transactionLimitService } from '../services/transactionLimitService';
-import { exchangeRateService } from '../services/exchangeRateService';
-import { postPlatformTransfer } from '../services/platformLedgerService';
-import { eq, or, and, desc } from 'drizzle-orm';
-import crypto from 'crypto';
+import { accounts } from '../../shared/accountSchema';
+import { eq, or, and, desc, ilike, ne, inArray, isNull, sql } from 'drizzle-orm';
+import { isAuthenticated } from '../auth';
+import { createRateLimiter } from '../middleware/rateLimiting';
+import { p2pTransferService, P2PTransferError } from '../services/p2pTransferService';
+import bcrypt from 'bcryptjs';
 
 const router = express.Router();
-
-type AuthRequest = Request & { user?: { id?: string; username?: string; role?: string } };
-
-import { isAuthenticated } from '../auth';
-import { requirePINVerification, checkAmountThreshold } from '../middleware/pin-verification';
+const usdPeggedCurrencies = ['USD', 'CUSD', 'USDC', 'USDT', 'DAI'];
 
 // Validation schemas
 const transferSchema = z.object({
-  receiverId: z.string().uuid(),
-  amountUSD: z.number().min(0.01).max(100000),
-  currency: z.string().default('cUSD'),
-  reference: z.string().optional(),
+  receiverId: z.string().min(1).max(255),
+  amountUSD: z.number().finite().min(0.01).max(100000).refine(
+    (amount) => Math.abs(amount * 100 - Math.round(amount * 100)) < 1e-8,
+    'Amount must have at most 2 decimal places',
+  ),
+  currency: z.string().trim().min(1).max(16)
+    .refine((currency) => usdPeggedCurrencies.includes(currency.toUpperCase()), 'P2P transfers require a USD-denominated stablecoin')
+    .default('cUSD'),
+  reference: z.string().max(140).optional(),
   idempotencyKey: z.string().uuid('Idempotency key must be a valid UUID'), // Required for idempotency
+  pin: z.string().regex(/^(?:\d{4}|\d{6})$/).optional(),
+});
+
+const transferPinLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 10,
+  keyGenerator: (req: Request) => `p2p-pin:${req.user?.id || req.ip}`,
 });
 
 /**
@@ -33,285 +41,139 @@ const transferSchema = z.object({
  * Initiate a P2P transfer with KYC limit checking and balance debit/credit
  * Auth: Requires upstream isAuthenticated middleware (req.user.id must be set)
  */
-router.post('/send', isAuthenticated, (_req: Request, res: express.Response) => {
-  // Disabled: the handler below checks the balance outside its transaction and also
-  // posts to the ledger before rewriting both balances. Remove this gate once fixed.
-  res.status(503).json({ success: false, error: 'P2P transfers are not yet available', code: 'ACTION_DISABLED' });
-}, requirePINVerification, checkAmountThreshold(process.env.PIN_REQUIRED_THRESHOLD || 1000), async (req: Request, res: express.Response) => {
+router.get('/requirements', isAuthenticated, async (req: Request, res: express.Response) => {
+  if (!req.user?.id) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  const userId = req.user.id;
   try {
-    // Auth is enforced by upstream middleware wrapper at mount point
+    const [user] = await db
+      .select({
+        pinEnabledForTransfers: users.pinEnabledForTransfers,
+        appPin: users.appPin,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+
+    const walletAccounts = await db
+      .select({
+        currency: accounts.currency,
+        balance: accounts.balance,
+        locked: accounts.locked,
+      })
+      .from(accounts)
+      .where(and(
+        eq(accounts.userId, req.user.id),
+        eq(accounts.accountType, 'wallet'),
+        isNull(accounts.daoId),
+        eq(accounts.status, 'active'),
+        eq(accounts.isBlocked, false),
+        inArray(sql`UPPER(${accounts.currency})`, usdPeggedCurrencies),
+      ));
+    return res.json({
+      success: true,
+      data: {
+        pinRequired: user.pinEnabledForTransfers !== false,
+        pinConfigured: Boolean(user.appPin),
+        wallets: walletAccounts.map((account) => ({
+          currency: account.currency,
+          availableBalance: Math.max(0, Number(account.balance) - Number(account.locked || '0')),
+        })),
+      },
+    });
+  } catch (error) {
+    console.error('P2P requirements error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to load transfer requirements' });
+  }
+});
+
+router.get('/recipients', isAuthenticated, async (req: Request, res: express.Response) => {
+  if (!req.user?.id) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (query.length < 2) return res.json({ success: true, data: [] });
+
+  try {
+    const recipients = await db
+      .select({ id: users.id, username: users.username, name: users.name })
+      .from(users)
+      .where(and(ne(users.id, req.user.id), ilike(users.username, `%${query}%`)))
+      .limit(10);
+    return res.json({ success: true, data: recipients });
+  } catch (error) {
+    console.error('P2P recipient search error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to search recipients' });
+  }
+});
+
+router.post('/send', isAuthenticated, transferPinLimiter, async (req: Request, res: express.Response) => {
+  try {
     if (!req.user?.id) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
 
     const senderId = req.user.id;
-    const senderUsername = ((req.user as any)?.username as string) || senderId;
     const validated = transferSchema.parse(req.body);
-
-    // Idempotency check: if this request was already processed, return cached result
-    const [existingTransfer] = await db
-      .select()
-      .from(p2pTransfers)
-      .where(eq(p2pTransfers.idempotencyKey, validated.idempotencyKey))
-      .limit(1);
-
-    if (existingTransfer) {
-      // Return cached response
-      const [receiver] = await db
-        .select()
-        .from(users)
-        .where(eq(users.id, existingTransfer.receiverId))
-        .limit(1);
-
-      return res.json({
-        success: true,
-        data: {
-          transferId: existingTransfer.transferId,
-          amount: parseFloat(existingTransfer.amountUSD),
-          amountKES: parseFloat(existingTransfer.amountKES),
-          receiver: {
-            id: receiver?.id,
-            username: receiver?.username,
-          },
-          status: existingTransfer.status,
-          isDuplicate: true,
-        },
-      });
-    }
-
-    // Check if receiver exists
-    const [receiver] = await db
-      .select()
+    const [sender] = await db
+      .select({
+        pinEnabledForTransfers: users.pinEnabledForTransfers,
+        appPin: users.appPin,
+      })
       .from(users)
-      .where(eq(users.id, validated.receiverId))
+      .where(eq(users.id, senderId))
       .limit(1);
+    if (!sender) return res.status(401).json({ success: false, error: 'Unauthorized' });
 
-    if (!receiver) {
-      return res.status(404).json({
-        success: false,
-        error: 'Receiver not found',
-      });
+    if (sender.pinEnabledForTransfers !== false) {
+      if (!sender.appPin) {
+        return res.status(409).json({
+          success: false,
+          error: { message: 'Set up an application PIN before sending transfers', code: 'PIN_NOT_CONFIGURED' },
+          code: 'PIN_NOT_CONFIGURED',
+        });
+      }
+      if (!validated.pin || !(await bcrypt.compare(validated.pin, sender.appPin))) {
+        return res.status(401).json({
+          success: false,
+          error: { message: 'Application PIN is incorrect', code: 'PIN_INVALID' },
+          code: 'PIN_INVALID',
+        });
+      }
     }
 
-    // Check sender KYC limits
-    const limitCheck = await transactionLimitService.canTransact(
-      senderId,
-      validated.amountUSD,
-      'p2p_send'
-    );
-
-    if (!limitCheck.allowed) {
-      // Record rejected transaction
-      await transactionLimitService.recordTransaction(
-        senderId,
-        validated.amountUSD,
-        'p2p_send',
-        'rejected',
-        limitCheck.reason
-      );
-
-      return res.status(403).json({
-        success: false,
-        error: limitCheck.reason,
-        code: 'KYC_LIMIT_EXCEEDED',
-        data: {
-          tier: limitCheck.tier,
-          dailyUsed: limitCheck.dailyUsed,
-          dailyLimit: limitCheck.dailyLimit,
-          monthlyUsed: limitCheck.monthlyUsed,
-          monthlyLimit: limitCheck.monthlyLimit,
-        },
-      });
-    }
-
-    // Get sender and receiver KYC tiers
-    const { kycService } = await import('../services/kycService');
-    const senderTier = await kycService.getCurrentTier(senderId);
-    const receiverTier = await kycService.getCurrentTier(validated.receiverId);
-
-    // Get sender and receiver wallet accounts
-    const [senderAccount] = await db
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.userId, senderId), eq(accounts.accountType, 'wallet')))
-      .limit(1);
-
-    const [receiverAccount] = await db
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.userId, validated.receiverId), eq(accounts.accountType, 'wallet')))
-      .limit(1);
-
-    if (!senderAccount) {
-      return res.status(400).json({
-        success: false,
-        error: 'Sender wallet account not found',
-        code: 'WALLET_NOT_FOUND',
-      });
-    }
-
-    if (!receiverAccount) {
-      return res.status(400).json({
-        success: false,
-        error: 'Receiver wallet account not found',
-        code: 'WALLET_NOT_FOUND',
-      });
-    }
-
-    if (senderAccount.currency !== receiverAccount.currency) {
-      return res.status(400).json({
-        success: false,
-        error: 'Sender and receiver wallet currencies do not match',
-        code: 'CURRENCY_MISMATCH',
-      });
-    }
-
-    // Verify sender has sufficient balance
-    const senderBalance = parseFloat(senderAccount.balance);
-    if (senderBalance < validated.amountUSD) {
-      return res.status(400).json({
-        success: false,
-        error: 'Insufficient balance',
-        code: 'INSUFFICIENT_BALANCE',
-        data: {
-          senderBalance,
-          requestedAmount: validated.amountUSD,
-        },
-      });
-    }
-
-    // Generate transfer ID and calculate exchange rate
-    const transferId = `P2P-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-    const exchangeRate = await exchangeRateService.getUSDtoKESRate();
-    const amountKES = validated.amountUSD * exchangeRate;
-
-    // Execute atomic transaction: debit sender, credit receiver, record transfer
-    const [transfer] = await db.transaction(async (tx) => {
-      await postPlatformTransfer(tx, {
-        reference: transferId,
-        fromAccountId: senderAccount.id,
-        toAccountId: receiverAccount.id,
-        amount: validated.amountUSD.toFixed(8),
-        currency: senderAccount.currency,
-        description: `P2P transfer to ${receiver.username}`,
-        metadata: { p2pTransferId: transferId },
-      });
-
-      // 1. Debit sender's wallet
-      const newSenderBalance = (senderBalance - validated.amountUSD).toFixed(8);
-      await tx
-        .update(accounts)
-        .set({
-          balance: newSenderBalance,
-          totalWithdrawn: (parseFloat(senderAccount.totalWithdrawn) + validated.amountUSD).toString(),
-          totalTransactions: senderAccount.totalTransactions + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(accounts.id, senderAccount.id));
-
-      // 2. Credit receiver's wallet
-      const newReceiverBalance = (parseFloat(receiverAccount.balance) + validated.amountUSD).toFixed(8);
-      await tx
-        .update(accounts)
-        .set({
-          balance: newReceiverBalance,
-          totalDeposited: (parseFloat(receiverAccount.totalDeposited) + validated.amountUSD).toString(),
-          totalTransactions: receiverAccount.totalTransactions + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(accounts.id, receiverAccount.id));
-
-      // 3. Record debit transaction for sender
-      await tx.insert(accountTransactions).values({
-        accountId: senderAccount.id,
-        transactionType: 'transfer',
-        amount: validated.amountUSD.toString(),
-        currency: senderAccount.currency,
-        description: `P2P transfer to ${receiver.username}`,
-        reference: transferId,
-        fromAccountId: senderAccount.id,
-        toAccountId: receiverAccount.id,
-        toUserId: validated.receiverId,
-        status: 'completed',
-        balanceBefore: senderAccount.balance,
-        balanceAfter: newSenderBalance,
-        metadata: JSON.stringify({ p2pTransferId: transferId }),
-      });
-
-      // 4. Record credit transaction for receiver
-      await tx.insert(accountTransactions).values({
-        accountId: receiverAccount.id,
-        transactionType: 'transfer',
-        amount: validated.amountUSD.toString(),
-        currency: senderAccount.currency,
-        description: `P2P transfer from ${senderUsername}`,
-        reference: transferId,
-        fromAccountId: senderAccount.id,
-        toAccountId: receiverAccount.id,
-        fromUserId: senderId,
-        status: 'completed',
-        balanceBefore: receiverAccount.balance,
-        balanceAfter: newReceiverBalance,
-        metadata: JSON.stringify({ p2pTransferId: transferId }),
-      });
-
-      // 5. Record p2p transfer
-      const result = await tx
-        .insert(p2pTransfers)
-        .values({
-          transferId,
-          senderId,
-          receiverId: validated.receiverId,
-          amountUSD: validated.amountUSD.toString(),
-          amountKES: amountKES.toString(),
-          currency: validated.currency,
-          status: 'completed',
-          senderKycTier: senderTier.tier,
-          receiverKycTier: receiverTier.tier,
-          senderDailyLimit: senderTier.dailyLimit.toString(),
-          senderMonthlyLimit: senderTier.monthlyLimit.toString(),
-          senderDailyUsed: (limitCheck.dailyUsed || 0).toString(),
-          senderMonthlyUsed: (limitCheck.monthlyUsed || 0).toString(),
-          reference: validated.reference,
-          idempotencyKey: validated.idempotencyKey,
-          completedAt: new Date(),
-        })
-        .returning();
-
-      return result;
-    });
-
-    // Record approved transaction
-    await transactionLimitService.recordTransaction(
-      senderId,
-      validated.amountUSD,
-      'p2p_send',
-      'approved'
-    );
-
-    res.json({
+    const result = await p2pTransferService.send(senderId, validated);
+    return res.json({
       success: true,
       data: {
-        transferId: transfer.transferId,
-        amount: validated.amountUSD,
-        amountKES,
-        receiver: {
-          id: receiver.id,
-          username: receiver.username,
-        },
-        status: transfer.status,
-        kycInfo: {
-          tier: limitCheck.tier,
-          dailyRemaining: (limitCheck.dailyLimit || 0) - (limitCheck.dailyUsed || 0) - validated.amountUSD,
-          monthlyRemaining: (limitCheck.monthlyLimit || 0) - (limitCheck.monthlyUsed || 0) - validated.amountUSD,
-        },
+        transferId: result.transfer.transferId,
+        amount: result.amount,
+        amountKES: result.amountKES,
+        receiver: result.receiver,
+        status: result.transfer.status,
+        isDuplicate: result.isDuplicate,
+        kycInfo: result.kycInfo,
       },
     });
-  } catch (error: any) {
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({
+        success: false,
+        error: { message: 'Invalid transfer details', code: 'VALIDATION_ERROR' },
+        code: 'VALIDATION_ERROR',
+        issues: error.issues,
+      });
+    }
+    if (error instanceof P2PTransferError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { message: error.message, code: error.code },
+        code: error.code,
+        ...(error.data ? { data: error.data } : {}),
+      });
+    }
     console.error('P2P transfer error:', error);
-    res.status(400).json({
+    return res.status(500).json({
       success: false,
-      error: error.message,
+      error: { message: 'P2P transfer failed', code: 'TRANSFER_FAILED' },
       code: 'TRANSFER_FAILED',
     });
   }
@@ -332,7 +194,7 @@ router.get('/history', async (req: Request, res) => {
     const { limit = '50', offset = '0' } = req.query;
 
     // Cap pagination limit at 100 to prevent resource exhaustion
-    const parsedLimit = Math.min(parseInt(limit as string) || 50, 100);
+    const parsedLimit = Math.max(1, Math.min(parseInt(limit as string) || 50, 100));
     const parsedOffset = Math.max(parseInt(offset as string) || 0, 0);
 
     const transfers = await db

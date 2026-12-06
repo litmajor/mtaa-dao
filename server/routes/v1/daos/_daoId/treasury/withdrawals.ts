@@ -23,7 +23,7 @@ import {
   getSignatureHistory,
 } from '../../../../../services/multisigApprovalHandler';
 import { authenticate } from '../../../../../auth';
-import { treasuryAdminGuard } from './security';
+import { holdAction, treasuryAdminGuard } from './security';
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
 
 interface ApprovalSigner {
@@ -252,7 +252,11 @@ router.get('/:approvalId/signatures', authenticate, async (req: Request, res: Re
  * Requires: DAO admin/elder; must be listed as signer
  * Body: { signature: string }
  */
-router.post('/:approvalId/approve', treasuryAdminGuard, async (req: Request, res: Response) => {
+router.post(
+  '/:approvalId/approve',
+  treasuryAdminGuard,
+  holdAction('Database signatures do not settle funds; use the unified on-chain treasury multisig flow'),
+  async (req: Request, res: Response) => {
   const { daoId, approvalId } = req.params;
   try {
     const { signature } = req.body;
@@ -287,7 +291,8 @@ router.post('/:approvalId/approve', treasuryAdminGuard, async (req: Request, res
       signature,
       ipAddress: ipAddress || undefined,
       approved: true,
-    });
+      }
+    );
 
     // Log audit event
     await logConsolidatedAuditEvent({
@@ -336,7 +341,11 @@ router.post('/:approvalId/approve', treasuryAdminGuard, async (req: Request, res
  * Requires: DAO admin/elder; must be listed as signer
  * Body: { reason?: string }
  */
-router.post('/:approvalId/reject', treasuryAdminGuard, async (req: Request, res: Response) => {
+router.post(
+  '/:approvalId/reject',
+  treasuryAdminGuard,
+  holdAction('Database rejections do not cancel on-chain proposals; use the unified on-chain treasury multisig flow'),
+  async (req: Request, res: Response) => {
   const { daoId, approvalId } = req.params;
   try {
     const { reason } = req.body;
@@ -367,7 +376,8 @@ router.post('/:approvalId/reject', treasuryAdminGuard, async (req: Request, res:
       signature: JSON.stringify({ rejected: true, reason: reason || null }),
       ipAddress: ipAddress || undefined,
       approved: false,
-    });
+      }
+    );
 
     // Log audit event
     await logConsolidatedAuditEvent({

@@ -28,6 +28,7 @@ const BackupWalletModal = React.lazy(() => import('@/components/wallet/BackupWal
 const TokenSwapModal = React.lazy(() => import('@/components/wallet/TokenSwapModal'));
 const StakingModal = React.lazy(() => import('@/components/wallet/StakingModal'));
 const EscrowInitiator = React.lazy(() => import('@/components/wallet/EscrowInitiator'));
+const P2PTransferPanel = React.lazy(() => import('@/components/wallet/P2PTransferPanel'));
 
 // Capital state and surfaces
 const CapitalLayer = React.lazy(() => import('../components/wallet/CapitalLayer'));
@@ -532,6 +533,10 @@ const EnhancedWalletPage = () => {
               <p className="text-sm text-gray-500">Generate a shareable payment link</p>
             </button>
           </div>
+        </div>
+
+        <div className="mb-8">
+          <P2PTransferPanel />
         </div>
 
         {/* Exchange Rate Widget */}

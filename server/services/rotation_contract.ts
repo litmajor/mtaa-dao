@@ -241,7 +241,14 @@ export async function recordContributionOnChain(
 ) {
   return withRotationContract(deps, async (contract) => {
     const tx = await contract.recordContribution(vaultAddress, memberId, amount);
-    return tx.wait();
+    const receipt = await tx.wait();
+    if (!receipt || !ethers.isHexString(receipt.hash, 32)) {
+      throw new Error('Rotation contribution transaction returned an invalid receipt');
+    }
+    return {
+      transactionHash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+    };
   });
 }
 

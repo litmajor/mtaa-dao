@@ -11,13 +11,7 @@ import { Router } from 'express';
 import auditLoggingService from '../../services/auditLoggingService';
 import { requireRole } from '../../middleware/rbac';
 
-type AuthenticatedRequest = Request & {
-  user?: {
-    id?: string;
-    role?: string;
-    roles?: string[];
-  };
-};
+type AuthenticatedRequest = Request;
 
 const router = Router();
 const requireSuperAdmin = requireRole('super_admin');

@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { AppError, ValidationError } from '../middleware/errorHandler';
 import { db } from '../db';
@@ -11,9 +11,21 @@ const CHAMA_TREASURY_ABI = [
   'function executeProposal(uint256 proposalId)',
   'function cancelProposal(uint256 proposalId)',
   'function getProposal(uint256 proposalId) view returns (uint8 proposalType, address proposedBy, address recipient, uint256 amount, uint256 amountKES, string reason, uint8 status, uint256 confirmations, uint256 executableAfter, bool cancelled, uint256 loanApyBp)',
+  'function proposalRequiredApprovals(uint256 proposalId) view returns (uint256)',
+  'function getSigners() view returns (address[])',
+  'function requiredSignatures() view returns (uint256)',
+  'function mode() view returns (uint8)',
+  'function stablecoin() view returns (address)',
+  'function protocolFeeBps() view returns (uint256)',
   'event ProposalCreated(uint256 indexed proposalId, uint8 proposalType, address indexed proposedBy, address indexed recipient, uint256 amount, uint256 executableAfter)',
+  'event ProposalConfirmed(uint256 indexed proposalId, address indexed confirmedBy, uint256 totalConfirmations)',
   'event ProposalExecuted(uint256 indexed proposalId, address indexed executedBy, address indexed recipient, uint256 amount)',
   'event ProposalCancelled(uint256 indexed proposalId, address indexed cancelledBy)'
+] as const;
+
+const ERC20_TRANSFER_ABI = [
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
+  'function balanceOf(address account) view returns (uint256)',
 ] as const;
 
 const FACTORY_ABI = [
@@ -23,7 +35,12 @@ const FACTORY_ABI = [
 
 const TREASURY_INTERFACE = new ethers.Interface(CHAMA_TREASURY_ABI);
 const FACTORY_INTERFACE = new ethers.Interface(FACTORY_ABI);
-const SUPPORTED_EVENT_NAMES = ['ProposalCreated', 'ProposalExecuted', 'ProposalCancelled'] as const;
+const SUPPORTED_EVENT_NAMES = [
+  'ProposalCreated',
+  'ProposalConfirmed',
+  'ProposalExecuted',
+  'ProposalCancelled',
+] as const;
 
 export type TreasuryContractEvent =
   | {
@@ -34,6 +51,16 @@ export type TreasuryContractEvent =
       recipient: string;
       amount: string;
       executableAfter: string;
+      transactionHash: string;
+      blockNumber: number;
+      blockHash: string;
+      logIndex: number;
+    }
+  | {
+      eventType: 'ProposalConfirmed';
+      proposalId: string;
+      confirmedBy: string;
+      totalConfirmations: string;
       transactionHash: string;
       blockNumber: number;
       blockHash: string;
@@ -98,6 +125,7 @@ export interface TreasuryProposalState {
   executableAfter: string;
   cancelled: boolean;
   loanApyBp: string;
+  requiredApprovals: string;
 }
 
 /**
@@ -556,6 +584,10 @@ export class TreasuryOnchainService {
       () => contract.getFunction('getProposal')(id),
       `Read proposal ${id}`
     );
+    const requiredApprovals = await this.withRpcRetry(
+      () => contract.getFunction('proposalRequiredApprovals')(id),
+      `Read independent approval threshold for proposal ${id}`
+    );
     return {
       proposalType: Number(state.proposalType),
       proposedBy: state.proposedBy,
@@ -568,6 +600,323 @@ export class TreasuryOnchainService {
       executableAfter: state.executableAfter.toString(),
       cancelled: state.cancelled,
       loanApyBp: state.loanApyBp.toString(),
+      requiredApprovals: BigInt(requiredApprovals).toString(),
+    };
+  }
+
+  async getTreasuryRuntimeConfig(treasuryAddress: string): Promise<{
+    mode: number;
+    stablecoin: string;
+    requiredSignatures: number;
+    signers: string[];
+  }> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    const contract = new ethers.Contract(treasuryAddress, CHAMA_TREASURY_ABI, this.getProvider());
+    const [mode, stablecoin, requiredSignatures, signers] = await this.withRpcRetry(
+      () => Promise.all([
+        contract.getFunction('mode')(),
+        contract.getFunction('stablecoin')(),
+        contract.getFunction('requiredSignatures')(),
+        contract.getFunction('getSigners')(),
+      ]),
+      `Read treasury configuration for ${treasuryAddress}`
+    );
+    if (!ethers.isAddress(stablecoin)) {
+      throw new AppError(`Treasury ${treasuryAddress} returned an invalid stablecoin address`, 502);
+    }
+    return {
+      mode: Number(mode),
+      stablecoin: ethers.getAddress(stablecoin),
+      requiredSignatures: Number(requiredSignatures),
+      signers: (signers as string[]).map((signer) => ethers.getAddress(signer)),
+    };
+  }
+
+  async getTreasuryStablecoinBalance(treasuryAddress: string): Promise<string> {
+    const config = await this.getTreasuryRuntimeConfig(treasuryAddress);
+    const token = new ethers.Contract(config.stablecoin, ERC20_TRANSFER_ABI, this.getProvider());
+    const balance = await this.withRpcRetry(
+      () => token.getFunction('balanceOf')(treasuryAddress),
+      `Read stablecoin balance for treasury ${treasuryAddress}`
+    );
+    return BigInt(balance).toString();
+  }
+
+  async verifyProposalCreated(
+    treasuryAddress: string,
+    transactionHash: string,
+    expected: { recipient: string; amount: string; reason: string; proposedBy: string }
+  ): Promise<{
+    proposalId: string;
+    proposedBy: string;
+    transactionHash: string;
+    confirmations: string;
+    requiredApprovals: string;
+  }> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    this.validateContractAddress(expected.recipient, 'recipient');
+    this.validateContractAddress(expected.proposedBy, 'proposer');
+    if (!ethers.isHexString(transactionHash, 32)) {
+      throw new ValidationError('Invalid transaction hash');
+    }
+
+    const receipt = await this.waitForConfirmations(transactionHash);
+    if (!receipt.to || receipt.to.toLowerCase() !== treasuryAddress.toLowerCase()) {
+      throw new ValidationError('Proposal transaction does not target the DAO treasury');
+    }
+    const transaction = await this.getProvider().getTransaction(receipt.hash);
+    const parsedTransaction = transaction
+      ? TREASURY_INTERFACE.parseTransaction({ data: transaction.data, value: transaction.value })
+      : null;
+    const expectedAmount = ethers.parseUnits(expected.amount, 18);
+    if (
+      !transaction ||
+      !parsedTransaction ||
+      parsedTransaction.name !== 'proposeWithdrawal' ||
+      parsedTransaction.args.recipient.toLowerCase() !== expected.recipient.toLowerCase() ||
+      parsedTransaction.args.amount !== expectedAmount ||
+      parsedTransaction.args.amountKES !== 0n ||
+      parsedTransaction.args.reason !== expected.reason ||
+      parsedTransaction.args.proposalType !== 0n ||
+      transaction.from.toLowerCase() !== expected.proposedBy.toLowerCase()
+    ) {
+      throw new ValidationError('Proposal transaction does not match the requested withdrawal');
+    }
+
+    const proposalLog = receipt.logs
+      .filter((log) => log.address.toLowerCase() === treasuryAddress.toLowerCase())
+      .map((log) => TREASURY_INTERFACE.parseLog(log))
+      .find((log) =>
+        log?.name === 'ProposalCreated' &&
+        log.args.proposalType === 0n &&
+        log.args.recipient.toLowerCase() === expected.recipient.toLowerCase() &&
+        log.args.amount === expectedAmount &&
+        log.args.proposedBy.toLowerCase() === expected.proposedBy.toLowerCase()
+      );
+    if (!proposalLog) {
+      throw new ValidationError('Receipt does not contain the matching withdrawal proposal event');
+    }
+    if (!ethers.isAddress(proposalLog.args.proposedBy)) {
+      throw new ValidationError('Proposal event contains an invalid proposer address');
+    }
+
+    const proposalId = proposalLog.args.proposalId.toString();
+    const proposalState = await this.getProposalState(treasuryAddress, proposalId);
+    if (
+      proposalState.cancelled ||
+      proposalState.recipient.toLowerCase() !== expected.recipient.toLowerCase() ||
+      BigInt(proposalState.amount) !== expectedAmount ||
+      proposalState.reason !== expected.reason ||
+      proposalState.proposedBy.toLowerCase() !== expected.proposedBy.toLowerCase()
+    ) {
+      throw new ValidationError('On-chain proposal state does not match the requested withdrawal');
+    }
+
+    return {
+      proposalId,
+      proposedBy: ethers.getAddress(proposalLog.args.proposedBy),
+      transactionHash: receipt.hash,
+      confirmations: proposalState.confirmations,
+      requiredApprovals: proposalState.requiredApprovals,
+    };
+  }
+
+  async verifyProposalConfirmation(
+    treasuryAddress: string,
+    transactionHash: string,
+    proposalId: string,
+  ): Promise<{ confirmedBy: string; totalConfirmations: number; transactionHash: string }> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    const id = this.validateProposalId(proposalId);
+    if (!ethers.isHexString(transactionHash, 32)) {
+      throw new ValidationError('Invalid transaction hash');
+    }
+
+    const receipt = await this.waitForConfirmations(transactionHash);
+    if (!receipt.to || receipt.to.toLowerCase() !== treasuryAddress.toLowerCase()) {
+      throw new ValidationError('Confirmation transaction does not target the DAO treasury');
+    }
+    const transaction = await this.getProvider().getTransaction(receipt.hash);
+    const parsedTransaction = transaction
+      ? TREASURY_INTERFACE.parseTransaction({ data: transaction.data, value: transaction.value })
+      : null;
+    if (
+      !transaction ||
+      !parsedTransaction ||
+      parsedTransaction.name !== 'confirmProposal' ||
+      parsedTransaction.args.proposalId !== id
+    ) {
+      throw new ValidationError('Transaction is not a confirmation for this proposal');
+    }
+    const confirmation = receipt.logs
+      .filter((log) => log.address.toLowerCase() === treasuryAddress.toLowerCase())
+      .map((log) => TREASURY_INTERFACE.parseLog(log))
+      .find((log) => log?.name === 'ProposalConfirmed' && log.args.proposalId === id);
+    if (!confirmation) {
+      throw new ValidationError('Receipt does not contain a confirmation for this proposal');
+    }
+    const runtimeConfig = await this.getTreasuryRuntimeConfig(treasuryAddress);
+    const confirmedBy = ethers.getAddress(confirmation.args.confirmedBy);
+    if (transaction.from.toLowerCase() !== confirmedBy.toLowerCase()) {
+      throw new ValidationError('Confirmation event signer does not match the transaction sender');
+    }
+    if (!runtimeConfig.signers.some((signer) => signer.toLowerCase() === confirmedBy.toLowerCase())) {
+      throw new ValidationError('Confirmation event was emitted by an address that is not a treasury signer');
+    }
+
+    const state = await this.getProposalState(treasuryAddress, proposalId);
+    const totalConfirmations = Number(confirmation.args.totalConfirmations);
+    if (Number(state.confirmations) < totalConfirmations) {
+      throw new ValidationError('On-chain proposal state is behind the confirmation receipt');
+    }
+    return { confirmedBy, totalConfirmations, transactionHash: receipt.hash };
+  }
+
+  async verifyProposalCancellation(
+    treasuryAddress: string,
+    transactionHash: string,
+    proposalId: string,
+  ): Promise<{ cancelledBy: string; transactionHash: string }> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    const id = this.validateProposalId(proposalId);
+    if (!ethers.isHexString(transactionHash, 32)) {
+      throw new ValidationError('Invalid transaction hash');
+    }
+
+    const receipt = await this.waitForConfirmations(transactionHash);
+    if (!receipt.to || receipt.to.toLowerCase() !== treasuryAddress.toLowerCase()) {
+      throw new ValidationError('Cancellation transaction does not target the DAO treasury');
+    }
+    const transaction = await this.getProvider().getTransaction(receipt.hash);
+    const parsedTransaction = transaction
+      ? TREASURY_INTERFACE.parseTransaction({ data: transaction.data, value: transaction.value })
+      : null;
+    if (
+      !transaction ||
+      !parsedTransaction ||
+      parsedTransaction.name !== 'cancelProposal' ||
+      parsedTransaction.args.proposalId !== id
+    ) {
+      throw new ValidationError('Transaction is not a cancellation for this proposal');
+    }
+    const cancellation = receipt.logs
+      .filter((log) => log.address.toLowerCase() === treasuryAddress.toLowerCase())
+      .map((log) => TREASURY_INTERFACE.parseLog(log))
+      .find((log) => log?.name === 'ProposalCancelled' && log.args.proposalId === id);
+    if (!cancellation) {
+      throw new ValidationError('Receipt does not contain a cancellation for this proposal');
+    }
+    const state = await this.getProposalState(treasuryAddress, proposalId);
+    if (!state.cancelled || state.status !== 3) {
+      throw new ValidationError('On-chain proposal is not cancelled');
+    }
+    const cancelledBy = ethers.getAddress(cancellation.args.cancelledBy);
+    if (transaction.from.toLowerCase() !== cancelledBy.toLowerCase()) {
+      throw new ValidationError('Cancellation event signer does not match the transaction sender');
+    }
+    return {
+      cancelledBy,
+      transactionHash: receipt.hash,
+    };
+  }
+
+  async verifyProposalExecution(
+    treasuryAddress: string,
+    expected: {
+      proposalId: string;
+      recipient: string;
+      amount: string;
+      transactionHash: string;
+      reason?: string;
+      proposedBy?: string;
+    }
+  ): Promise<{ receipt: ethers.TransactionReceipt; netAmount: string; stablecoin: string; executedBy: string }> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    this.validateContractAddress(expected.recipient, 'recipient');
+    const proposalId = this.validateProposalId(expected.proposalId);
+    if (!ethers.isHexString(expected.transactionHash, 32)) {
+      throw new ValidationError('Invalid transaction hash');
+    }
+
+    const receipt = await this.waitForConfirmations(expected.transactionHash);
+    if (!receipt.to || receipt.to.toLowerCase() !== treasuryAddress.toLowerCase()) {
+      throw new ValidationError('Execution transaction does not target the DAO treasury');
+    }
+
+    const execution = receipt.logs
+      .filter((log) => log.address.toLowerCase() === treasuryAddress.toLowerCase())
+      .map((log) => TREASURY_INTERFACE.parseLog(log))
+      .find((log) =>
+        log?.name === 'ProposalExecuted' &&
+        log.args.proposalId === proposalId &&
+        log.args.recipient.toLowerCase() === expected.recipient.toLowerCase()
+      );
+    if (!execution) {
+      throw new ValidationError('Receipt does not contain the matching ProposalExecuted event');
+    }
+    const transaction = await this.getProvider().getTransaction(receipt.hash);
+    const executor = ethers.getAddress(execution.args.executedBy);
+    if (!transaction || transaction.from.toLowerCase() !== executor.toLowerCase()) {
+      throw new ValidationError('Execution event signer does not match the transaction sender');
+    }
+
+    const expectedAmount = ethers.parseUnits(expected.amount, 18);
+    if (execution.args.amount !== expectedAmount) {
+      throw new ValidationError('Executed amount does not match the approved withdrawal');
+    }
+
+    const runtimeConfig = await this.getTreasuryRuntimeConfig(treasuryAddress);
+    if (runtimeConfig.mode !== 1) {
+      throw new ValidationError('Treasury is in ledger-only mode; no funds were settled');
+    }
+
+    const treasuryContract = new ethers.Contract(
+      treasuryAddress,
+      CHAMA_TREASURY_ABI,
+      this.getProvider()
+    );
+    const feeBps = BigInt(await this.withRpcRetry(
+      () => treasuryContract.getFunction('protocolFeeBps')(),
+      `Read treasury fee for ${treasuryAddress}`
+    ));
+    if (feeBps < 0n || feeBps > 10_000n) {
+      throw new AppError('Treasury returned an invalid protocol fee', 502);
+    }
+    const expectedNetAmount = expectedAmount * (10_000n - feeBps) / 10_000n;
+    const transferInterface = new ethers.Interface(ERC20_TRANSFER_ABI);
+    const hasMatchingTransfer = receipt.logs.some((log) => {
+      if (log.address.toLowerCase() !== runtimeConfig.stablecoin.toLowerCase()) return false;
+      const transfer = transferInterface.parseLog(log);
+      return transfer?.name === 'Transfer' &&
+        transfer.args.from.toLowerCase() === treasuryAddress.toLowerCase() &&
+        transfer.args.to.toLowerCase() === expected.recipient.toLowerCase() &&
+        transfer.args.value === expectedNetAmount;
+    });
+    if (!hasMatchingTransfer) {
+      throw new ValidationError(
+        'Execution receipt contains no matching stablecoin transfer from the treasury to the recipient'
+      );
+    }
+
+    const proposalState = await this.getProposalState(treasuryAddress, expected.proposalId);
+    if (
+      proposalState.status !== 2 ||
+      proposalState.cancelled ||
+      proposalState.proposalType !== 0 ||
+      proposalState.recipient.toLowerCase() !== expected.recipient.toLowerCase() ||
+      BigInt(proposalState.amount) !== expectedAmount ||
+      (expected.reason !== undefined && proposalState.reason !== expected.reason) ||
+      (expected.proposedBy !== undefined &&
+        proposalState.proposedBy.toLowerCase() !== expected.proposedBy.toLowerCase())
+    ) {
+      throw new ValidationError('On-chain proposal state does not match the settled withdrawal');
+    }
+
+    return {
+      receipt,
+      netAmount: expectedNetAmount.toString(),
+      stablecoin: runtimeConfig.stablecoin,
+      executedBy: executor,
     };
   }
 
@@ -582,39 +931,6 @@ export class TreasuryOnchainService {
     }
 
     try {
-      const receipt = await this.waitForConfirmations(submittedTxHash);
-
-      if (!receipt.to || receipt.to.toLowerCase() !== contractAddress.toLowerCase()) {
-        throw new ValidationError(
-          'Transaction receipt does not target the supplied treasury contract'
-        );
-      }
-
-      const executionLog = receipt.logs.find((log) => {
-        if (log.address.toLowerCase() !== contractAddress.toLowerCase()) return false;
-        return TREASURY_INTERFACE.parseLog(log)?.name === 'ProposalExecuted';
-      });
-      if (!executionLog) {
-        throw new ValidationError(
-          'Transaction receipt contains no ProposalExecuted event from the treasury'
-        );
-      }
-
-      const parsedExecution = TREASURY_INTERFACE.parseLog(executionLog);
-      if (!parsedExecution) {
-        throw new ValidationError(
-          'Unable to decode ProposalExecuted event from transaction receipt'
-        );
-      }
-
-      const metadata = {
-        blockNumber: receipt.blockNumber,
-        blockHash: receipt.blockHash,
-        gasUsed: receipt.gasUsed.toString(),
-        contractAddress: ethers.getAddress(contractAddress),
-        executionTxHash: receipt.hash,
-      };
-
       const [wallet] = await db
         .select({ id: multisigWallets.id })
         .from(multisigWallets)
@@ -647,30 +963,50 @@ export class TreasuryOnchainService {
         typeof currentMetadata === 'object' && currentMetadata !== null
           ? (currentMetadata as Record<string, unknown>)
           : {};
+      const proposalId = existingMetadata.onChainProposalId ?? existingMetadata.proposalId;
+      if (proposalId === undefined) {
+        throw new ValidationError('Treasury transaction has no verified on-chain proposal ID');
+      }
+      const proposedBy = existingMetadata.proposedByAddress ?? existingMetadata.proposerAddress;
+      if (typeof proposedBy !== 'string' || !treasuryTransaction.recipient) {
+        throw new ValidationError('Treasury transaction is missing its verified proposer or recipient');
+      }
 
-      const eventProposalId = parsedExecution.args.proposalId.toString();
+      const { receipt, netAmount, stablecoin } = await this.verifyProposalExecution(
+        contractAddress,
+        {
+          proposalId: String(proposalId),
+          recipient: treasuryTransaction.recipient,
+          amount: treasuryTransaction.amount,
+          transactionHash: submittedTxHash,
+          reason: treasuryTransaction.purpose,
+          proposedBy,
+        }
+      );
+      if (treasuryTransaction.status === 'executed' && existingMetadata.executionTxHash === receipt.hash) return;
       if (
-        existingMetadata.proposalId === undefined ||
-        String(existingMetadata.proposalId) !== eventProposalId
+        treasuryTransaction.status !== 'submitted' &&
+        treasuryTransaction.status !== 'approved'
       ) {
         throw new ValidationError(
-          `Execution event proposal ${eventProposalId} does not match treasury transaction ${transactionId}`
+          `Treasury transaction ${transactionId} is ${treasuryTransaction.status}, not executable`
         );
       }
 
-      // Idempotent short-circuit
-      if (
-        treasuryTransaction.status === 'executed' &&
-        existingMetadata.executionTxHash === receipt.hash
-      ) {
-        return;
-      }
+      const metadata = {
+        blockNumber: receipt.blockNumber,
+        blockHash: receipt.blockHash,
+        gasUsed: receipt.gasUsed.toString(),
+        contractAddress: ethers.getAddress(contractAddress),
+        executionTxHash: receipt.hash,
+        stablecoin,
+        netAmount,
+        settlementVerified: true,
+      };
 
       const [updated] = await db
         .update(treasuryMultisigTransactions)
         .set({
-          submittedTxHash,
-          submittedAt: new Date(),
           executedAt: new Date(),
           status: 'executed',
           metadata: sql`COALESCE(${treasuryMultisigTransactions.metadata}, '{}'::jsonb) || ${JSON.stringify(
@@ -682,7 +1018,7 @@ export class TreasuryOnchainService {
           and(
             eq(treasuryMultisigTransactions.id, transactionId),
             eq(treasuryMultisigTransactions.multisigWalletId, wallet.id),
-            eq(treasuryMultisigTransactions.status, 'submitted')
+            inArray(treasuryMultisigTransactions.status, ['submitted', 'approved'])
           )
         )
         .returning({ id: treasuryMultisigTransactions.id });
@@ -766,6 +1102,14 @@ export class TreasuryOnchainService {
             recipient: parsed.args.recipient,
             amount: parsed.args.amount.toString(),
             executableAfter: parsed.args.executableAfter.toString(),
+            ...chainMetadata,
+          };
+        case 'ProposalConfirmed':
+          return {
+            eventType: 'ProposalConfirmed',
+            proposalId,
+            confirmedBy: parsed.args.confirmedBy,
+            totalConfirmations: parsed.args.totalConfirmations.toString(),
             ...chainMetadata,
           };
         case 'ProposalExecuted':

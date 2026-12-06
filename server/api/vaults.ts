@@ -4,7 +4,7 @@ import { db } from '../db';
 import { daoMemberships } from '../../shared/schema';
 import { vaultService, type CreateVaultRequest } from '../services/vaultService';
 import { TokenRegistry } from '../../shared/tokenRegistry';
-import { asyncHandler } from '../middleware/errorHandler';
+import { AppError, asyncHandler } from '../middleware/errorHandler';
 import { Logger } from '../utils/logger';
 import { getGatewayAgentService } from '../core/agents/gateway/service';
 import {
@@ -64,8 +64,9 @@ export async function createVaultHandler(req: Request, res: Response) {
       description: data.description,
       userId: data.daoId ? undefined : userId,
       daoId: data.daoId || undefined,
+      creatorId: data.daoId ? userId : undefined,
       vaultType: data.vaultType as CreateVaultRequest['vaultType'],
-      primaryCurrency: data.primaryCurrency as any,
+      primaryCurrency: primaryCurrency as CreateVaultRequest['primaryCurrency'],
       yieldStrategy: data.yieldStrategy,
       riskLevel: data.riskLevel,
       minDeposit: data.minDeposit !== undefined ? String(data.minDeposit) : undefined,
@@ -88,6 +89,13 @@ export async function createVaultHandler(req: Request, res: Response) {
     res.json({ success: true, vault });
   } catch (error: any) {
     logger.error('createVaultHandler error', error);
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: error.message,
+        code: error.code,
+      });
+    }
     res.status(500).json({ error: 'Failed to create vault' });
   }
 }

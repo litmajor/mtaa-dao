@@ -4,7 +4,7 @@
  * without depending on a live database during local development or tests.
  */
 
-import { count, desc, eq, sql } from "drizzle-orm";
+import { asc, count, desc, eq, sql } from "drizzle-orm";
 import { contributions, daoMemberships, proposals as proposalTable, users, votes } from "../../shared/schema";
 
 let dbAdapterPromise: Promise<{ db: any } | null> | null = null;
@@ -1186,7 +1186,7 @@ export async function updateGovernanceParameter(paramId: string, newValue: strin
   return [serializeGovernanceParameter(record)];
 }
 
-export async function getGovernanceLeaderboard(daoId: string, limit = 20) {
+export async function getGovernanceLeaderboard(daoId: string, limit = 20, offset = 0) {
   const adapter = await getDbAdapter();
 
   if (adapter?.db) {
@@ -1217,11 +1217,12 @@ export async function getGovernanceLeaderboard(daoId: string, limit = 20) {
       .orderBy(desc(sql<number>`(
         SELECT COUNT(*) FROM contributions c
         WHERE c.dao_id = ${daoId} AND c.user_id = users.id
-      )`))
-      .limit(limit);
+      )`), asc(users.id))
+      .limit(limit)
+      .offset(offset);
 
     return leaderboard.map((member: any, index: number) => ({
-      rank: index + 1,
+      rank: offset + index + 1,
       userId: member.userId,
       username: member.username,
       email: member.email,
@@ -1239,8 +1240,9 @@ export async function getGovernanceLeaderboard(daoId: string, limit = 20) {
 
   const members = Array.from(state.members.values()).filter((member) => member.daoId === daoId);
   return members
-    .map((member) => ({
-      rank: 0,
+    .slice(offset, offset + limit)
+    .map((member, index) => ({
+      rank: offset + index + 1,
       userId: member.walletId,
       username: member.walletId,
       email: null,

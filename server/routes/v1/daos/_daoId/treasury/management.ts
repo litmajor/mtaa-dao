@@ -14,6 +14,10 @@ import { authenticate } from '../../../../../auth';
 import { rateLimitPerUser } from '../../../../../middleware/rateLimit';
 import { treasuryAdminGuard, holdAction } from './security';
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
+import {
+  TreasuryLimitValidationError,
+  TreasuryValidationService,
+} from '../../../../../services/treasuryValidationService';
 
 const router = express.Router({ mergeParams: true });
 
@@ -152,15 +156,22 @@ router.get(
     try {
       const { daoId } = req.params;
 
+      const limits = await TreasuryValidationService.getTreasuryLimits(daoId);
+      const formatLimit = (value: number | null) => value === null ? null : value.toFixed(2);
       res.json({
         success: true,
         daoId,
         limits: {
-          dailyWithdrawalLimit: '50000.00',
-          monthlyWithdrawalLimit: '500000.00',
-          perTransactionLimit: '100000.00',
-          singleApprovalThreshold: '10000.00',
-          multiSigThreshold: '50000.00',
+          dailyCapPercentage: limits.dailyCapPercentage,
+          dailyWithdrawalLimit: formatLimit(limits.dailyCapUSD),
+          monthlyWithdrawalLimit: formatLimit(limits.monthlyCapUSD),
+          singleTransferMaxPercentage: limits.singleTransferMaxPercentage,
+          perTransactionLimit: formatLimit(limits.singleTransferMaxUSD),
+          singleApprovalThreshold: formatLimit(limits.multisigThreshold),
+          multiSigThreshold: formatLimit(limits.multisigThreshold),
+          multisigThresholdUSD: formatLimit(limits.multisigThreshold),
+          multisigRequiredSignatures: limits.multisigRequiredSignatures,
+          updatedAt: limits.updatedAt,
         },
       });
     } catch (error) {
@@ -181,30 +192,122 @@ router.put(
   '/limits',
   authenticate,
   treasuryAdminGuard,
-  holdAction('Returns success without saving the limits'),
   rateLimitPerUser('treasury-limits-update', 5, '1hour'),
   async (req: Request, res: Response) => {
     try {
       const { daoId } = req.params;
       const userId = (req as any).user?.id;
-      const {
-        dailyWithdrawalLimit,
-        monthlyWithdrawalLimit,
-        perTransactionLimit,
-        multiSigThreshold,
-      } = req.body;
+      if (!userId) {
+        return res.status(401).json({ success: false, error: 'Authentication required' });
+      }
 
-      // Log limits update with HIGH severity - core treasury security
+      const body = req.body || {};
+      const parseAmount = (value: unknown, field: string): number | null | undefined => {
+        if (value === undefined) return undefined;
+        if (value === null) return null;
+        if (
+          (typeof value !== 'number' && typeof value !== 'string') ||
+          (typeof value === 'string' && !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(value.trim()))
+        ) {
+          throw new TreasuryLimitValidationError(`${field} must be a non-negative USD amount`);
+        }
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          throw new TreasuryLimitValidationError(`${field} must be a non-negative USD amount`);
+        }
+        return parsed;
+      };
+      const resolveAmountAlias = (
+        primary: unknown,
+        alias: unknown,
+        field: string,
+      ): number | null | undefined => {
+        const primaryValue = parseAmount(primary, field);
+        const aliasValue = parseAmount(alias, field);
+        if (
+          primaryValue !== undefined &&
+          aliasValue !== undefined &&
+          primaryValue !== aliasValue
+        ) {
+          throw new TreasuryLimitValidationError(`${field} aliases must have the same value`);
+        }
+        return primaryValue === undefined ? aliasValue : primaryValue;
+      };
+
+      const dailyCapUSD = resolveAmountAlias(
+        body.dailyCapUSD,
+        body.dailyWithdrawalLimit,
+        'dailyCapUSD',
+      );
+      const monthlyCapUSD = resolveAmountAlias(
+        body.monthlyCapUSD,
+        body.monthlyWithdrawalLimit,
+        'monthlyCapUSD',
+      );
+      const singleTransferMaxUSD = resolveAmountAlias(
+        body.singleTransferMaxUSD,
+        body.perTransactionLimit,
+        'singleTransferMaxUSD',
+      );
+      if (dailyCapUSD === null) {
+        throw new TreasuryLimitValidationError('dailyCapUSD cannot be null');
+      }
+      const thresholdValues = [
+        parseAmount(body.multisigThresholdUSD, 'multisigThresholdUSD'),
+        parseAmount(body.multiSigThreshold, 'multiSigThreshold'),
+        parseAmount(body.singleApprovalThreshold, 'singleApprovalThreshold'),
+      ].filter((value): value is number => value !== undefined && value !== null);
+      if (new Set(thresholdValues).size > 1) {
+        throw new TreasuryLimitValidationError(
+          'Multisig threshold aliases must have the same value',
+        );
+      }
+      const multisigThreshold = thresholdValues[0];
+      const {
+        dailyCapPercentage,
+        singleTransferMaxPercentage,
+        multisigRequiredSignatures,
+      } = body;
+
+      if ([
+        dailyCapUSD,
+        monthlyCapUSD,
+        singleTransferMaxUSD,
+        multisigThreshold,
+        dailyCapPercentage,
+        singleTransferMaxPercentage,
+        multisigRequiredSignatures,
+      ].every((value) => value === undefined)) {
+        return res.status(400).json({ success: false, error: 'At least one treasury limit must be provided' });
+      }
+
+      await TreasuryValidationService.updateTreasuryLimits(daoId, {
+        dailyCapUSD,
+        monthlyCapUSD,
+        singleTransferMaxUSD,
+        multisigThreshold,
+        dailyCapPercentage,
+        singleTransferMaxPercentage,
+        multisigRequiredSignatures,
+        updatedBy: userId,
+        updatedAt: new Date(),
+      });
+
+      const limits = await TreasuryValidationService.getTreasuryLimits(daoId);
+      const formatLimit = (value: number | null) => value === null ? null : value.toFixed(2);
       await logConsolidatedAuditEvent({
         dao_id: daoId,
         user_id: userId,
         action: 'treasury_limits_updated',
         severity: 'high',
         details: {
-          dailyWithdrawalLimit,
-          monthlyWithdrawalLimit,
-          perTransactionLimit,
-          multiSigThreshold,
+          dailyCapUSD: limits.dailyCapUSD,
+          monthlyCapUSD: limits.monthlyCapUSD,
+          singleTransferMaxUSD: limits.singleTransferMaxUSD,
+          dailyCapPercentage: limits.dailyCapPercentage,
+          singleTransferMaxPercentage: limits.singleTransferMaxPercentage,
+          multisigThresholdUSD: limits.multisigThreshold,
+          multisigRequiredSignatures: limits.multisigRequiredSignatures,
         },
       } as any);
 
@@ -212,15 +315,23 @@ router.put(
         success: true,
         daoId,
         limits: {
-          dailyWithdrawalLimit,
-          monthlyWithdrawalLimit,
-          perTransactionLimit,
-          multiSigThreshold,
-          updatedAt: new Date().toISOString(),
+          dailyCapPercentage: limits.dailyCapPercentage,
+          dailyWithdrawalLimit: formatLimit(limits.dailyCapUSD),
+          monthlyWithdrawalLimit: formatLimit(limits.monthlyCapUSD),
+          singleTransferMaxPercentage: limits.singleTransferMaxPercentage,
+          perTransactionLimit: formatLimit(limits.singleTransferMaxUSD),
+          singleApprovalThreshold: formatLimit(limits.multisigThreshold),
+          multiSigThreshold: formatLimit(limits.multisigThreshold),
+          multisigThresholdUSD: formatLimit(limits.multisigThreshold),
+          multisigRequiredSignatures: limits.multisigRequiredSignatures,
+          updatedAt: limits.updatedAt,
         },
       });
     } catch (error) {
       console.error('Treasury limits update error:', error);
+      if (error instanceof TreasuryLimitValidationError) {
+        return res.status(400).json({ success: false, error: error.message });
+      }
       res.status(500).json({ error: 'Failed to update limits' });
     }
   }

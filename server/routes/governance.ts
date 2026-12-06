@@ -19,8 +19,11 @@ import { proposalSimulationService } from '../services/proposalSimulationService
 import { sanitizeObject } from '../middleware/security';
 import { governanceLeaderboardService } from '../services/governanceLeaderboardService';
 import { logger } from '../utils/logger';
+import { requireDAOMembership } from '../middleware/daoMembershipValidator';
 
 const router = express.Router();
+
+router.use('/daos/:daoId/governance', requireDAOMembership);
 
 // 🔴 CRITICAL: Rate limiter for proposal execution (critical governance operation)
 const proposalExecutionLimiter = createRateLimiter({

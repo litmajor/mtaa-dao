@@ -38,7 +38,12 @@ import {
   Alert,
   AlertDescription,
 } from '../ui/alert';
-import { multisigTreasuryAPI, type MultisigApproval, type MultisigSigner } from '../../api/multisigTreasuryAPI';
+import {
+  multisigTreasuryAPI,
+  type MultisigApproval,
+  type MultisigConfig,
+  type MultisigSigner,
+} from '../../api/multisigTreasuryAPI';
 import { useFeature, LockedFeatureCard } from '@/hooks/useFeature';
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -53,15 +58,12 @@ interface MultisigState {
   error: string | null;
   approvals: MultisigApproval[];
   signers: MultisigSigner[];
+  config: MultisigConfig | null;
   userRole: string | null;
   isAdmin: boolean;
 }
 
 interface CreateFormState {
-  signers: string[];
-  requiredSignatures: number;
-  currentSigner: string;
-  simulation: boolean;
   submitting: boolean;
 }
 
@@ -87,16 +89,13 @@ export default function UnifiedMultisigTreasuryFlow() {
     error: null,
     approvals: [],
     signers: [],
+    config: null,
     userRole: null,
     isAdmin: false,
   });
 
   // ─── Create multisig form ───
   const [createForm, setCreateForm] = useState<CreateFormState>({
-    signers: [],
-    requiredSignatures: 2,
-    currentSigner: '',
-    simulation: false,
     submitting: false,
   });
 
@@ -113,6 +112,7 @@ export default function UnifiedMultisigTreasuryFlow() {
   const [proposeModalOpen, setProposeModalOpen] = useState(false);
   const [selectedApprovalId, setSelectedApprovalId] = useState<string | null>(null);
   const [signingApprovalId, setSigningApprovalId] = useState<string | null>(null);
+  const [cancellingApprovalId, setCancellingApprovalId] = useState<string | null>(null);
 
   // Feature gating for multisig (frontend presentation)
   const { accessible: multisigAccessible, presentation: multisigPresentation, unlock: multisigUnlock } = useFeature('treasury.multisig');
@@ -130,21 +130,20 @@ export default function UnifiedMultisigTreasuryFlow() {
     try {
       setState((prev) => ({ ...prev, loading: true, error: null }));
 
-      // Get user role from session / auth context
-      const userRole = 'admin'; // admin, founder, elder, member
-      const isAdmin = ['admin', 'founder', 'elder'].includes(userRole);
-
-      const [approvalsRes, signersRes] = await Promise.all([
+      const [approvalsRes, signersRes, configRes] = await Promise.all([
         multisigTreasuryAPI.getApprovals(daoId!),
         multisigTreasuryAPI.getSigners(daoId!),
+        multisigTreasuryAPI.getConfig(daoId!),
       ]);
+      const userRole = configRes.userRole;
 
       setState((prev) => ({
         ...prev,
         approvals: approvalsRes.approvals || [],
         signers: signersRes.signers || [],
+        config: configRes.config,
         userRole,
-        isAdmin,
+        isAdmin: ['admin', 'creator', 'owner', 'elder'].includes(userRole),
         loading: false,
       }));
     } catch (error: any) {
@@ -169,22 +168,21 @@ export default function UnifiedMultisigTreasuryFlow() {
       return;
     }
     try {
-      if (createForm.signers.length < 2) {
+      const signers = state.signers.map((signer) => signer.address);
+      const requiredSignatures = state.config?.requiredApprovals ?? 0;
+      if (!state.config?.configured || signers.length < 2) {
         toast({
           title: 'Error',
-          description: 'At least 2 signers required',
+          description: 'A deployed treasury with at least two on-chain signers is required',
           variant: 'destructive',
         });
         return;
       }
 
-      if (
-        createForm.requiredSignatures < 1 ||
-        createForm.requiredSignatures > createForm.signers.length
-      ) {
+      if (requiredSignatures < 2 || requiredSignatures > signers.length) {
         toast({
           title: 'Error',
-          description: 'Invalid required signatures',
+          description: 'The deployed treasury has an invalid signature threshold',
           variant: 'destructive',
         });
         return;
@@ -193,24 +191,18 @@ export default function UnifiedMultisigTreasuryFlow() {
       setCreateForm((prev) => ({ ...prev, submitting: true }));
 
       const result = await multisigTreasuryAPI.createMultisig(daoId!, {
-        signers: createForm.signers,
-        requiredSignatures: createForm.requiredSignatures,
-        simulation: createForm.simulation,
+        signers,
+        requiredSignatures,
+        chainId: state.config.chainId ?? undefined,
       });
 
       toast({
-        title: 'Success',
-        description: `Multisig created: ${result.multisigAddress}`,
+        title: 'Treasury verified',
+        description: `Registered deployed treasury: ${result.multisigAddress}`,
       });
 
       setCreateModalOpen(false);
-      setCreateForm({
-        signers: [],
-        requiredSignatures: 2,
-        currentSigner: '',
-        simulation: false,
-        submitting: false,
-      });
+      setCreateForm({ submitting: false });
 
       // Reload data
       await loadData();
@@ -223,35 +215,6 @@ export default function UnifiedMultisigTreasuryFlow() {
     } finally {
       setCreateForm((prev) => ({ ...prev, submitting: false }));
     }
-  }
-
-  // ─── Add Signer Handler ───
-  function handleAddSigner() {
-    const signer = createForm.currentSigner.trim();
-    if (!signer) return;
-
-    if (createForm.signers.includes(signer)) {
-      toast({
-        title: 'Error',
-        description: 'Signer already added',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    setCreateForm((prev) => ({
-      ...prev,
-      signers: [...prev.signers, signer],
-      currentSigner: '',
-    }));
-  }
-
-  // ─── Remove Signer Handler ───
-  function handleRemoveSigner(index: number) {
-    setCreateForm((prev) => ({
-      ...prev,
-      signers: prev.signers.filter((_, i) => i !== index),
-    }));
   }
 
   // ─── Propose Transfer Handler ───
@@ -358,11 +321,33 @@ export default function UnifiedMultisigTreasuryFlow() {
     }
   }
 
+  async function handleCancelApproval(approvalId: string) {
+    if (!multisigAccessible) {
+      toast({ title: 'Locked', description: 'Multisig is not available for your account', variant: 'destructive' });
+      return;
+    }
+    try {
+      setCancellingApprovalId(approvalId);
+      await multisigTreasuryAPI.cancelApproval(daoId!, approvalId);
+      toast({ title: 'Proposal cancelled', description: 'The on-chain treasury proposal was cancelled.' });
+      await loadData();
+    } catch (error: any) {
+      toast({
+        title: 'Error',
+        description: error?.message || 'Failed to cancel approval',
+        variant: 'destructive',
+      });
+    } finally {
+      setCancellingApprovalId(null);
+    }
+  }
+
   // ─── Render functions ───
 
   function renderStatusBadge(status: string) {
     const colors: Record<string, string> = {
       pending: 'bg-yellow-100 text-yellow-800',
+      submitted: 'bg-orange-100 text-orange-800',
       approved: 'bg-blue-100 text-blue-800',
       executed: 'bg-green-100 text-green-800',
       rejected: 'bg-red-100 text-red-800',
@@ -376,6 +361,7 @@ export default function UnifiedMultisigTreasuryFlow() {
   }
 
   function renderApprovalsView() {
+    const currentUserIsSigner = state.signers.some((signer) => signer.isCurrentUserSigner);
     if (state.approvals.length === 0) {
       return (
         <div className="p-6 text-center text-gray-500">
@@ -403,11 +389,11 @@ export default function UnifiedMultisigTreasuryFlow() {
               </div>
 
               <div className="mb-3 text-sm text-gray-600">
-                Signatures: {approval.currentSignatures} of {approval.requiredSignatures}
+                Independent signer approvals: {approval.currentSignatures} of {approval.requiredSignatures}
               </div>
 
               <div className="flex gap-2">
-                {approval.status === 'pending' && state.isAdmin && (
+                {approval.status === 'submitted' && currentUserIsSigner && (
                   <Button
                     size="sm"
                     onClick={() => handleSignApproval(approval.id)}
@@ -417,13 +403,24 @@ export default function UnifiedMultisigTreasuryFlow() {
                   </Button>
                 )}
 
-                {approval.status === 'approved' && state.isAdmin && (
+                {approval.status === 'approved' && currentUserIsSigner && (
                   <Button
                     size="sm"
                     variant="default"
                     onClick={() => handleExecuteApproval(approval.id)}
                   >
                     Execute
+                  </Button>
+                )}
+
+                {['submitted', 'approved'].includes(approval.status) && currentUserIsSigner && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleCancelApproval(approval.id)}
+                    disabled={cancellingApprovalId === approval.id}
+                  >
+                    {cancellingApprovalId === approval.id ? 'Cancelling...' : 'Cancel'}
                   </Button>
                 )}
 
@@ -522,9 +519,26 @@ export default function UnifiedMultisigTreasuryFlow() {
                     <div className="p-4 bg-gray-50 rounded">
                       <p className="text-sm text-gray-600">Pending Approvals</p>
                       <p className="text-2xl font-bold">
-                        {state.approvals.filter((a) => a.status === 'pending').length}
+                        {state.approvals.filter((a) => a.status === 'submitted' || a.status === 'approved').length}
                       </p>
                     </div>
+                  </div>
+
+                  <div className="rounded border p-3 text-sm">
+                    <p>
+                      Treasury mode:{' '}
+                      <strong>{state.config?.mode ?? 'not deployed'}</strong>
+                    </p>
+                    {state.config?.chamaTreasuryAddress && (
+                      <p className="break-all font-mono">
+                        Contract: {state.config.chamaTreasuryAddress}
+                      </p>
+                    )}
+                    {state.config?.mode !== 'LIVE_VAULT' && (
+                      <p className="mt-1 text-amber-700">
+                        External cUSD payouts require LIVE_VAULT mode. LEDGER_ONLY mode does not move tokens.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-2">
@@ -536,12 +550,13 @@ export default function UnifiedMultisigTreasuryFlow() {
                               onClick={() => setCreateModalOpen(true)}
                               className="w-full"
                             >
-                              Create Multisig
+                              Register Deployed Treasury
                             </Button>
                             <Button
                               onClick={() => setProposeModalOpen(true)}
                               variant="outline"
                               className="w-full"
+                              disabled={!state.config?.configured || state.config.mode !== 'LIVE_VAULT'}
                             >
                               Propose Transfer
                             </Button>
@@ -563,7 +578,7 @@ export default function UnifiedMultisigTreasuryFlow() {
             {state.currentView === 'create' && (
               <Card>
                 <CardHeader>
-                  <CardTitle>Create New Multisig</CardTitle>
+                  <CardTitle>Register Deployed Treasury</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <Button
@@ -571,7 +586,7 @@ export default function UnifiedMultisigTreasuryFlow() {
                       className="w-full"
                       disabled={!multisigAccessible}
                     >
-                      {multisigAccessible ? 'Open Multisig Wizard' : 'Multisig Unavailable'}
+                      {multisigAccessible ? 'Verify On-chain Configuration' : 'Multisig Unavailable'}
                     </Button>
                 </CardContent>
               </Card>
@@ -584,86 +599,28 @@ export default function UnifiedMultisigTreasuryFlow() {
       <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Create Multisig Wallet</DialogTitle>
+            <DialogTitle>Register Deployed ChamaTreasury</DialogTitle>
             <DialogDescription>
-              Set up a new multisig wallet for treasury approvals
+              This verifies and registers the DAO’s existing on-chain treasury. It does not create a simulated wallet or deploy a new contract.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
-            <div>
-              <label className="block text-sm font-semibold mb-2">
-                Add Signers
-              </label>
-              <div className="flex gap-2 mb-2">
-                <Input
-                  placeholder="Wallet address or user ID"
-                  value={createForm.currentSigner}
-                  onChange={(e) =>
-                    setCreateForm((prev) => ({
-                      ...prev,
-                      currentSigner: e.target.value,
-                    }))
-                  }
-                />
-                <Button
-                  onClick={handleAddSigner}
-                  disabled={!createForm.currentSigner.trim()}
-                >
-                  Add
-                </Button>
+            <div className="space-y-2">
+              <p className="text-sm font-semibold">Deployed treasury configuration</p>
+              <p className="break-all text-sm text-gray-600">
+                Contract: {state.config?.chamaTreasuryAddress || 'Not deployed'}
+              </p>
+              <p className="text-sm text-gray-600">
+                Chain: {state.config?.chainId ?? 'Unknown'} · Threshold: {state.config?.requiredApprovals ?? 0} of {state.signers.length}
+              </p>
+              <div className="space-y-1">
+                {state.signers.map((signer) => (
+                  <p key={signer.address} className="break-all text-sm font-mono">
+                    {signer.address}
+                  </p>
+                ))}
               </div>
-
-              {createForm.signers.length > 0 && (
-                <div className="space-y-2">
-                  {createForm.signers.map((signer, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between p-2 bg-gray-50 rounded"
-                    >
-                      <span className="text-sm font-mono">{signer}</span>
-                      <button
-                        onClick={() => handleRemoveSigner(idx)}
-                        className="text-red-600 hover:text-red-800"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold mb-2">
-                Required Signatures
-              </label>
-              <Input
-                type="number"
-                min="1"
-                max={createForm.signers.length}
-                value={createForm.requiredSignatures}
-                onChange={(e) =>
-                  setCreateForm((prev) => ({
-                    ...prev,
-                    requiredSignatures: parseInt(e.target.value),
-                  }))
-                }
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={createForm.simulation}
-                onChange={(e) =>
-                  setCreateForm((prev) => ({
-                    ...prev,
-                    simulation: e.target.checked,
-                  }))
-                }
-              />
-              <label className="text-sm">Simulation mode (test only)</label>
             </div>
 
             <div className="flex gap-2 justify-end pt-4">
@@ -677,10 +634,11 @@ export default function UnifiedMultisigTreasuryFlow() {
                 onClick={handleCreateMultisig}
                 disabled={
                   createForm.submitting ||
-                  createForm.signers.length < 2
+                  !state.config?.configured ||
+                  state.signers.length < 2
                 }
               >
-                {createForm.submitting ? 'Creating...' : 'Create'}
+                {createForm.submitting ? 'Verifying...' : 'Verify & Register'}
               </Button>
             </div>
           </div>
@@ -720,6 +678,8 @@ export default function UnifiedMultisigTreasuryFlow() {
               </label>
               <Input
                 type="number"
+                min="0.01"
+                step="0.01"
                 placeholder="0.00"
                 value={proposeForm.amount}
                 onChange={(e) =>

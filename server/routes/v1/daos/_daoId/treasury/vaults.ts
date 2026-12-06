@@ -30,6 +30,8 @@ import { eq } from 'drizzle-orm';
 import { db } from '../../../../../storage';
 import { vaults, vaultStrategyAllocations, vaultTransactions } from '@shared/schema';
 import withdrawalsRouter from './withdrawals';
+import { vaultCreationService } from '../../../../../services/vault/vault-creation';
+import { AppError } from '../../../../../middleware/errorHandler';
 
 const router = express.Router({ mergeParams: true });
 
@@ -144,7 +146,6 @@ router.post(
   '/',
   authenticate,
   treasuryAdminGuard,
-  holdAction('Returns success without creating a vault'),
   rateLimitPerUser('treasury-vaults-create', 10, '10min'),
   async (req: Request & { body: CreateVaultBody }, res: Response) => {
     try {
@@ -152,11 +153,38 @@ router.post(
       const userId = req.user?.id;
       const { name, description, riskProfile, initialAllocation } = req.body;
 
-      if (!name) {
+      if (typeof name !== 'string' || !name.trim()) {
         return res.status(400).json({ error: 'Vault name required' });
       }
+      if (!userId) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      const normalizedRiskProfile = riskProfile || 'medium';
+      if (!['low', 'medium', 'high'].includes(normalizedRiskProfile)) {
+        return res.status(400).json({ error: 'Risk profile must be low, medium, or high' });
+      }
+      if (initialAllocation !== undefined) {
+        const parsedAllocation = Number(initialAllocation);
+        if (!Number.isFinite(parsedAllocation) || parsedAllocation < 0) {
+          return res.status(400).json({ error: 'Initial allocation must be a non-negative amount' });
+        }
+        if (parsedAllocation > 0) {
+          return res.status(400).json({
+            error: 'Initial allocation is not accepted during vault creation; fund the vault through a verified treasury transfer',
+          });
+        }
+      }
 
-      const vaultId = `vault_${Date.now()}`;
+      const vault = await vaultCreationService.createDaoVault({
+        daoId,
+        creatorId: userId,
+        name,
+        description,
+        currency: 'cUSD',
+        vaultType: 'dao_treasury',
+        riskLevel: normalizedRiskProfile as 'low' | 'medium' | 'high',
+        vaultConfig: {},
+      });
 
       // Log vault creation with HIGH severity - treasury structure change
       const auditEntry: UnifiedAuditEntry = {
@@ -165,9 +193,9 @@ router.post(
         actionType: 'VAULT_CREATED',
         actionCategory: 'vault',
         targetType: 'vault',
-        targetId: vaultId,
+        targetId: vault.id,
         severity: 'high',
-        metadata: { vaultId, name, riskProfile, initialAllocation },
+        metadata: { vaultId: vault.id, name, riskProfile },
         result: 'success',
       };
       await logConsolidatedAuditEvent(auditEntry);
@@ -176,18 +204,21 @@ router.post(
         success: true,
         daoId,
         vault: {
-          id: vaultId,
-          name,
-          description,
-          riskProfile: riskProfile || 'medium',
-          totalAllocated: initialAllocation || '0.00',
-          totalValue: initialAllocation || '0.00',
+          id: vault.id,
+          name: vault.name,
+          description: vault.description,
+          riskProfile: vault.riskLevel,
+          totalAllocated: '0.00',
+          totalValue: '0.00',
           allocation: {},
-          createdAt: new Date().toISOString(),
+          createdAt: vault.createdAt?.toISOString(),
         },
       });
     } catch (error) {
       console.error('Treasury vault creation error:', error);
+      if (error instanceof AppError) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
       res.status(500).json({ error: 'Failed to create vault' });
     }
   }

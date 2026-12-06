@@ -31,6 +31,7 @@ interface UseWebSocketOptions {
   onConnect?: () => void;
   onDisconnect?: () => void;
   autoConnect?: boolean;
+  enabled?: boolean;
   reconnectInterval?: number;
   maxReconnectAttempts?: number;
 }
@@ -47,11 +48,14 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     onConnect,
     onDisconnect,
     autoConnect = true,
+    enabled = true,
     reconnectInterval = 3000,
     maxReconnectAttempts = 10,
   } = options;
 
   const ws = useRef<WebSocket | null>(null);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const reconnectCount = useRef(0);
   const reconnectTimer = useRef<NodeJS.Timeout | null>(null);
   const messageQueue = useRef<WebSocketEvent[]>([]);
@@ -72,7 +76,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
       : 'ws://localhost:5000');
 
   const connect = useCallback(() => {
-    if (isConnecting || isConnected) return;
+    if (!enabledRef.current || isConnecting || isConnected) return;
 
     setIsConnecting(true);
     setLastError(null);
@@ -134,7 +138,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         onDisconnect?.();
 
         // Attempt reconnection with exponential backoff
-        if (reconnectCount.current < maxReconnectAttempts) {
+        if (enabledRef.current && reconnectCount.current < maxReconnectAttempts) {
           reconnectCount.current++;
           const delay = reconnectInterval * Math.pow(2, reconnectCount.current - 1);
           console.log(`Reconnecting in ${delay}ms (attempt ${reconnectCount.current})`);
@@ -240,18 +244,26 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     connected: isConnected,
   };
 
-  // Auto-connect on mount
-  useEffect(() => {
-    if (autoConnect) {
-      connect();
-    }
+  const connectRef = useRef(connect);
+  connectRef.current = connect;
+  const disconnectRef = useRef(disconnect);
+  disconnectRef.current = disconnect;
 
+  useEffect(() => {
+    if (!enabled) {
+      disconnectRef.current();
+    } else if (autoConnect) {
+      connectRef.current();
+    }
+  }, [autoConnect, enabled]);
+
+  useEffect(() => {
     return () => {
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current);
       }
     };
-  }, [autoConnect, connect]);
+  }, []);
 
   return {
     // Socket.IO-like API (primary)

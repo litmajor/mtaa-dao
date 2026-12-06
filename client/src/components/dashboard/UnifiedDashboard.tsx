@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { RefreshCw, Settings, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -22,14 +22,13 @@ export function UnifiedDashboard() {
   const { data, loading, error, refetch } = useUnifiedDashboardData(filterTimeframe);
 
   // WebSocket for real-time updates
-  const { messages, connected } = useWebSocket({ enabled: !isPaused });
-
-  // Update data when WebSocket messages arrive
-  useEffect(() => {
-    if (messages.length > 0) {
-      setLastUpdated(new Date());
-    }
-  }, [messages]);
+  const handleSocketMessage = useCallback(() => {
+    setLastUpdated(new Date());
+  }, []);
+  const { isConnected: connected } = useWebSocket({
+    enabled: !isPaused,
+    onMessage: handleSocketMessage,
+  });
 
   const handleRefresh = async () => {
     await refetch();

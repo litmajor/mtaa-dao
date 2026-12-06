@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import {
   RefreshCcw,
   Settings,
@@ -15,7 +15,6 @@ import AssetListTable from './AssetListTable';
 import RealtimeActivityFeed from './RealtimeActivityFeed';
 import { useUnifiedDashboardData } from './hooks/useUnifiedDashboardData';
 import { useWebSocket } from '@/hooks/useWebSocket';
-import type { WebSocketMessage } from '@/hooks/useWebSocket';
 
 export function UnifiedDashboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
@@ -27,8 +26,24 @@ export function UnifiedDashboardPage() {
   const { data, loading, error, refetch, lastUpdated } = useUnifiedDashboardData();
 
   // Real-time WebSocket connection
-  const { connected, reconnecting, messages } = useWebSocket('wss://api.mtaadao.io/ws', {
+  const handleSocketMessage = useCallback((event: { type: string }) => {
+    switch (event.type) {
+      case 'PLATFORM_METRICS':
+      case 'DAO_METRICS':
+      case 'OPPORTUNITY':
+      case 'MARKET_DATA':
+      case 'GLOBAL_METRICS':
+      case 'ACTIVITY':
+        console.log('[Dashboard] Received update:', event.type);
+        break;
+    }
+  }, []);
+  const {
+    isConnected: connected,
+    isConnecting: reconnecting,
+  } = useWebSocket({
     enabled: !isPaused,
+    onMessage: handleSocketMessage,
   });
 
   // Update countdown timer
@@ -41,25 +56,6 @@ export function UnifiedDashboardPage() {
 
     return () => clearInterval(interval);
   }, [isPaused, connected]);
-
-  // Process real-time messages
-  useEffect(() => {
-    if (messages.length === 0) return;
-
-    const latestMessage = messages[messages.length - 1];
-    
-    switch (latestMessage.type) {
-      case 'PLATFORM_METRICS':
-      case 'DAO_METRICS':
-      case 'OPPORTUNITY':
-      case 'MARKET_DATA':
-      case 'GLOBAL_METRICS':
-      case 'ACTIVITY':
-        // In a real implementation, update state with new data
-        console.log('[Dashboard] Received update:', latestMessage.type);
-        break;
-    }
-  }, [messages]);
 
   const handleRefresh = async () => {
     await refetch();

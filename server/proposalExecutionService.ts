@@ -488,7 +488,8 @@ export class ProposalExecutionService {
       case 'create_vault':
         await vaultService.createVault({
           ...operationData,
-          daoId: daoId
+          daoId,
+          creatorId: executorUserId === 'system' ? undefined : executorUserId,
         });
         break;
         

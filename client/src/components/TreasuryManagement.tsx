@@ -465,7 +465,10 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
                     if (limits) {
                       setNewLimits({
                         dailyCapPercentage: limits.dailyCapPercentage,
+                        dailyCapUSD: limits.dailyCapUSD,
+                        monthlyCapUSD: limits.monthlyCapUSD,
                         singleTransferMaxPercentage: limits.singleTransferMaxPercentage,
+                        singleTransferMaxUSD: limits.singleTransferMaxUSD,
                         multisigThresholdUSD: limits.multisigThresholdUSD,
                         multisigRequiredSignatures: limits.multisigRequiredSignatures,
                       });
@@ -484,6 +487,48 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
                     <>
                       <div>
                         <label className="block text-sm font-medium mb-1">
+                          Absolute Daily Cap (USD)
+                        </label>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={newLimits.dailyCapUSD ?? ''}
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                            setNewLimits({
+                              ...newLimits,
+                              dailyCapUSD: e.target.value === '' ? undefined : parseFloat(e.target.value),
+                            })
+                          }
+                        />
+                        <p className="text-xs text-gray-500 mt-1">
+                          The lower of this amount and the percentage cap is enforced
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
+                          Monthly Cap (USD, optional)
+                        </label>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={newLimits.monthlyCapUSD ?? ''}
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                            setNewLimits({
+                              ...newLimits,
+                              monthlyCapUSD: e.target.value === '' ? null : parseFloat(e.target.value),
+                            })
+                          }
+                        />
+                        <p className="text-xs text-gray-500 mt-1">
+                          Leave blank to remove the monthly ceiling
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
                           Daily Cap Percentage (%)
                         </label>
                         <Input
@@ -500,6 +545,27 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
                         />
                         <p className="text-xs text-gray-500 mt-1">
                           Maximum percentage of treasury that can be withdrawn per day
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
+                          Absolute Per-Transfer Cap (USD, optional)
+                        </label>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={newLimits.singleTransferMaxUSD ?? ''}
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                            setNewLimits({
+                              ...newLimits,
+                              singleTransferMaxUSD: e.target.value === '' ? null : parseFloat(e.target.value),
+                            })
+                          }
+                        />
+                        <p className="text-xs text-gray-500 mt-1">
+                          Leave blank to use only the percentage ceiling
                         </p>
                       </div>
 
@@ -530,7 +596,7 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
                         </label>
                         <Input
                           type="number"
-                          value={newLimits.multisigThresholdUSD || ''}
+                          value={newLimits.multisigThresholdUSD ?? ''}
                           onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                             setNewLimits({
                               ...newLimits,
@@ -539,7 +605,7 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
                           }
                         />
                         <p className="text-xs text-gray-500 mt-1">
-                          Transfers above this amount require multisig approval
+                          Applies to database-backed policy; live treasury withdrawals always require on-chain multisig
                         </p>
                       </div>
 
@@ -560,7 +626,7 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
                           }
                         />
                         <p className="text-xs text-gray-500 mt-1">
-                          Number of signatures required for large transfers
+                          Database-backed approval policy; live withdrawals use the deployed contract threshold
                         </p>
                       </div>
 
@@ -579,20 +645,38 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="p-3 bg-gray-50 rounded-lg">
                           <p className="text-sm text-gray-600">Daily Cap</p>
-                          <p className="text-2xl font-bold">{limits.dailyCapPercentage}%</p>
-                          <p className="text-xs text-gray-500 mt-1">Of treasury per day</p>
+                          <p className="text-2xl font-bold">${limits.dailyCapUSD.toFixed(2)}</p>
+                          <p className="text-xs text-gray-500 mt-1">
+                            Or {limits.dailyCapPercentage}% of treasury, whichever is lower
+                          </p>
+                        </div>
+
+                        <div className="p-3 bg-gray-50 rounded-lg">
+                          <p className="text-sm text-gray-600">Monthly Cap</p>
+                          <p className="text-2xl font-bold">
+                            {limits.monthlyCapUSD === null ? 'No cap' : `$${limits.monthlyCapUSD.toFixed(2)}`}
+                          </p>
+                          <p className="text-xs text-gray-500 mt-1">Optional absolute ceiling</p>
                         </div>
 
                         <div className="p-3 bg-gray-50 rounded-lg">
                           <p className="text-sm text-gray-600">Single Transfer Max</p>
-                          <p className="text-2xl font-bold">{limits.singleTransferMaxPercentage}%</p>
-                          <p className="text-xs text-gray-500 mt-1">Per transaction</p>
+                          <p className="text-2xl font-bold">
+                            {limits.singleTransferMaxUSD === null
+                              ? `${limits.singleTransferMaxPercentage}%`
+                              : `$${limits.singleTransferMaxUSD.toFixed(2)}`}
+                          </p>
+                          <p className="text-xs text-gray-500 mt-1">
+                            Lower of the absolute and percentage caps
+                          </p>
                         </div>
 
                         <div className="p-3 bg-gray-50 rounded-lg">
                           <p className="text-sm text-gray-600">Multisig Threshold</p>
                           <p className="text-2xl font-bold">${limits.multisigThresholdUSD}</p>
-                          <p className="text-xs text-gray-500 mt-1">USD amount triggers multisig</p>
+                          <p className="text-xs text-gray-500 mt-1">
+                            Ledger policy threshold; live withdrawals always use the contract threshold
+                          </p>
                         </div>
 
                         <div className="p-3 bg-gray-50 rounded-lg">
