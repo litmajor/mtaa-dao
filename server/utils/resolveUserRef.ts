@@ -32,8 +32,9 @@ export async function resolveUserRef(ref: string) {
   const [byId] = await db.select().from(users).where(eq(users.id, value)).limit(1);
   if (byId) return byId;
 
+  // A wallet only identifies a person once its owner has proven control of it.
   const condition = WALLET_ADDRESS.test(value)
-    ? sql`lower(${users.walletAddress}) = ${value.toLowerCase()}`
+    ? sql`lower(${users.walletAddress}) = ${value.toLowerCase()} and ${users.walletVerifiedAt} is not null`
     : value.includes('@')
       ? sql`lower(${users.email}) = ${value.toLowerCase()}`
       : PHONE.test(value)

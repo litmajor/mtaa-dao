@@ -66,15 +66,13 @@ describe('DAO creation: founder identity', () => {
     expect(rows.find((r) => r.userId === caller)?.role).toBe('admin');
   });
 
-  test('an unknown invitee rejects the request and leaves no DAO behind', async () => {
+  test('an unknown elder rejects the request and leaves no DAO behind', async () => {
     const founder = await makeUser();
-    const elder = await makeUser();
     const name = `Chama ${uuidv4()}`;
 
     const result = await deploy(founder, {
       daoData: { name, daoType: 'community' },
-      selectedElders: [elder],
-      invitedMembers: ['+254799999999999'],
+      selectedElders: ['+254799999999999'],
     });
 
     expect(result.status).toBe(400);

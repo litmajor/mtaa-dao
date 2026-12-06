@@ -259,8 +259,10 @@ const CreateDAOFlowContent: React.FC = () => {
   const validateAddress = useCallback((address: string): boolean => {
     // Wallet address (0x...)
     if (/^0x[a-fA-F0-9]{40}$/.test(address)) return true;
-    // Phone number (+254...)
-    if (/^\+\d{10,15}$/.test(address)) return true;
+    // Phone number: +254..., 254..., or local 07../01..
+    if (/^\+?\d[\d\s-]{8,17}$/.test(address)) return true;
+    // Email
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) return true;
     return false;
   }, []);
 
@@ -726,7 +728,7 @@ const CreateDAOFlowContent: React.FC = () => {
     }
 
     if (!validateAddress(trimmedAddress)) {
-      alert('Invalid address format. Use wallet (0x...), phone (+254...), or email');
+      alert('Invalid format. Use a phone number (07.. or +254..), an email, or a wallet (0x...)');
       return;
     }
 
@@ -1802,10 +1804,10 @@ const CreateDAOFlowContent: React.FC = () => {
             <div>
               <div className="flex items-center">
                 <Label className="text-sm">Wallet / Phone / Email</Label>
-                <InfoTooltip text="Enter wallet address, phone number (+254...), or email" />
+                <InfoTooltip text="Enter a phone number (07.. or +254..), an email, or a wallet address" />
               </div>
               <Input
-                placeholder="Name or phone (+254...) or wallet (0x...)"
+                placeholder="Phone (07.. or +254..), email or wallet (0x...)"
                 value={newMember.address}
                 onChange={(e) => setNewMember(prev => ({ ...prev, address: e.target.value }))}
               />

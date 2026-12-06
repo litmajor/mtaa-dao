@@ -1,5 +1,8 @@
 import type { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import { verifyMessage } from 'ethers';
+import { redis } from '../services/redis';
 import { db } from '../storage';
 import { users, userIdentities } from '../../shared/schema';
 import { eq, and } from 'drizzle-orm';
@@ -195,10 +198,29 @@ export async function changePasswordHandler(req: Request, res: Response) {
   res.json({ success: true, message: 'Password changed successfully' });
 }
 
-// Update wallet address
+// Wallet ownership: the user signs a one-time challenge with the wallet.
+const WALLET_CHALLENGE_TTL_SECONDS = 10 * 60;
+
+function walletChallengeMessage(userId: string, address: string, nonce: string): string {
+  return `Link this wallet to your MtaaDAO account.\nAccount: ${userId}\nWallet: ${address}\nNonce: ${nonce}`;
+}
+
+export async function walletChallengeHandler(req: Request, res: Response) {
+  const userId = getAuthUserId(req);
+  const address = String(req.query.address || '').trim().toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(address)) {
+    throw new ValidationError('Invalid Ethereum wallet address format');
+  }
+  // Prefix so the stored value is never parsed as a JSON number.
+  const nonce = `n${crypto.randomBytes(16).toString('hex')}`;
+  await redis.set(`wallet-link:${userId}:${address}`, nonce, WALLET_CHALLENGE_TTL_SECONDS);
+  res.json({ success: true, data: { message: walletChallengeMessage(userId, address, nonce), expiresInSeconds: WALLET_CHALLENGE_TTL_SECONDS } });
+}
+
+// Update wallet address (requires a signature from that wallet)
 export async function updateWalletAddressHandler(req: Request, res: Response) {
   const userId = getAuthUserId(req);
-  const { walletAddress } = req.body;
+  const { walletAddress, signature } = req.body;
 
   if (!walletAddress || typeof walletAddress !== 'string' || !walletAddress.trim()) {
     throw new ValidationError('Wallet address is required');
@@ -209,6 +231,25 @@ export async function updateWalletAddressHandler(req: Request, res: Response) {
   if (!/^0x[a-f0-9]{40}$/.test(normalizedAddress)) {
     throw new ValidationError('Invalid Ethereum wallet address format');
   }
+
+  if (!signature || typeof signature !== 'string') {
+    throw new ValidationError('A signature from this wallet is required. Request a challenge first.');
+  }
+  const key = `wallet-link:${userId}:${normalizedAddress}`;
+  const nonce = await redis.get<string>(key);
+  if (!nonce) {
+    throw new ValidationError('Challenge expired or not requested. Request a new challenge.');
+  }
+  let signer: string;
+  try {
+    signer = verifyMessage(walletChallengeMessage(userId, normalizedAddress, nonce), signature).toLowerCase();
+  } catch {
+    throw new ValidationError('Invalid signature');
+  }
+  if (signer !== normalizedAddress) {
+    throw new ValidationError('Signature does not match this wallet');
+  }
+  await redis.delete(key);
 
   const [existingUser] = await db
     .select({ id: users.id })
@@ -224,18 +265,20 @@ export async function updateWalletAddressHandler(req: Request, res: Response) {
     .update(users)
     .set({
       walletAddress: normalizedAddress,
+      walletVerifiedAt: new Date(),
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId))
     .returning({
       id: users.id,
       walletAddress: users.walletAddress,
+      walletVerifiedAt: users.walletVerifiedAt,
     });
 
   if (!updatedUser) {
     throw new AppError('User not found', 404);
   }
 
-  logger.info('User wallet address updated', { userId, walletAddress: normalizedAddress });
+  logger.info('User wallet address linked', { userId, walletAddress: normalizedAddress });
   res.json({ success: true, data: { user: updatedUser } });
 }

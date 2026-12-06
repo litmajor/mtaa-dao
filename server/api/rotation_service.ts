@@ -265,6 +265,32 @@ async function processHighValueOnChainRotation(input: {
   }
 }
 
+type PayoutSlot = 'treasurer' | 'elder';
+
+/**
+ * Small groups: a payout needs one treasurer-class and one elder, neither the
+ * recipient. If the group cannot supply both (e.g. two officials and one of them
+ * is the recipient), an ordinary approved member may stand in for the missing
+ * slot. At least one real official must still confirm.
+ */
+async function witnessFallbackActive(tx: any, daoId: string, recipientUserId: string): Promise<boolean> {
+  const rows = await tx
+    .select({ userId: daoMemberships.userId, role: daoMemberships.role })
+    .from(daoMemberships)
+    .where(and(
+      eq(daoMemberships.daoId, daoId),
+      eq(daoMemberships.status, 'approved'),
+      eq(daoMemberships.isBanned, false),
+    ));
+  const slots = new Set<string>();
+  for (const r of rows as Array<{ userId: string; role: string | null }>) {
+    if (r.userId === recipientUserId) continue;
+    const slot = getPayoutConfirmerRole(r.role);
+    if (slot) slots.add(slot);
+  }
+  return !(slots.has('treasurer') && slots.has('elder'));
+}
+
 function getPayoutConfirmerRole(role: string | null | undefined): 'treasurer' | 'elder' | null {
   const normalizedRole = (role || '').toLowerCase();
   if (normalizedRole === 'elder') return 'elder';
@@ -1046,7 +1072,13 @@ export async function completeManualRotation(
         eq(daoMemberships.userId, confirmerUserId)
       ))
       .limit(1);
-    const confirmerRole = getPayoutConfirmerRole(confirmerMembership?.role);
+    // Only checked when someone without an official role tries to confirm.
+    let fallbackCache: boolean | undefined;
+    const fallbackActive = async () => (fallbackCache ??= await witnessFallbackActive(tx, daoId, cycle.recipientUserId));
+    let confirmerRole: PayoutSlot | 'witness' | null = getPayoutConfirmerRole(confirmerMembership?.role);
+    if (!confirmerRole && confirmerMembership?.status === 'approved' && !confirmerMembership.isBanned && await fallbackActive() && confirmerMembership?.status === 'approved' && !confirmerMembership.isBanned) {
+      confirmerRole = 'witness';
+    }
     if (!confirmerMembership || confirmerMembership.status !== 'approved' || confirmerMembership.isBanned || !confirmerRole) {
       throw new Error('An approved, active DAO treasurer or elder is required to confirm a payout');
     }
@@ -1057,7 +1089,7 @@ export async function completeManualRotation(
       .where(eq(daoRotationPayoutConfirmations.cycleId, cycleId))
       .for('update')
       .limit(1);
-    let firstConfirmerRole: 'treasurer' | 'elder' | null = null;
+    let firstConfirmerRole: PayoutSlot | 'witness' | null = null;
     if (existingConfirmation) {
       if (existingConfirmation.confirmerId === confirmerUserId) {
         return {
@@ -1082,10 +1114,19 @@ export async function completeManualRotation(
         ))
         .limit(1);
       firstConfirmerRole = getPayoutConfirmerRole(firstConfirmerMembership?.role);
+      if (!firstConfirmerRole && firstConfirmerMembership?.status === 'approved' && await fallbackActive()) {
+        firstConfirmerRole = 'witness';
+      }
       if (!firstConfirmerMembership || firstConfirmerMembership.status !== 'approved' ||
           firstConfirmerMembership.isBanned || !firstConfirmerRole) {
         throw new Error('The first confirmer must remain an approved, active treasurer or elder');
       }
+      const opposite = (r: PayoutSlot): PayoutSlot => (r === 'treasurer' ? 'elder' : 'treasurer');
+      if (firstConfirmerRole === 'witness' && confirmerRole === 'witness') {
+        throw new Error('Payout confirmation requires one treasurer and one elder');
+      }
+      if (firstConfirmerRole === 'witness') firstConfirmerRole = opposite(confirmerRole as PayoutSlot);
+      if (confirmerRole === 'witness') confirmerRole = opposite(firstConfirmerRole as PayoutSlot);
       if (firstConfirmerRole === confirmerRole) {
         throw new Error('Payout confirmation requires one treasurer and one elder');
       }

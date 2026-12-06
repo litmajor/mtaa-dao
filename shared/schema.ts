@@ -373,6 +373,8 @@ export const users = pgTable("users", {
   slug: varchar("slug"),
   referralRewards: varchar("referral_rewards"),
   walletAddress: varchar("wallet_address"),
+  // Set when the user proved control of walletAddress by signing a challenge.
+  walletVerifiedAt: timestamp("wallet_verified_at"),
   persona: varchar("persona"),
   bio: text("bio"),
   location: varchar("location"),
@@ -2898,7 +2900,8 @@ export const wallets = pgTable("wallets", {
 }, (table) => ({
   userCurrencyTypeActiveUnique: uniqueIndex("wallets_user_currency_type_active_uq")
     .on(table.userId, table.currency, table.walletType)
-    .where(sql`${table.isActive} = true`),
+    // Applies to a person's own wallets. A founder can own many DAO wallets.
+    .where(sql`${table.isActive} = true AND ${table.daoId} IS NULL`),
   addressCaseInsensitiveUnique: uniqueIndex("wallets_address_uq")
     .on(sql`lower(${table.address})`),
 }));
