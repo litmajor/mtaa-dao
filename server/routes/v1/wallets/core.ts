@@ -16,7 +16,7 @@ import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
 import { WalletError, walletGenerationService } from '../../../services/wallet-generation-service';
 import { isAuthenticated } from '../../../auth';
-import { walletOwnershipGuard } from '../../../middleware/walletValidation';
+import { recordOwnershipGuard } from '../../../middleware/walletValidation';
 import { rateLimitPerUser } from '../../../middleware/rateLimit';
 import { logger } from '../../../utils/logger';
 
@@ -299,7 +299,7 @@ router.param('walletId', (req, res, next, value) => {
 router.get(
   '/:walletId',
   isAuthenticated,
-  walletOwnershipGuard,
+  recordOwnershipGuard('wallet'),
   async (req, res) => {
     try {
       const userId = await requireUser(req, res);
@@ -369,7 +369,7 @@ async function handleUpdate(req: Request, res: Response) {
 router.patch(
   '/:walletId',
   isAuthenticated,
-  walletOwnershipGuard,
+  recordOwnershipGuard('wallet'),
   rateLimitPerUser('wallet-update', 30, '15min'),
   handleUpdate
 );
@@ -378,7 +378,7 @@ router.patch(
 router.put(
   '/:walletId',
   isAuthenticated,
-  walletOwnershipGuard,
+  recordOwnershipGuard('wallet'),
   rateLimitPerUser('wallet-update', 30, '15min'),
   (req, res, next) => {
     res.setHeader('Deprecation', 'true');
@@ -398,7 +398,7 @@ router.put(
 router.delete(
   '/:walletId/deactivate',
   isAuthenticated,
-  walletOwnershipGuard,
+  recordOwnershipGuard('wallet'),
   rateLimitPerUser('wallet-deactivate', 10, '15min'),
   async (req, res) => {
     try {

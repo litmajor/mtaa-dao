@@ -22,10 +22,8 @@ import coreRouter from './core';
 import balanceRouter from './balance';
 import setupRouter from './setup';
 import walletVaultRouter from './walletvault';
-import sessionsRouter from './sessions';
+import vaultsRouter from './vaults';
 import paymentsRouter from './payments';
-import transfersRouter from './transfers';
-import savingsRouter from './savings';
 import depositsRouter from './deposits';
 import withdrawalsRouter from './withdrawals';
 import inflowsRouter from './inflows';
@@ -46,6 +44,9 @@ const router = express.Router();
  * PUT    /v1/wallets/:id        Update wallet
  * DELETE /v1/wallets/:id/deactivate Deactivate
  */
+// Vaults must be mounted before the core router, whose '/:walletId' would otherwise
+// capture '/vaults'.
+router.use('/vaults', vaultsRouter);
 router.use('/', coreRouter);
 
 /**
@@ -74,7 +75,8 @@ router.use('/', walletVaultRouter);
  * Wallet session management (3 endpoints)
  * Connect/disconnect wallet, list active sessions
  */
-router.use('/', sessionsRouter);
+// Disabled until implemented: these handlers returned empty or fabricated session data.
+// router.use('/', sessionsRouter);
 
 /**
  * Payment operations (17 endpoints)
@@ -86,13 +88,15 @@ router.use('/', paymentsRouter);
  * Transfer operations (5 endpoints)
  * Send native currency, tokens, get history
  */
-router.use('/', transfersRouter);
+// Disabled until implemented: these handlers echoed a fake pending transfer and moved nothing.
+// router.use('/', transfersRouter);
 
 /**
  * Savings goals (3 endpoints)
  * Create goals, deposit, list
  */
-router.use('/', savingsRouter);
+// Disabled until implemented: these handlers returned fabricated savings goals.
+// router.use('/', savingsRouter);
 
 /**
  * Multi-signature operations (8 endpoints)

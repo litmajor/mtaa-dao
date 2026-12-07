@@ -535,7 +535,12 @@ export async function getUserWallet(userId: string, walletId?: string) {
     .where(eq(walletPublicKeys.walletId, wallet.id))
     .limit(1);
 
-  return toPublicWallet(wallet, pk?.publicKey);
+  const nets = await db
+    .select({ chainId: walletNetworks.chainId })
+    .from(walletNetworks)
+    .where(and(eq(walletNetworks.walletId, wallet.id), eq(walletNetworks.status, 'active')));
+
+  return toPublicWallet(wallet, pk?.publicKey, nets.map((n) => n.chainId));
 }
 
 export async function getUserWallets(

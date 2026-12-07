@@ -31,7 +31,7 @@
 
 import express, { type Request, type Response } from 'express';
 import { isAuthenticated } from '../../../auth';
-import { walletOwnershipGuard } from '../../../middleware/walletValidation';
+import { recordOwnershipGuard } from '../../../middleware/walletValidation';
 import { db } from '../../../storage';
 import { accounts, accountTransactions } from '../../../../shared/accountSchema';
 import { eq, and, gte, lte, desc } from 'drizzle-orm';
@@ -42,11 +42,10 @@ const router = express.Router({ mergeParams: true });
 
 /**
  * GET /v1/wallets/:walletId/balance
- * :walletId is the accounts.id (uuid). walletOwnershipGuard is assumed to confirm
- * req.user owns this account — verify that middleware actually checks accountId
- * against req.user.id rather than something else, since this route trusts it fully.
+ * :walletId is the accounts.id (uuid) of an internal ledger account, not a chain
+ * balance. recordOwnershipGuard('account') confirms the signed-in user owns it.
  */
-router.get('/:walletId/balance', isAuthenticated, walletOwnershipGuard, async (req: Request, res: Response) => {
+router.get('/:walletId/balance', isAuthenticated, recordOwnershipGuard('account'), async (req: Request, res: Response) => {
   try {
     const { walletId } = req.params;
 
@@ -87,7 +86,7 @@ router.get('/:walletId/balance', isAuthenticated, walletOwnershipGuard, async (r
  * to an internal ledger, so it's ignored here. If the frontend depends on that
  * param meaning something specific, that call site needs updating too.
  */
-router.get('/:walletId/balance/multi', isAuthenticated, walletOwnershipGuard, async (req: Request, res: Response) => {
+async function listOwnAccounts(req: Request, res: Response) {
   try {
     const userId = (req as any).user?.id;
     const userAccounts = await db
@@ -120,7 +119,15 @@ router.get('/:walletId/balance/multi', isAuthenticated, walletOwnershipGuard, as
     console.error('Failed to get multi-wallet balance:', error);
     res.status(400).json({ success: false, error: (error as Error).message, code: 'MULTI_BALANCE_FAILED' });
   }
-});
+}
+
+/**
+ * GET /v1/wallets/balance/accounts
+ * The signed-in user's internal ledger accounts and their balances. This is how a
+ * client discovers the account ids used by the routes below.
+ */
+router.get('/balance/accounts', isAuthenticated, listOwnAccounts);
+router.get('/:walletId/balance/multi', isAuthenticated, recordOwnershipGuard('account'), listOwnAccounts);
 
 /**
  * GET /v1/wallets/:walletId/balance/celo
@@ -161,8 +168,8 @@ async function getBalanceForCurrency(req: Request, res: Response, currency: 'CEL
   }
 }
 
-router.get('/:walletId/balance/celo', isAuthenticated, walletOwnershipGuard, (req, res) => getBalanceForCurrency(req, res, 'CELO'));
-router.get('/:walletId/balance/cusd', isAuthenticated, walletOwnershipGuard, (req, res) => getBalanceForCurrency(req, res, 'cUSD'));
+router.get('/:walletId/balance/celo', isAuthenticated, recordOwnershipGuard('account'), (req, res) => getBalanceForCurrency(req, res, 'CELO'));
+router.get('/:walletId/balance/cusd', isAuthenticated, recordOwnershipGuard('account'), (req, res) => getBalanceForCurrency(req, res, 'cUSD'));
 
 /**
  * GET /v1/wallets/:walletId/balance/exchange-rates
@@ -173,7 +180,7 @@ router.get('/:walletId/balance/cusd', isAuthenticated, walletOwnershipGuard, (re
  * `priceOracle` (imported in accountBalanceService.ts elsewhere in this codebase)
  * looks like the right existing source — wire it here rather than duplicating it.
  */
-router.get('/:walletId/balance/exchange-rates', isAuthenticated, walletOwnershipGuard, async (req: Request, res: Response) => {
+router.get('/:walletId/balance/exchange-rates', isAuthenticated, recordOwnershipGuard('account'), async (req: Request, res: Response) => {
   try {
     const { walletId } = req.params;
     const kesRate = await exchangeRateService.getUSDtoKESRate();
@@ -205,7 +212,7 @@ router.get('/:walletId/balance/exchange-rates', isAuthenticated, walletOwnership
  * metadata; NOT live (no RPC call). If any UI treats this as a live block number /
  * gas price, that's misleading and worth removing rather than leaving half-real.
  */
-router.get('/:walletId/balance/network-info', isAuthenticated, walletOwnershipGuard, async (req: Request, res: Response) => {
+router.get('/:walletId/balance/network-info', isAuthenticated, recordOwnershipGuard('account'), async (req: Request, res: Response) => {
   const { walletId } = req.params;
   res.json({
     success: true,
@@ -227,7 +234,7 @@ router.get('/:walletId/balance/network-info', isAuthenticated, walletOwnershipGu
  * GET /v1/wallets/:walletId/balance/analytics
  * Computed from accountTransactions.balanceAfter within the requested period.
  */
-router.get('/:walletId/balance/analytics', isAuthenticated, walletOwnershipGuard, async (req: Request, res: Response) => {
+router.get('/:walletId/balance/analytics', isAuthenticated, recordOwnershipGuard('account'), async (req: Request, res: Response) => {
   try {
     const { walletId } = req.params;
     const period = (req.query.period as string) || '30d';
