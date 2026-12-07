@@ -40,6 +40,8 @@ const registerWalletSchema = z.object({
   signature: z.string().regex(/^0x[0-9a-fA-F]+$/),
   publicKey: z.string().max(256).optional(),
   label: z.string().trim().min(1).max(64).optional(),
+  // Networks to enable the wallet on. Defaults to Celo.
+  chainIds: z.array(z.number().int().positive()).min(1).max(8).optional(),
 });
 
 /** Only safe metadata fields — not key material or irreversible type elevating without audit */
@@ -263,6 +265,7 @@ router.post(
           signature: validated.signature,
           publicKey: validated.publicKey,
           label: validated.label,
+          chainIds: validated.chainIds,
         }
       );
       return res.status(201).json({ success: true, data: registration });

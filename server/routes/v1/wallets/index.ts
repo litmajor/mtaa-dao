@@ -26,7 +26,6 @@ import sessionsRouter from './sessions';
 import paymentsRouter from './payments';
 import transfersRouter from './transfers';
 import savingsRouter from './savings';
-import multisigRouter from './multisig';
 import depositsRouter from './deposits';
 import withdrawalsRouter from './withdrawals';
 import inflowsRouter from './inflows';
@@ -99,7 +98,9 @@ router.use('/', savingsRouter);
  * Multi-signature operations (8 endpoints)
  * Create multisig, approve, reject, pending approvals
  */
-router.use('/', multisigRouter);
+// Disabled: these routes returned random addresses and stored nothing. Real treasury
+// approvals live under /api/v1/daos/:daoId/treasury.
+// router.use('/', multisigRouter);
 
 /**
  * Deposit operations (8 endpoints)

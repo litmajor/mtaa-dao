@@ -34,7 +34,14 @@ export async function resolveUserRef(ref: string) {
 
   // A wallet only identifies a person once its owner has proven control of it.
   const condition = WALLET_ADDRESS.test(value)
-    ? sql`lower(${users.walletAddress}) = ${value.toLowerCase()} and ${users.walletVerifiedAt} is not null`
+    ? sql`${users.id} in (
+        select ${users.id} from ${users}
+          where lower(${users.walletAddress}) = ${value.toLowerCase()} and ${users.walletVerifiedAt} is not null
+        union
+        select user_id from wallets
+          where lower(address) = ${value.toLowerCase()} and verified_at is not null
+            and dao_id is null and is_active = true
+      )`
     : value.includes('@')
       ? sql`lower(${users.email}) = ${value.toLowerCase()}`
       : PHONE.test(value)

@@ -8,9 +8,9 @@ import {
   daos,
   daoMemberships,
   daoInvitations,
+  daoTreasuryDeployments,
   vaults, 
   loanFacilities,
-  wallets,
   multisigWallets,
   multisigSigners,
 } from '../../shared/schema';
@@ -559,7 +559,6 @@ export async function daoDeployHandler(req: Request, res: Response) {
 
     let dao: any;
     let vault: any;
-    let daoWallet: any;
     let multisig: any;
     try {
       // A DAO must never exist without its administrator.
@@ -660,20 +659,9 @@ export async function daoDeployHandler(req: Request, res: Response) {
         createdAt: new Date(),
         updatedAt: new Date(),
       } as any).returning();
-      [daoWallet] = await tx.insert(wallets).values({
-        userId: founderId,
-        daoId,
-        currency,
-        address: resolvedAddr,
-        walletType: 'dao',
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      } as any).returning();
       const chainId = Number(process.env.MULTISIG_CHAIN_ID || '42220');
       const chainName = chainId === 42220 ? 'celo' : chainId === 1 ? 'ethereum' : String(chainId);
       [multisig] = await tx.insert(multisigWallets).values({
-        walletId: daoWallet.id,
         daoId,
         contractAddress: resolvedAddr,
         chain: chainName,
@@ -685,6 +673,19 @@ export async function daoDeployHandler(req: Request, res: Response) {
         createdAt: new Date(),
         updatedAt: new Date(),
       } as any).returning();
+      // The treasury belongs to the DAO and records its deployment state explicitly.
+      // Approvals are application-level until a verified on-chain multisig exists.
+      await tx.insert(daoTreasuryDeployments).values({
+        daoId,
+        chainId,
+        address: treasuryAddress || null,
+        status: treasuryAddress ? 'deployed' : 'not_deployed',
+        controlType: treasuryAddress ? 'onchain_multisig' : 'application_approval',
+        requiredSignatures,
+        totalSigners: signers.length,
+        deployedAt: treasuryAddress ? new Date() : null,
+        legacyMultisigWalletId: multisig.id,
+      } as any);
       // signerAddress falls back to the user ID until a verified wallet is linked.
       await tx.insert(multisigSigners).values(signerUsers.map((signer, i) => ({
         multisigWalletId: multisig.id,
