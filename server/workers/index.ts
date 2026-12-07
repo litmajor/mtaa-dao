@@ -12,6 +12,7 @@ import {
   initializeTreasuryEventListener,
   shutdownTreasuryEventListener
 } from './treasuryEventListenerWorker';
+import { recoverPendingDeployments } from '../services/treasuryDeploymentService';
 import { logger } from '../utils/logger';
 
 /**
@@ -57,6 +58,15 @@ export async function initializeWorkers(): Promise<void> {
     if (treasuryListenerEnabled) {
       await initializeTreasuryEventListener();
       logger.info('[Workers] Treasury event listener initialized');
+    }
+
+    // Resume any treasury deployment that was interrupted, then keep checking.
+    if (process.env.CELO_RPC_URL && (process.env.CHAMA_FACTORY_CONTRACT_ADDRESS || process.env.FACTORY_CONTRACT_ADDRESS)) {
+      const resume = () => recoverPendingDeployments().catch((err) =>
+        logger.error('[Workers] Treasury deployment recovery failed:', err));
+      void resume();
+      setInterval(resume, 60_000).unref();
+      logger.info('[Workers] Treasury deployment recovery scheduled');
     }
 
     logger.info('[Workers] All job workers initialized successfully');

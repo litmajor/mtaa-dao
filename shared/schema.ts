@@ -2921,7 +2921,7 @@ export const walletNetworks = pgTable("wallet_networks", {
 }));
 
 // A DAO's treasury is owned by the DAO, not by its founder. Deployment state is explicit:
-// not_deployed (no contract), deployment_pending, deployed (real contract address).
+// not_deployed (no contract), deployment_pending, deployed (real, read-back verified contract), failed.
 export const daoTreasuryDeployments = pgTable("dao_treasury_deployments", {
   id: uuid("id").primaryKey().defaultRandom(),
   daoId: uuid("dao_id").references(() => daos.id, { onDelete: 'cascade' }).notNull(),
@@ -2935,6 +2935,15 @@ export const daoTreasuryDeployments = pgTable("dao_treasury_deployments", {
   deploymentTxHash: varchar("deployment_tx_hash", { length: 100 }),
   deployedAt: timestamp("deployed_at"),
   legacyMultisigWalletId: uuid("legacy_multisig_wallet_id"),
+  // Deployment job state: what the contract must match, and what to do once it is verified.
+  expectedSigners: jsonb("expected_signers"),
+  postDeployConfig: jsonb("post_deploy_config"),
+  postDeployStartedAt: timestamp("post_deploy_started_at"),
+  lockedUntil: timestamp("locked_until"),
+  attempts: integer("attempts").notNull().default(0),
+  verifiedAt: timestamp("verified_at"),
+  deploymentBlock: bigint("deployment_block", { mode: "number" }),
+  failureReason: text("failure_reason"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => ({
