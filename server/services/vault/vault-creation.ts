@@ -313,7 +313,12 @@ export class VaultCreationService {
         }
       });
 
-      return !!user?.walletAddress;
+      if (user?.walletAddress) return true;
+      // A wallet registered through the signed flow counts too.
+      const registered = await db.execute(
+        sql`SELECT 1 FROM wallets WHERE user_id = ${userId} AND verified_at IS NOT NULL AND is_active = true AND dao_id IS NULL LIMIT 1`,
+      );
+      return registered.rows.length > 0;
     } catch (error) {
       Logger.getLogger().error(`Error validating wallet for user ${userId}:`, error);
       return false;

@@ -101,6 +101,7 @@ import {
 } from './064-financial-reconciliation-registry';
 import { migrateP2pTransfers } from './065-p2p-transfers';
 import { migrateDaoTreasuryControls } from './066-dao-treasury-controls';
+import { migrateWalletCanonicalModel } from './067-wallet-canonical-model';
 
 export interface MigrationResult {
   success: boolean;
@@ -481,6 +482,13 @@ export async function runAllMigrations(): Promise<MigrationResult> {
       await migrateDaoTreasuryControls();
     } catch (err: any) {
       errors.push(`DAO treasury controls migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateWalletCanonicalModel();
+    } catch (err: any) {
+      errors.push(`Wallet canonical model migration failed: ${err.message}`);
       throw err;
     }
 

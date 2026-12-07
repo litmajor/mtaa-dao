@@ -45,9 +45,9 @@ export class ContributionIndexerService {
           id: daos.id,
           name: daos.name,
           treasuryAddress: sql<string>`(
-            SELECT address FROM ${wallets} 
-            WHERE dao_id = ${daos.id} 
-            AND wallet_type = 'dao' 
+            SELECT address FROM dao_treasury_deployments
+            WHERE dao_id = ${daos.id}
+            AND status = 'deployed'
             LIMIT 1
           )`.as('treasury_address')
         })

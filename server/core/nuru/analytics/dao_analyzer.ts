@@ -6,7 +6,7 @@
 
 import type { AnalysisResponse, Risk } from '../types';
 import { db } from '../../../db';
-import { daos, users, daoMemberships, wallets, vaults, walletTransactions } from '../../../../shared/schema';
+import { daos, users, daoMemberships, daoTreasuryDeployments, vaults, walletTransactions } from '../../../../shared/schema';
 import { eq, and, sql, desc, gte, count } from 'drizzle-orm';
 
 export class DaoAnalyzer {
@@ -74,8 +74,8 @@ export class DaoAnalyzer {
 
     // Get wallet count
     const walletCountResult = await db.select({ count: count() })
-      .from(wallets)
-      .where(eq(wallets.daoId, daoId));
+      .from(daoTreasuryDeployments)
+      .where(eq(daoTreasuryDeployments.daoId, daoId));
     const walletCount = walletCountResult[0]?.count || 0;
 
     // Get vault count

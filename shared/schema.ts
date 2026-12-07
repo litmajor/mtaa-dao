@@ -2895,15 +2895,50 @@ export const wallets = pgTable("wallets", {
   walletType: varchar("wallet_type").default("personal"), // personal, dao, treasury, smart_contract
   label: text("label"),
   isActive: boolean("is_active").default(true),
+  // Set when the owner proved control of the address (signed challenge).
+  verifiedAt: timestamp("verified_at"),
+  verificationMethod: varchar("verification_method", { length: 32 }),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => ({
-  userCurrencyTypeActiveUnique: uniqueIndex("wallets_user_currency_type_active_uq")
-    .on(table.userId, table.currency, table.walletType)
-    // Applies to a person's own wallets. A founder can own many DAO wallets.
-    .where(sql`${table.isActive} = true AND ${table.daoId} IS NULL`),
+  // A wallet is an address and its owner. Currency is not part of its identity,
+  // and networks are attached through wallet_networks.
   addressCaseInsensitiveUnique: uniqueIndex("wallets_address_uq")
     .on(sql`lower(${table.address})`),
+}));
+
+// Networks a wallet address is enabled on. The same EVM address works on every
+// EVM network; this records where the user actually uses it.
+export const walletNetworks = pgTable("wallet_networks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  walletId: uuid("wallet_id").references(() => wallets.id, { onDelete: 'cascade' }).notNull(),
+  chainId: integer("chain_id").notNull(), // references blockchain_networks.chain_id
+  status: varchar("status", { length: 16 }).notNull().default("active"), // active | disabled
+  verifiedAt: timestamp("verified_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => ({
+  walletChainUnique: uniqueIndex("wallet_networks_wallet_chain_uq").on(table.walletId, table.chainId),
+}));
+
+// A DAO's treasury is owned by the DAO, not by its founder. Deployment state is explicit:
+// not_deployed (no contract), deployment_pending, deployed (real contract address).
+export const daoTreasuryDeployments = pgTable("dao_treasury_deployments", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  daoId: uuid("dao_id").references(() => daos.id, { onDelete: 'cascade' }).notNull(),
+  chainId: integer("chain_id").notNull(),
+  address: varchar("address", { length: 255 }), // null until deployed
+  status: varchar("status", { length: 24 }).notNull().default("not_deployed"),
+  // application_approval: members approve inside MtaaDAO. onchain_multisig: a contract verifies signatures.
+  controlType: varchar("control_type", { length: 24 }).notNull().default("application_approval"),
+  requiredSignatures: integer("required_signatures"),
+  totalSigners: integer("total_signers"),
+  deploymentTxHash: varchar("deployment_tx_hash", { length: 100 }),
+  deployedAt: timestamp("deployed_at"),
+  legacyMultisigWalletId: uuid("legacy_multisig_wallet_id"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => ({
+  daoChainUnique: uniqueIndex("dao_treasury_deployments_dao_chain_uq").on(table.daoId, table.chainId),
 }));
 
 // User Balance Tracking across wallets
@@ -3087,7 +3122,8 @@ export const biometricSettings = pgTable("biometric_settings", {
 // Multisig Wallets - For DAO treasury and shared ownership
 export const multisigWallets = pgTable("multisig_wallets", {
   id: uuid("id").primaryKey().defaultRandom(),
-  walletId: uuid("wallet_id").references(() => wallets.id, { onDelete: 'cascade' }).notNull().unique(),
+  // Legacy link to a founder-owned wallets row. New DAOs use dao_treasury_deployments instead.
+  walletId: uuid("wallet_id").references(() => wallets.id, { onDelete: 'cascade' }).unique(),
   daoId: uuid("dao_id").references(() => daos.id, { onDelete: 'cascade' }).notNull(),
   // ✅ Must be a deployed Gnosis Safe or compatible multisig contract on-chain
   contractAddress: varchar("contract_address").notNull().unique(), // Smart contract address (on-chain)

@@ -12,12 +12,13 @@
 
 import { randomBytes } from 'crypto';
 import { v4 as uuid } from 'uuid';
-import { and, eq, desc, inArray, sql } from 'drizzle-orm';
+import { and, eq, desc, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import { db } from '../db';
 import {
   wallets,
   walletPublicKeys,
   walletSecuritySettings,
+  walletNetworks,
   users,
 } from '@shared/schema';
 import { logger } from '../utils/logger';
@@ -49,7 +50,8 @@ export class WalletError extends Error {
       | 'GENERATION_FAILED'
       | 'FORBIDDEN'
       | 'NOT_IMPLEMENTED'
-      | 'CHALLENGE_INVALID',
+      | 'CHALLENGE_INVALID'
+      | 'UNSUPPORTED_NETWORK',
     public status = 400
   ) {
     super(message);
@@ -76,6 +78,8 @@ export interface UpdateWalletPatch {
   walletType?: WalletType;
 }
 
+// Celo is the network MtaaDAO transacts on.
+const DEFAULT_CHAIN_ID = 42220;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const CHALLENGE_TTL_SECONDS = CHALLENGE_TTL_MS / 1000;
 const OWNERSHIP_CHALLENGE_PREFIX = 'otp:wallet-ownership-challenge:';
@@ -242,33 +246,6 @@ async function assertUserExists(userId: string) {
   }
 }
 
-async function assertNoDuplicate(
-  userId: string,
-  currency: string,
-  walletType: string,
-  executor: any = db
-) {
-  const [existing] = await executor
-    .select({ id: wallets.id })
-    .from(wallets)
-    .where(
-      and(
-        eq(wallets.userId, userId),
-        eq(wallets.currency, currency),
-        eq(wallets.walletType, walletType),
-        eq(wallets.isActive, true)
-      )
-    )
-    .limit(1);
-
-  if (existing) {
-    throw new WalletError(
-      `User already has an active ${currency} ${walletType} wallet`,
-      'WALLET_EXISTS',
-      409
-    );
-  }
-}
 
 async function insertWalletBundle(
   executor: any,
@@ -280,6 +257,7 @@ async function insertWalletBundle(
     walletType: string;
     publicKey?: string | null;
     label?: string;
+    verified?: boolean;
   }
 ) {
   const now = new Date();
@@ -292,6 +270,8 @@ async function insertWalletBundle(
     walletType: input.walletType,
     isActive: true,
     label: input.label ?? null,
+    verifiedAt: input.verified ? now : null,
+    verificationMethod: input.verified ? 'signature' : null,
     createdAt: now,
     updatedAt: now,
   } as any);
@@ -318,8 +298,11 @@ async function insertWalletBundle(
   });
 }
 
-function toPublicWallet(wallet: any, publicKey?: string | null) {
+function toPublicWallet(wallet: any, publicKey?: string | null, chainIds: number[] = []) {
   return {
+    verified: !!wallet.verifiedAt,
+    verifiedAt: wallet.verifiedAt ?? null,
+    chainIds,
     id: wallet.id,
     address: wallet.address,
     currency: wallet.currency,
@@ -362,7 +345,6 @@ export async function createUserWallet(
   const walletId = uuid();
 
   await db.transaction(async (tx) => {
-    await assertNoDuplicate(userId, cur, walletType, tx);
     await insertWalletBundle(tx, {
       walletId,
       userId,
@@ -410,6 +392,7 @@ export async function registerClientGeneratedWallet(
     signature: string;
     publicKey?: string;
     label?: string;
+    chainIds?: number[];
   }
 ) {
   await assertUserExists(userId);
@@ -430,7 +413,6 @@ export async function registerClientGeneratedWallet(
   const walletId = uuid();
 
   await db.transaction(async (tx) => {
-    await assertNoDuplicate(userId, cur, walletType, tx);
 
     // Optional: reject if address already linked to another user
     const [addrTaken] = await tx
@@ -454,6 +436,7 @@ export async function registerClientGeneratedWallet(
       walletType,
       publicKey: opts.publicKey ?? null,
       label: opts.label,
+      verified: true,
     }).catch((error: unknown) => {
       if (
         error &&
@@ -461,10 +444,32 @@ export async function registerClientGeneratedWallet(
         'code' in error &&
         error.code === '23505'
       ) {
-        throw new WalletError('Wallet address or active wallet already registered', 'WALLET_EXISTS', 409);
+        throw new WalletError('Wallet address already registered', 'WALLET_EXISTS', 409);
       }
       throw error;
     });
+
+    // Enable the wallet on its networks (Celo by default). Unknown or inactive networks are refused.
+    const requested = Array.from(new Set(opts.chainIds?.length ? opts.chainIds : [DEFAULT_CHAIN_ID]));
+    const known = await tx.execute(
+      sql`SELECT chain_id FROM blockchain_networks WHERE is_active = true AND chain_id IN (${sql.join(requested.map((c) => sql`${c}`), sql`, `)})`,
+    );
+    const knownIds = new Set((known.rows as Array<{ chain_id: number }>).map((r) => Number(r.chain_id)));
+    const unsupported = requested.filter((c) => !knownIds.has(c));
+    if (unsupported.length > 0) {
+      throw new WalletError(`Unsupported network(s): ${unsupported.join(', ')}`, 'UNSUPPORTED_NETWORK', 400);
+    }
+    const now = new Date();
+    await tx.insert(walletNetworks).values(
+      requested.map((chainId) => ({ walletId, chainId, status: 'active', verifiedAt: now })) as any,
+    );
+
+    // The first verified personal wallet is also the profile wallet used by older code paths.
+    if (walletType === 'personal') {
+      await tx.update(users)
+        .set({ walletAddress: normalizeAddress(addr), walletVerifiedAt: now, updatedAt: now } as any)
+        .where(and(eq(users.id, userId), isNull(users.walletAddress)));
+    }
   });
 
   logger.info('Wallet registered (client-generated)', {
@@ -480,6 +485,8 @@ export async function registerClientGeneratedWallet(
     currency: cur,
     walletType,
     label: opts.label ?? null,
+    verified: true,
+    chainIds: Array.from(new Set(opts.chainIds?.length ? opts.chainIds : [DEFAULT_CHAIN_ID])),
     message:
       'Wallet registered — back up your keys on device; server has no recovery copy',
   };
@@ -528,7 +535,12 @@ export async function getUserWallet(userId: string, walletId?: string) {
     .where(eq(walletPublicKeys.walletId, wallet.id))
     .limit(1);
 
-  return toPublicWallet(wallet, pk?.publicKey);
+  const nets = await db
+    .select({ chainId: walletNetworks.chainId })
+    .from(walletNetworks)
+    .where(and(eq(walletNetworks.walletId, wallet.id), eq(walletNetworks.status, 'active')));
+
+  return toPublicWallet(wallet, pk?.publicKey, nets.map((n) => n.chainId));
 }
 
 export async function getUserWallets(
@@ -538,7 +550,12 @@ export async function getUserWallets(
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
   const offset = Math.max(options.offset ?? 0, 0);
 
-  const conditions = [eq(wallets.userId, userId)];
+  // Personal wallets only: DAO treasuries belong to the DAO, not to whoever founded it.
+  const conditions = [
+    eq(wallets.userId, userId),
+    isNull(wallets.daoId),
+    notInArray(wallets.walletType, ['dao', 'treasury']),
+  ];
   if (!options.includeInactive) {
     conditions.push(eq(wallets.isActive, true));
   }
@@ -560,8 +577,14 @@ export async function getUserWallets(
     .where(inArray(walletPublicKeys.walletId, ids));
 
   const pkMap = new Map(pks.map((p) => [p.walletId, p.publicKey]));
+  const nets = await db
+    .select({ walletId: walletNetworks.walletId, chainId: walletNetworks.chainId })
+    .from(walletNetworks)
+    .where(and(inArray(walletNetworks.walletId, ids), eq(walletNetworks.status, 'active')));
+  const netMap = new Map<string, number[]>();
+  for (const n of nets) netMap.set(n.walletId, [...(netMap.get(n.walletId) ?? []), n.chainId]);
 
-  return rows.map((w) => toPublicWallet(w, pkMap.get(w.id) ?? null));
+  return rows.map((w) => toPublicWallet(w, pkMap.get(w.id) ?? null, netMap.get(w.id) ?? []));
 }
 
 // ─────────────────────────────────────────────────────────────

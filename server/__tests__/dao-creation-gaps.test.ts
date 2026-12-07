@@ -4,7 +4,7 @@ import { Wallet } from 'ethers';
 import { v4 as uuidv4 } from 'uuid';
 import type { Request, Response } from 'express';
 import { db } from '../db';
-import { daoInvitations, daoMemberships, daos, multisigSigners, multisigWallets, users, vaults, wallets } from '../../shared/schema';
+import { daoInvitations, daoMemberships, daos, multisigSigners, multisigWallets, users, vaults, wallets, daoTreasuryDeployments } from '../../shared/schema';
 import { daoDeployHandler } from '../api/dao_deploy';
 import { updateWalletAddressHandler, walletChallengeHandler } from '../api/user_profile';
 
@@ -135,7 +135,12 @@ describe('creation is all or nothing', () => {
     expect(result.status).toBe(201);
     const id = result.body.daoId;
     expect(await db.select().from(vaults).where(eq(vaults.daoId, id))).toHaveLength(1);
-    expect(await db.select().from(wallets).where(eq(wallets.daoId, id))).toHaveLength(1);
+    // The treasury belongs to the DAO; the founder gets no wallets row for it.
+    expect(await db.select().from(wallets).where(eq(wallets.daoId, id))).toHaveLength(0);
+    const [treasury] = await db.select().from(daoTreasuryDeployments).where(eq(daoTreasuryDeployments.daoId, id));
+    expect(treasury.status).toBe('not_deployed');
+    expect(treasury.address).toBeNull();
+    expect(treasury.controlType).toBe('application_approval');
     const [ms] = await db.select().from(multisigWallets).where(eq(multisigWallets.daoId, id));
     const signers = await db.select().from(multisigSigners).where(eq(multisigSigners.multisigWalletId, ms.id));
     expect(signers.map((s) => s.userId).sort()).toEqual([founder, elder].sort());

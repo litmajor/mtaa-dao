@@ -8,6 +8,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { db } from '../db';
 import { users, wallets } from '../../shared/schema';
+import { accounts } from '../../shared/accountSchema';
 import { and, desc, eq } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 
@@ -221,4 +222,49 @@ export async function walletOwnershipGuard(
       message: 'An error occurred while validating resource ownership. Please try again.'
     });
   }
+}
+
+
+/**
+ * Ownership guard for routes keyed by a record id (`:walletId`).
+ *
+ * The record is looked up first and its owner compared with the signed-in user; no
+ * user id from the client is trusted. `wallet` ids refer to the wallets table
+ * (personal wallets only, never DAO treasuries); `account` ids refer to the internal
+ * ledger accounts table. A missing record and someone else's record both return 404,
+ * so the response does not reveal which ids exist.
+ */
+export function recordOwnershipGuard(kind: 'wallet' | 'account') {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = getAuthenticatedUserId(req);
+      if (!userId) {
+        return res.status(401).json({ error: 'Authentication required', code: 'NO_AUTH', message: 'Please log in first' });
+      }
+      const id = req.params.walletId ? String(req.params.walletId) : '';
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+        return res.status(400).json({ error: 'Invalid wallet id', code: 'INVALID_WALLET_ID' });
+      }
+
+      let ownerId: string | null | undefined;
+      if (kind === 'wallet') {
+        const [row] = await db.select({ userId: wallets.userId, daoId: wallets.daoId }).from(wallets).where(eq(wallets.id, id)).limit(1);
+        ownerId = row && !row.daoId ? row.userId : undefined;
+      } else {
+        const [row] = await db.select({ userId: accounts.userId }).from(accounts).where(eq(accounts.id, id)).limit(1);
+        ownerId = row?.userId;
+      }
+
+      if (!ownerId || ownerId !== userId) {
+        if (ownerId) {
+          logger.warn(`Unauthorized ${kind} access attempt: user ${userId} requested ${kind} ${id} from IP: ${req.ip}`);
+        }
+        return res.status(404).json({ error: 'Wallet not found', code: 'WALLET_NOT_FOUND' });
+      }
+      next();
+    } catch (error) {
+      logger.error('Record ownership check failed', error);
+      res.status(500).json({ error: 'Ownership check failed', code: 'OWNERSHIP_CHECK_ERROR' });
+    }
+  };
 }
