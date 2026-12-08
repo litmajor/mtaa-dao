@@ -129,6 +129,7 @@ export class Logger {
   private static dbLogCount = 0;
   private static dbLoggingDisabledUntil = 0;
   private static fallbackDirEnsured = false;
+  private static dbSinkUnavailableWarned = false;
 
   constructor(service: string = 'api', context: LogContext = {}) {
     this.service = service;
@@ -176,6 +177,10 @@ export class Logger {
       // Backwards-compatible fallback if registerDbLogSink wasn't called
       const { storage } = await import('../storage.ts');
       if (!storage || typeof storage.createSystemLog !== 'function') {
+        if (!Logger.dbSinkUnavailableWarned) {
+          Logger.dbSinkUnavailableWarned = true;
+          console.warn('[DBLog] Database log sink is unavailable; logs will not be persisted to the database');
+        }
         return;
       }
 
@@ -183,10 +188,17 @@ export class Logger {
     } catch (error: unknown) {
       const errorMsg = error instanceof Error ? error.message : String(error);
       const critical = /timeout|too many clients|connection terminated|ECONNREFUSED|pool.*exhausted/i;
+      const errorContext = redactSensitiveData({
+        level,
+        service: this.service,
+        error,
+      });
+
+      console.error('[DBLog] Failed to persist log record', errorContext);
 
       if (critical.test(errorMsg)) {
         Logger.dbLoggingDisabledUntil = Date.now() + 60_000;
-        console.error('[DBLog] Database logging failing — disabling DB logging for 60s');
+        console.error('[DBLog] Critical database logging failure; disabling DB logging for 60s', errorContext);
 
         try {
           const fallbackDir = path.join(process.cwd(), 'logs');
@@ -201,11 +213,11 @@ export class Logger {
             service: this.service,
             message,
             metadata: alreadySanitizedMeta,
-            error: errorMsg,
+            error: errorContext.error,
           };
           await fs.promises.appendFile(fallbackPath, JSON.stringify(payload) + '\n');
         } catch (fsErr) {
-          console.error('[DBLog] Failed to write fallback log:', fsErr instanceof Error ? fsErr.message : fsErr);
+          console.error('[DBLog] Failed to write fallback log', redactSensitiveData(fsErr));
         }
       }
     }
@@ -222,7 +234,9 @@ export class Logger {
     winstonLogger.log(level, message, logData);
 
     if (['error', 'warn', 'info'].includes(level)) {
-      this.logToDatabase(level, message, logData).catch(() => {});
+      this.logToDatabase(level, message, logData).catch((error: unknown) => {
+        console.error('[Logger] Database logging task failed unexpectedly', redactSensitiveData(error));
+      });
     }
   }
 
@@ -231,7 +245,7 @@ export class Logger {
     if (error instanceof Error) {
       errorMeta = { error }; // redactSensitiveData handles Error instances safely
     } else if (error !== undefined && error !== null) {
-      errorMeta = { errorData: String(error) };
+      errorMeta = { error };
     }
 
     this.log('error', message, { ...errorMeta, ...meta });
@@ -311,6 +325,10 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
             ? body.length
             : JSON.stringify(body)?.length ?? 0;
       } catch {
+        reqLogger.warn('Unable to calculate response size', {
+          requestId,
+          responseSizeCalculationFailed: true,
+        });
         responseSize = 0;
       }
 

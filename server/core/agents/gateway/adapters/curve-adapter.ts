@@ -55,6 +55,10 @@ interface CurvePool {
 }
 
 export class CurveAdapter extends BaseAdapter {
+  supportsDataType(dataType: string): boolean {
+    return dataType === "liquidity" || dataType === "apy";
+  }
+
   constructor(config: BaseAdapterConfig) {
     super("curve", config);
   }

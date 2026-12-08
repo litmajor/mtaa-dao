@@ -1,6 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import { performance } from 'perf_hooks';
 import { logger } from '../utils/logger';
+import { getHeapUsageSummary } from '../utils/memoryUsage';
+import { heapSnapshotMonitor } from '../utils/heapSnapshotMonitor';
 import { getEventEmitter } from '../middleware/websocket-event-emitter';
 
 // Simple Prometheus-style metrics (without external dependency)
@@ -224,6 +226,8 @@ class MetricsCollector {
 
   private collectSystemMetrics() {
     const memoryUsage = process.memoryUsage();
+    const heapSummary = getHeapUsageSummary(memoryUsage);
+    heapSnapshotMonitor.captureIfNeeded(heapSummary);
     const cpuUsage = process.cpuUsage();
 
     const metric: SystemMetrics = {
@@ -275,9 +279,18 @@ class MetricsCollector {
     }
 
     // Log memory warnings
-    const memoryUsageMB = memoryUsage.heapUsed / 1024 / 1024;
-    if (memoryUsageMB > 500) {
-      logger.warn(`High memory usage: ${memoryUsageMB.toFixed(2)}MB`);
+    if (heapSummary.usagePercent > 85) {
+      logger.error('Critical heap pressure', {
+        heapUsedMB: heapSummary.usedMB,
+        heapLimitMB: heapSummary.limitMB,
+        heapUsagePercent: heapSummary.usagePercent,
+      });
+    } else if (heapSummary.usagePercent > 70) {
+      logger.warn('High heap pressure', {
+        heapUsedMB: heapSummary.usedMB,
+        heapLimitMB: heapSummary.limitMB,
+        heapUsagePercent: heapSummary.usagePercent,
+      });
     }
   }
 
@@ -362,9 +375,9 @@ class MetricsCollector {
     else if (metrics.summary.avgResponseTime > 500) score -= 10;
 
     // Deduct points for high memory usage
-    const memoryUsageMB = process.memoryUsage().heapUsed / 1024 / 1024;
-    if (memoryUsageMB > 1000) score -= 20;
-    else if (memoryUsageMB > 500) score -= 10;
+    const heapUsagePercent = getHeapUsageSummary().usagePercent;
+    if (heapUsagePercent > 85) score -= 20;
+    else if (heapUsagePercent > 70) score -= 10;
 
     // Update health score in Prometheus
     prometheus.gauge('application_health_score', score);

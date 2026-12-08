@@ -8,6 +8,10 @@ import { BaseAdapter } from "./base-adapter";
 import type { AdapterResponse, NormalizedData, BaseAdapterConfig } from "../types";
 
 export class MoolaAdapter extends BaseAdapter {
+  supportsDataType(dataType: string): boolean {
+    return dataType === "apy" || dataType === "price";
+  }
+
   private baseUrl = "https://api.moola.market";
   private subgraphUrl =
     "https://api.thegraph.com/subgraphs/name/moolamarket/moola-market";
@@ -47,7 +51,18 @@ export class MoolaAdapter extends BaseAdapter {
 
   private async fetchAPY(params: any): Promise<AdapterResponse<NormalizedData[]>> {
     const startTime = Date.now();
-    const { assets } = params;
+    const assets = params?.assets;
+    if (
+      !Array.isArray(assets) ||
+      !assets.every((asset: unknown) => typeof asset === "string")
+    ) {
+      return {
+        success: false,
+        error: "APY requests require an assets array.",
+        timestamp: new Date(),
+        latencyMs: Date.now() - startTime,
+      };
+    }
 
     const cacheKey = `moola:apy:${assets.join(",")}`;
     const cached = this.getCache(cacheKey);
@@ -161,7 +176,19 @@ export class MoolaAdapter extends BaseAdapter {
 
   private async fetchPrices(params: any): Promise<AdapterResponse<NormalizedData[]>> {
     const startTime = Date.now();
-    const { symbols } = params;
+    const symbols = params?.symbols;
+    if (
+      !Array.isArray(symbols) ||
+      symbols.length === 0 ||
+      !symbols.every((symbol: unknown) => typeof symbol === "string" && symbol.trim().length > 0)
+    ) {
+      return {
+        success: false,
+        error: "Price requests require a non-empty symbols array.",
+        timestamp: new Date(),
+        latencyMs: Date.now() - startTime,
+      };
+    }
 
     const cacheKey = `moola:prices:${symbols.join(",")}`;
     const cached = this.getCache(cacheKey);

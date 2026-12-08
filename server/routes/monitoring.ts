@@ -4,6 +4,7 @@ import { metricsCollector } from '../monitoring/metricsCollector';
 import { logger } from '../utils/logger';
 import { isAuthenticated } from '../auth';
 import type { RequestMetrics, SystemMetrics } from '../monitoring/metricsCollector';
+import { getHeapUsageSummary } from '../utils/memoryUsage';
 // Type for metricsCollector.getMetrics() result
 type Metrics = {
   requests: RequestMetrics[];
@@ -38,7 +39,7 @@ class AlertManager {
   private alertRules = {
     errorRate: { threshold: 5, severity: 'high' as const },
     responseTime: { threshold: 1000, severity: 'medium' as const },
-    memoryUsage: { threshold: 80, severity: 'high' as const },
+    memoryUsage: { threshold: 70, severity: 'high' as const },
     connectionCount: { threshold: 1000, severity: 'medium' as const }
   };
 
@@ -76,12 +77,12 @@ class AlertManager {
     }
 
     // Check memory usage
-    const memoryUsage = (process.memoryUsage().heapUsed / 1024 / 1024);
-    if (memoryUsage > 500) {
+    const heapSummary = getHeapUsageSummary();
+    if (heapSummary.usagePercent > this.alertRules.memoryUsage.threshold) {
       this.createAlert(
         'memory_usage',
         this.alertRules.memoryUsage.severity,
-        `High memory usage: ${memoryUsage.toFixed(2)}MB`
+        `High heap pressure: ${heapSummary.usagePercent}% (${heapSummary.usedMB}MB/${heapSummary.limitMB}MB)`
       );
     }
 
@@ -244,9 +245,11 @@ function generatePerformanceRecommendations(metrics: any): string[] {
     recommendations.push('Slow response times detected. Consider optimizing database queries and adding caching.');
   }
   
-  const memoryUsageMB = process.memoryUsage().heapUsed / 1024 / 1024;
-  if (memoryUsageMB > 300) {
-    recommendations.push('High memory usage. Review memory leaks and optimize resource usage.');
+  const heapSummary = getHeapUsageSummary();
+  if (heapSummary.usagePercent > 70) {
+    recommendations.push(
+      `High heap pressure (${heapSummary.usagePercent}% of the V8 heap limit). Review memory trends and optimize resource usage.`
+    );
   }
   
   if (metrics.summary.activeConnections > 100) {

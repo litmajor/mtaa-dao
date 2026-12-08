@@ -10,7 +10,7 @@ import { Logger } from '../../utils/logger';
 import { priceOracle } from '../priceOracle';
 import { gasPriceOracle } from '../gasPriceOracle';
 import { ccxtService } from '../ccxtService';
-import { initializeAdapters } from '../../core/agents/gateway/initialize';
+import { getSharedGatewayAdapters } from '../../core/agents/gateway/initialize';
 import type {
   LiquidityInfo,
   VolumeData,
@@ -19,6 +19,7 @@ import type {
   SecurityAudit,
 } from './types';
 import type { BaseAdapter } from '../../core/agents/gateway/adapters/base-adapter';
+import { singletonRegistry } from '../../utils/singletonRegistry';
 
 const logger = new Logger('gateway-service');
 
@@ -26,8 +27,6 @@ const logger = new Logger('gateway-service');
 // Price resolution stays authoritative in the oracle layer and is consumed by
 // marketDataClient directly, while this file focuses on liquidity, gas, volume,
 // route, and security capabilities.
-
-let gatewayAdapters: Map<string, BaseAdapter> | null = null;
 
 type GatewayAdapterRequest = {
   symbol?: string;
@@ -38,10 +37,7 @@ type GatewayAdapterRequest = {
 };
 
 function getGatewayAdapters(): Map<string, BaseAdapter> {
-  if (!gatewayAdapters) {
-    gatewayAdapters = initializeAdapters();
-  }
-  return gatewayAdapters;
+  return getSharedGatewayAdapters();
 }
 
 function normalizeChainName(chainId: number): string {
@@ -847,8 +843,6 @@ const volumeProvider = new RealVolumeProvider();
 const routeOptimizer = new RealRouteOptimizer(liquidityProvider, gasProvider, priceProvider);
 const securityValidator = new RealSecurityValidator();
 
-let gatewayServiceInstance: GatewayService | null = null;
-
 /**
  * Initialize and get the gateway service singleton
  */
@@ -862,10 +856,6 @@ export function initializeGatewayService(
     securityValidator?: any;
   }
 ): GatewayService {
-  if (gatewayServiceInstance) {
-    return gatewayServiceInstance;
-  }
-
   const deps = {
     priceProvider: customProviders?.priceProvider || priceProvider,
     liquidityProvider: customProviders?.liquidityProvider || liquidityProvider,
@@ -875,20 +865,21 @@ export function initializeGatewayService(
     securityValidator: customProviders?.securityValidator || securityValidator,
   };
 
-  gatewayServiceInstance = createGateway(deps);
-  logger.info('Gateway Service initialized with real providers');
-  return gatewayServiceInstance;
+  return singletonRegistry.get('GatewayService', () => {
+    const instance = createGateway(deps);
+    logger.info('Gateway Service initialized with real providers');
+    return instance;
+  });
 }
 
 /**
  * Get the gateway service singleton (must call initializeGatewayService first)
  */
 export function getGatewayService(): GatewayService {
-  if (!gatewayServiceInstance) {
-    logger.warn('Gateway Service not initialized, initializing now with defaults');
-    return initializeGatewayService();
-  }
-  return gatewayServiceInstance;
+  const existing = singletonRegistry.getExisting<GatewayService>('GatewayService');
+  if (existing) return existing;
+  logger.warn('Gateway Service not initialized, initializing now with defaults');
+  return initializeGatewayService();
 }
 
 /**

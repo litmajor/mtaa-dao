@@ -249,6 +249,12 @@ export interface SystemMetadata {
   expectedServices: ServiceInstance[];
   missingServices: ServiceInstance[];
   unexpectedServices: ServiceInstance[];
+  runtimeSingletons?: {
+    allValid: boolean;
+    violations: string[];
+    totalServices: number;
+    instances: Array<{ serviceName: string; count: number; createdAt: string; lastCreatedAt: string }>;
+  };
   
   // Integrity indicators
   topologyHash: string; // SHA256 of full topology for change detection
@@ -277,7 +283,7 @@ export interface RiskZone {
 export interface ArchitectureGap {
   id: string;
   detectedAt: Date;
-  category: 'missing_component' | 'broken_dependency' | 'unhealthy_service' | 'privilege_violation' | 'config_drift' | 'communication_failure';
+  category: 'missing_component' | 'broken_dependency' | 'unhealthy_service' | 'privilege_violation' | 'config_drift' | 'communication_failure' | 'singleton_violation';
   severity: 'critical' | 'warning' | 'info';
   affectedServices: string[];
   description: string;

@@ -10,8 +10,13 @@ import { getMultiChainProvider } from './multiChainProvider';
 import { notificationService } from '../notificationService';
 import { WebSocketService } from './WebSocketService';
 import { paymentRecoverySAGA } from './PaymentRecoverySAGAOrchestrator';
+import { startPollerWatchdog } from '../utils/pollerWatchdog';
 
-const logger = Logger.getLogger();
+const logger = Logger.getLogger().child({ poller: 'recurring-payments' });
+const RECURRING_PAYMENT_TICK_TIMEOUT_MS = Math.max(
+  1000,
+  Number(process.env.RECURRING_PAYMENT_TICK_TIMEOUT_MS) || 600_000
+);
 
 let wsService: WebSocketService | null = null;
 function getWsService(): WebSocketService {
@@ -36,6 +41,7 @@ interface RecurringPayment {
 
 export class RecurringPaymentService {
   private processingInterval: NodeJS.Timeout | null = null;
+  private isProcessing = false;
   private readonly MAX_CONSECUTIVE_FAILURES = 3;
 
   /**
@@ -51,18 +57,11 @@ export class RecurringPaymentService {
     
     // Check for due payments every 5 minutes
     this.processingInterval = setInterval(() => {
-      this.processDuePayments().catch((err) => {
-        // Log error but don't crash - errors are already logged in processDuePayments
-        if (err.message && (err.message.includes('TIMEOUT') || err.message.includes('timeout'))) {
-          logger.warn(`⚠️ RPC timeout in recurring payments: ${err.message}`);
-        }
-      });
+      void this.runProcessingTick('interval');
     }, 5 * 60 * 1000);
 
     // Initial run wrapped in promise handler
-    this.processDuePayments().catch((err) => {
-      logger.warn('Error in initial recurring payment check:', err.message);
-    });
+    void this.runProcessingTick('startup');
   }
 
   /**
@@ -80,29 +79,48 @@ export class RecurringPaymentService {
    * Process all due recurring payments
    */
   private async processDuePayments(): Promise<void> {
-    try {
-      const now = new Date();
-      
-      // Get all active recurring payments that are due
-      const duePayments = await db.query.walletTransactions.findMany({
-        where: and(
-          eq(walletTransactions.type, 'recurring'),
-          eq(walletTransactions.status, 'pending'),
-          lte(walletTransactions.createdAt, now)
-        )
-      });
+    const now = new Date();
 
-      logger.info(`Processing ${duePayments.length} due recurring payments`);
+    // Get all active recurring payments that are due
+    const duePayments = await db.query.walletTransactions.findMany({
+      where: and(
+        eq(walletTransactions.type, 'recurring'),
+        eq(walletTransactions.status, 'pending'),
+        lte(walletTransactions.createdAt, now)
+      )
+    });
 
-      for (const payment of duePayments) {
-        const result = await executeMultiRecipientPayment(payment.id);
-        if (result.status !== 'succeeded') {
-          logger.error(`Recurring payment ${payment.id} failed: ${result.error ?? 'execution failed'}`);
-        }
+    logger.info(`Processing ${duePayments.length} due recurring payments`);
+
+    for (const payment of duePayments) {
+      const result = await executeMultiRecipientPayment(payment.id);
+      if (result.status !== 'succeeded') {
+        logger.error(`Recurring payment ${payment.id} failed: ${result.error ?? 'execution failed'}`);
       }
-      
+    }
+  }
+
+  private async runProcessingTick(trigger: 'startup' | 'interval'): Promise<void> {
+    if (this.isProcessing) {
+      logger.warn('Skipping overlapping recurring payment tick', { trigger });
+      return;
+    }
+
+    this.isProcessing = true;
+    const stopWatchdog = startPollerWatchdog(
+      logger,
+      'recurring-payments',
+      RECURRING_PAYMENT_TICK_TIMEOUT_MS,
+      { trigger }
+    );
+
+    try {
+      await this.processDuePayments();
     } catch (error) {
-      logger.error('Error processing recurring payments:', error);
+      logger.error('Recurring payment tick failed', error, { trigger });
+    } finally {
+      stopWatchdog();
+      this.isProcessing = false;
     }
   }
 

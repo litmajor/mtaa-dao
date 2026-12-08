@@ -8,6 +8,10 @@ import { BaseAdapter } from "./base-adapter";
 import { type AdapterResponse, type NormalizedData, type BaseAdapterConfig } from "../types";
 
 export class CoinGeckoAdapter extends BaseAdapter {
+  supportsDataType(dataType: string): boolean {
+    return dataType === "price" || dataType === "risk";
+  }
+
   private baseUrl = "https://api.coingecko.com/api/v3";
   private apiKey?: string;
 
@@ -47,7 +51,19 @@ export class CoinGeckoAdapter extends BaseAdapter {
 
   private async fetchPrices(params: any): Promise<AdapterResponse<NormalizedData[]>> {
     const startTime = Date.now();
-    const { symbols } = params;
+    const symbols = params?.symbols;
+    if (
+      !Array.isArray(symbols) ||
+      symbols.length === 0 ||
+      !symbols.every((symbol: unknown) => typeof symbol === "string" && symbol.trim().length > 0)
+    ) {
+      return {
+        success: false,
+        error: "Price requests require a non-empty symbols array.",
+        timestamp: new Date(),
+        latencyMs: Date.now() - startTime,
+      };
+    }
 
     const cacheKey = `coingecko:prices:${symbols.join(",")}`;
     const cached = this.getCache(cacheKey);

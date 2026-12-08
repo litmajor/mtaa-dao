@@ -1,7 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { freemem } from 'os';
 import { type Server as HttpServer } from 'http';
 import { logger } from '../utils/logger';
+import { getHeapUsageSummary } from '../utils/memoryUsage';
 import { wsConnectionManager } from './WebSocketConnectionManager';
 import { wsHealthMonitor } from './WebSocketHealthMonitor';
 import { WebSocketMessageBatcher } from './WebSocketMessageBatcher';
@@ -313,7 +313,7 @@ export class WebSocketService {
       wsHealthMonitor.recordMetric('avgLatency', this.calculateAverageLatency(), 'ms'); 
       wsHealthMonitor.recordMetric('packetLoss', this.calculatePacketLoss(), '%');
       wsHealthMonitor.recordMetric('errorRate', this.calculateErrorRate(), '%');
-      wsHealthMonitor.recordMetric('memoryUsage', freemem() / 1024 / 1024, 'MB');
+      wsHealthMonitor.recordMetric('memoryUsage', getHeapUsageSummary().usagePercent, '%');
     }, 30000);
     
     this.wss.on('close', () => {

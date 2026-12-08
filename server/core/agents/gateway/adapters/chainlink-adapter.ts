@@ -39,6 +39,10 @@ const DEFAULT_STALE_FACTOR = 3; // allow up to 3x heartbeat before flagging stal
 const MIN_CONFIDENCE_STALE_PENALTY = 0.5;
  
 export class ChainlinkAdapter extends BaseAdapter {
+  supportsDataType(dataType: string): boolean {
+    return dataType === "price" || dataType === "risk";
+  }
+
   private rpcUrl: string;
   private provider: ethers.JsonRpcProvider;
   private feedMap: Record<string, FeedConfig>;

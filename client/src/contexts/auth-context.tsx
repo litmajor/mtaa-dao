@@ -43,15 +43,13 @@ export interface AuthContextType {
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const AUTH_STORAGE_KEY = 'mtaa_dao_auth_session';
-const API_BASE_URL =
-  (import.meta as any).env?.VITE_API_URL || (typeof window !== 'undefined' ? `${window.location.origin}/api` : '/api');
 
 /**
  * Backend API client for cookie-based authentication.
  */
 const authApi = {
   async login(email: string, password: string): Promise<AuthSession> {
-    const response = await authClient.post<{ user: AuthUser }>(`${API_BASE_URL}/auth/login`, { email, password });
+    const response = await authClient.post<{ user: AuthUser }>('/api/auth/login', { email, password });
     return {
       user: normalizeAuthUser(response.user),
       expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
@@ -60,14 +58,14 @@ const authApi = {
 
   async logout(): Promise<void> {
     try {
-      await authClient.post<void>(`${API_BASE_URL}/auth/logout`);
+      await authClient.post<void>('/api/auth/logout');
     } catch (err) {
       console.error('Logout API error (continuing local logout):', err);
     }
   },
 
   async refreshSession(): Promise<AuthSession> {
-    await authClient.post(`${API_BASE_URL}/auth/refresh-token`);
+    await authClient.post('/api/auth/refresh-token');
     return {
       user: await authApi.getCurrentUser(),
       expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
@@ -75,13 +73,13 @@ const authApi = {
   },
 
   async switchRole(role: UserRole): Promise<AuthUser> {
-    return authClient.post<AuthUser>(`${API_BASE_URL}/auth/switch-role`, {
+    return authClient.post<AuthUser>('/api/auth/switch-role', {
       role,
     });
   },
 
   async getCurrentUser(): Promise<AuthUser> {
-    const response = await authClient.get<AuthUser | { user: AuthUser }>(`${API_BASE_URL}/auth/user`);
+    const response = await authClient.get<AuthUser | { user: AuthUser }>('/api/auth/user');
     return normalizeAuthUser('user' in response ? response.user : response);
   },
 };

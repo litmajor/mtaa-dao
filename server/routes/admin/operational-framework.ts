@@ -10,6 +10,7 @@
 import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { getOperationalFramework, initializeOperationalFramework } from '../../services/operational/index';
+import { getOperationalServiceEndpoints } from '../../services/operational/serviceEndpoints';
 import { getDiscovery } from '../../services/operational/discovery/discovery';
 import { getAuditLogger } from '../../services/operational/audit/logger';
 import { getVault } from '../../services/operational/vault/manager';
@@ -760,7 +761,7 @@ router.post('/initialize', requireSuperAdmin, operationalMutateLimiter, async (r
         intervalMs: 30000,
         healthCheckTimeout: 5000,
         retryAttempts: 2,
-        expectedServices: [],
+        expectedServices: getOperationalServiceEndpoints(),
       },
       audit: {
         enabled: true,

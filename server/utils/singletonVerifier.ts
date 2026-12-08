@@ -13,8 +13,17 @@ import { logger } from '../utils/logger';
  * Track singleton instances
  */
 class SingletonVerifier {
-  private instanceMap = new Map<string, { count: number; timestamp: number }>();
+  private instanceMap = new Map<string, { count: number; firstCreatedAt: number; lastCreatedAt: number }>();
   private creationStacks = new Map<string, string[]>();
+
+  getInstances(): Array<{ serviceName: string; count: number; createdAt: string; lastCreatedAt: string }> {
+    return Array.from(this.instanceMap, ([serviceName, stats]) => ({
+      serviceName,
+      count: stats.count,
+      createdAt: new Date(stats.firstCreatedAt).toISOString(),
+      lastCreatedAt: new Date(stats.lastCreatedAt).toISOString(),
+    }));
+  }
 
   /**
    * Record an instance creation
@@ -24,7 +33,7 @@ class SingletonVerifier {
     const existing = this.instanceMap.get(serviceName);
 
     if (!existing) {
-      this.instanceMap.set(serviceName, { count: 1, timestamp: now });
+      this.instanceMap.set(serviceName, { count: 1, firstCreatedAt: now, lastCreatedAt: now });
       this.creationStacks.set(serviceName, [stack || 'Unknown']);
       logger.debug(`[Singleton] ${serviceName} instance #1 created`);
     } else {
@@ -35,11 +44,13 @@ class SingletonVerifier {
       logger.error(
         `[Singleton-Violation] ⚠️  DUPLICATE INSTANCE! ${serviceName} #${existing.count}`
       );
+      if (stack) stacks.push(stack);
+      if (stacks.length > 10) stacks.splice(1, stacks.length - 10);
       logger.error(`[Singleton-Violation] Stack traces:\n${stacks.join('\n')}`);
 
       this.instanceMap.set(serviceName, {
         ...existing,
-        timestamp: now,
+        lastCreatedAt: now,
       });
       this.creationStacks.set(serviceName, stacks);
     }
@@ -103,7 +114,8 @@ class SingletonVerifier {
       lines.push(
         `  Instances: ${stats.count}` + (stats.count > 1 ? ' ⚠️ VIOLATION' : ' ✅')
       );
-      lines.push(`  Created At: ${new Date(stats.timestamp).toISOString()}`);
+      lines.push(`  First Created At: ${new Date(stats.firstCreatedAt).toISOString()}`);
+      lines.push(`  Last Created At: ${new Date(stats.lastCreatedAt).toISOString()}`);
 
       const stacks = this.creationStacks.get(service) || [];
       if (stacks.length > 0) {
@@ -178,8 +190,7 @@ export function logSingletonCreation(serviceName: string): void {
  * Verify specific service count
  */
 export function getSingletonCount(serviceName: string): number {
-  const stats = (singletonVerifier as any).instanceMap.get(serviceName);
-  return stats?.count ?? 0;
+  return singletonVerifier.getInstances().find((instance) => instance.serviceName === serviceName)?.count ?? 0;
 }
 
 /**
@@ -189,16 +200,15 @@ export function getSingletonHealthStatus(): {
   allValid: boolean;
   violations: string[];
   totalServices: number;
+  instances: Array<{ serviceName: string; count: number; createdAt: string; lastCreatedAt: string }>;
 } {
-  const { isValid, report } = singletonVerifier.verify();
-  const violations = report
-    .split('\n')
-    .filter((line) => line.includes('❌'))
-    .map((line) => line.replace('❌ ', ''));
+  const { isValid, violations } = singletonVerifier.verify();
+  const instances = singletonVerifier.getInstances();
 
   return {
     allValid: isValid,
     violations,
-    totalServices: (singletonVerifier as any).instanceMap.size,
+    totalServices: instances.length,
+    instances,
   };
 }

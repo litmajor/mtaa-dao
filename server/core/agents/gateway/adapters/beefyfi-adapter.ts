@@ -45,6 +45,10 @@ interface BeefyVaultMeta {
 }
 
 export class BeefyfiAdapter extends BaseAdapter {
+  supportsDataType(dataType: string): boolean {
+    return dataType === "apy" || dataType === "tvl";
+  }
+
   private baseUrl = "https://api.beefy.finance";
 
   constructor(config: BaseAdapterConfig) {

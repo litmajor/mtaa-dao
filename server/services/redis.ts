@@ -51,6 +51,7 @@ import {
 } from '../config/redisConnectionManager';
 import type { RedisClientType } from 'redis';
 import { logger } from '../utils/logger';
+import { singletonRegistry } from '../utils/singletonRegistry';
 import { circuitBreakerRegistry } from '../core/consolidation/CircuitBreakerConsolidation';
 import type { CircuitBreakerState } from '../core/consolidation/CircuitBreakerConsolidation';
 
@@ -149,15 +150,10 @@ export class UnifiedRedisService {
     maxResetTimeout: 60000,
   });
 
-  private static instance: UnifiedRedisService;
-
   private constructor() {}
 
   static getInstance(): UnifiedRedisService {
-    if (!UnifiedRedisService.instance) {
-      UnifiedRedisService.instance = new UnifiedRedisService();
-    }
-    return UnifiedRedisService.instance;
+    return singletonRegistry.get('UnifiedRedisService', () => new UnifiedRedisService());
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════

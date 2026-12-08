@@ -40,6 +40,10 @@ const ERC20_ABI = ["function decimals() view returns (uint8)"];
 const MENTO_STABLES = ["CUSD", "CEUR", "CKES", "CREAL"];
 
 export class MentoAdapter extends BaseAdapter {
+  supportsDataType(dataType: string): boolean {
+    return dataType === "price" || dataType === "liquidity";
+  }
+
   private provider: ethers.JsonRpcProvider;
   private decimalsCache: Map<string, number> = new Map();
 

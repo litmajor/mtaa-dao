@@ -22,6 +22,10 @@ export abstract class BaseAdapter {
     return this.name;
   }
 
+  supportsDataType(_dataType: string, _params?: unknown): boolean {
+    return true;
+  }
+
   /**
    * Lightweight logging helper for adapters.
    */

@@ -14,6 +14,7 @@
 import { logger } from '../utils/logger';
 import type { DataSourceResponse } from './dataSourceManager';
 import { externalAPITracker } from './externalAPITracker';
+import { ccxtService } from './ccxtService';
 
 export interface PricePoint {
   timestamp: Date;
@@ -179,99 +180,14 @@ class CoinGeckoClient {
 }
 
 /**
- * CCXT Client (centralized exchange validation)
- * 
- * Note: In production, would use `ccxt` npm package
- * For now, simulates realistic CCXT behavior
- */
-class CCXTClient {
-  private baseUrls: Record<string, string> = {
-    binance: 'https://api.binance.us',
-    coinbase: 'https://api.coinbase.com',
-    kraken: 'https://api.kraken.com',
-  };
-  
-  async getOHLCV(
-    symbol: string,
-    timeframe: string = '1d',
-    limit: number = 30
-  ): Promise<any[]> {
-    try {
-      logger.debug(`CCXT: Fetching ${symbol} ${timeframe} (${limit} candles)`);
-      
-      // Try Binance first (most reliable)
-      const exchange = 'binance';
-      const endpoint = `${this.baseUrls[exchange]}/api/v3/klines`;
-      
-      const pair = symbol.replace('/', '').toUpperCase();
-      const interval = this.mapTimeframe(timeframe);
-      
-      const url = new URL(endpoint);
-      url.searchParams.append('symbol', pair);
-      url.searchParams.append('interval', interval);
-      url.searchParams.append('limit', String(limit));
-      
-      logger.debug(`CCXT: GET ${exchange} ${pair} ${timeframe}`);
-      
-      const response = await fetch(url.toString(), {
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': 'MTAA-DAO-Infrastructure/2.0',
-        },
-      });
-      
-      if (!response.ok) {
-        throw new Error(`CCXT HTTP ${response.status}`);
-      }
-      
-      const data = await response.json();
-      
-      if (!Array.isArray(data) || data.length === 0) {
-        throw new Error('Invalid CCXT response');
-      }
-      
-      // Parse CCXT format: [timestamp, open, high, low, close, volume, ...]
-      const candles = data.map((candle: any[]) => ({
-        timestamp: new Date(candle[0]),
-        open: parseFloat(candle[1]),
-        high: parseFloat(candle[2]),
-        low: parseFloat(candle[3]),
-        close: parseFloat(candle[4]),
-        volume: parseFloat(candle[5]),
-      }));
-      
-      logger.info(`✓ CCXT: ${symbol} (${candles.length} candles)`);
-      
-      return candles;
-    } catch (error) {
-      logger.error(`CCXT request failed for ${symbol}:`, error);
-      throw error;
-    }
-  }
-  
-  private mapTimeframe(timeframe: string): string {
-    const mapping: Record<string, string> = {
-      '1m': '1m',
-      '5m': '5m',
-      '1h': '1h',
-      '4h': '4h',
-      '1d': '1d',
-    };
-    return mapping[timeframe] || '1d';
-  }
-}
-
-/**
  * Price History Service
  */
 export class PriceHistoryService {
   private coinGecko: CoinGeckoClient;
-  private ccxt: CCXTClient;
   private priceCache = new Map<string, HistoricalPriceData>();
   
   constructor() {
     this.coinGecko = new CoinGeckoClient();
-    this.ccxt = new CCXTClient();
   }
   
   /**
@@ -354,7 +270,18 @@ export class PriceHistoryService {
         // Fallback: CCXT
         try {
           const startTime = Date.now();
-          prices = await this.ccxt.getOHLCV(`${symbol}/USDT`, '1d', days);
+          const result = await ccxtService.getOHLCV(`${symbol}/USDT`, '1d', days, ['binance']);
+          if (!result.data?.length) {
+            throw new Error(`CCXT returned no OHLCV data for ${symbol}/USDT`);
+          }
+          prices = result.data.map((candle: number[]) => ({
+            timestamp: new Date(Number(candle[0])),
+            open: Number(candle[1]),
+            high: Number(candle[2]),
+            low: Number(candle[3]),
+            close: Number(candle[4]),
+            volume: Number(candle[5]),
+          }));
           const duration = Date.now() - startTime;
           
           // Track external API call
