@@ -302,27 +302,11 @@ async function main() {
   await rotationModule.waitForDeployment();
   logAddress('RotationModule', await rotationModule.getAddress());
 
-  const chamaAddrEnv = process.env.CHAMA_TREASURY_ADDRESS || '';
-  if (chamaAddrEnv && ethers.isAddress(chamaAddrEnv)) {
-    const ChamaTreasury = await ethers.getContractFactory('ChamaTreasury');
-    const chama = ChamaTreasury.attach(chamaAddrEnv);
-    try {
-      const tx = await chama.setApprovedProposer(await rotationModule.getAddress(), true);
-      await tx.wait();
-      log(`  ✓ RotationModule whitelisted in ChamaTreasury: ${chamaAddrEnv}`);
-    } catch {
-      logWarning('Failed to whitelist RotationModule — call setApprovedProposer manually');
-    }
-    try {
-      const setApyTx = await chama.setApyCalculator(await floatingAPY.getAddress());
-      await setApyTx.wait();
-      log(`  ✓ APY calculator set on ChamaTreasury`);
-    } catch {
-      logWarning('Failed to set APY calculator on ChamaTreasury — call setApyCalculator manually');
-    }
-  } else {
-    logWarning('No CHAMA_TREASURY_ADDRESS provided — RotationModule not whitelisted. Call setApprovedProposer manually.');
-  }
+  // ChamaTreasury v2 has no deployer role: nothing here can configure a treasury. Approving the
+  // RotationModule is a signer-quorum action (admin proposal SET_APPROVED_MODULE), and the APY
+  // calculator is read from the PlatformRegistry.
+  log(`  ! Approve RotationModule ${await rotationModule.getAddress()} on each treasury with the admin proposal SET_APPROVED_MODULE (signer quorum).`);
+  log(`  ! Set the APY calculator ${await floatingAPY.getAddress()} on the PlatformRegistry (setApyCalculator).`);
 
   // ── Step 7: GovernanceAccessManager ─────────────────────────────────────── ← NEW
 

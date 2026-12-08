@@ -12,7 +12,10 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /**
  * @title ChamaTreasuryBeaconFactory
  * @notice Deploys ChamaTreasury BeaconProxy instances sharing one upgradeable implementation.
- * @dev The beacon owner must be the platform MultiSigTreasury. The legacy clone factory remains
+ * @dev NOT used by the v2 design. A beacon lets its owner change every treasury's code, which is
+ *      platform authority over DAO funds. v2 uses immutable clones (ChamaTreasuryFactory). Kept only
+ *      so the folder compiles; do not deploy it for live treasuries.
+ *      The beacon owner must be the platform MultiSigTreasury. The legacy clone factory remains
  *      available for deployments that do not require global upgrades.
  */
 contract ChamaTreasuryBeaconFactory is Ownable, Pausable {
@@ -45,6 +48,16 @@ contract ChamaTreasuryBeaconFactory is Ownable, Pausable {
     mapping(address => address[]) public treasuriesByDeployer;
 
     uint256 public defaultSmallTransferLimit = 50 * 1e18;
+
+    /// Registry handed to new treasuries. Must be set before deploying.
+    address public registry;
+
+    error RegistryNotSet();
+
+    function setRegistry(address _registry) external onlyOwner {
+        if (_registry == address(0)) revert InvalidAddress();
+        registry = _registry;
+    }
 
     event TreasuryDeployed(
         address indexed treasury,
@@ -87,18 +100,21 @@ contract ChamaTreasuryBeaconFactory is Ownable, Pausable {
     ) external whenNotPaused returns (address treasury) {
         _validateDeployment(_chamaName, _daoId, _signers, _signerNames, _requiredSignatures);
 
+        if (registry == address(0)) revert RegistryNotSet();
         bytes memory initializer = abi.encodeCall(
             ChamaTreasury.initialize,
-            (
-                _chamaName,
-                _daoId,
-                _signers,
-                _signerNames,
-                _requiredSignatures,
-                stablecoin,
-                defaultSmallTransferLimit,
-                msg.sender
-            )
+            (ChamaTreasury.InitParams({
+                chamaName: _chamaName,
+                daoId: _daoId,
+                signers: _signers,
+                signerNames: _signerNames,
+                threshold: _requiredSignatures,
+                stablecoin: stablecoin,
+                registry: registry,
+                smallTransferLimit: defaultSmallTransferLimit,
+                smallTransferDelay: 1 hours,
+                largeTransferDelay: 24 hours
+            }))
         );
         treasury = address(new BeaconProxy(address(beacon), initializer));
         if (treasury == address(0)) revert DeploymentFailed();
@@ -129,7 +145,7 @@ contract ChamaTreasuryBeaconFactory is Ownable, Pausable {
         if (bytes(_daoId).length == 0) revert EmptyDaoId();
         if (bytes(_chamaName).length == 0) revert EmptyChamaName();
         if (treasuryByDaoId[_daoId] != address(0)) revert DaoIdAlreadyRegistered(_daoId);
-        if (_signers.length < 2 || _signers.length > 10) revert InvalidSignerConfig();
+        if (_signers.length < 3 || _signers.length > 10) revert InvalidSignerConfig();
         if (_signers.length != _signerNames.length) revert InvalidSignerConfig();
         if (_requiredSignatures < 2 || _requiredSignatures > _signers.length) revert InvalidThreshold();
 
