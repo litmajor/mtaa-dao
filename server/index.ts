@@ -35,6 +35,7 @@ import { setupOperationalAuditLogging } from './middleware/operational-audit';
 import { auditService } from './core/consolidation/AuditServiceConsolidation';
 import { BackupSystem, BackupScheduler } from './security/backupSystem';
 import { env, corsConfig } from "../shared/config.js";
+import { redisUnavailableIsFatal } from './config/redisStartupPolicy';
 import {
   errorHandler,
   notFoundHandler,
@@ -780,6 +781,11 @@ process.on('uncaughtException', (error) => {
         }
       }
     } catch (redisErr) {
+      if (redisUnavailableIsFatal({ nodeEnv: env.NODE_ENV, deploymentEnv: process.env.DEPLOYMENT_ENV })) {
+        const message = 'Redis is required in production, but the connection failed; refusing to start with process-local fallback state.';
+        console.error(message, redisErr instanceof Error ? redisErr.message : redisErr);
+        throw new Error(message);
+      }
       console.warn('[STARTUP] Redis unavailable - continuing with in-memory fallback; reconnecting in background.', redisErr instanceof Error ? redisErr.message : redisErr);
     }
 
@@ -1040,17 +1046,14 @@ process.on('uncaughtException', (error) => {
     console.log('[STARTUP] Initializing Operational Framework...');
     try {
       const { initializeOperationalFramework } = await import('./services/operational');
+      const { getOperationalServiceEndpoints } = await import('./services/operational/serviceEndpoints');
       const operationalConfig = {
         discovery: {
           enabled: true,
           intervalMs: 30000, // Every 30 seconds
           healthCheckTimeout: 5000,
           retryAttempts: 2,
-          expectedServices: [
-            { name: 'API Server', type: 'api_server', host: 'localhost', port: 5000, protocol: 'http' },
-            { name: 'PostgreSQL', type: 'database', host: 'localhost', port: 5432, protocol: 'tcp' },
-            { name: 'Redis', type: 'cache', host: 'localhost', port: 6379, protocol: 'tcp' },
-          ],
+          expectedServices: getOperationalServiceEndpoints(),
         },
         audit: {
           enabled: true,

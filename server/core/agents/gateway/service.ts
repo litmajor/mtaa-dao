@@ -6,6 +6,7 @@
 
 import { GatewayAgent, getGatewayAgent, setGatewayAgent } from "./index";
 import { logger } from '../../../utils/logger';
+import { singletonRegistry } from '../../../utils/singletonRegistry';
 import {
   MessageBusAdapter,
   type CoordinatorBridge,
@@ -431,19 +432,14 @@ export class GatewayAgentService {
 /**
  * Singleton service instance
  */
-let serviceInstance: GatewayAgentService | null = null;
-
 export function getGatewayAgentService(): GatewayAgentService {
-  if (!serviceInstance) {
-    serviceInstance = new GatewayAgentService();
-  }
-  return serviceInstance;
+  return singletonRegistry.get('GatewayAgentService', () => new GatewayAgentService());
 }
 
 export function setGatewayAgentService(service: GatewayAgentService): void {
-  serviceInstance = service;
+  singletonRegistry.register('GatewayAgentService', service);
 }
 
 export function resetGatewayAgentService(): void {
-  serviceInstance = null;
+  singletonRegistry.delete('GatewayAgentService');
 }

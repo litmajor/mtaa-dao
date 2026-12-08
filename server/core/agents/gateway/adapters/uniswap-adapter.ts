@@ -67,6 +67,10 @@ const V3_SUBGRAPH_IDS: Record<string, string> = {
 };
 
 export class UniswapAdapter extends BaseAdapter {
+  supportsDataType(dataType: string): boolean {
+    return dataType === "price" || dataType === "liquidity";
+  }
+
   constructor(config: BaseAdapterConfig) {
     super("uniswap", config);
   }

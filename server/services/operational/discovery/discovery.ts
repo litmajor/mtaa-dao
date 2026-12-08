@@ -15,6 +15,21 @@ import {
   ServiceDiscoveryError,
 } from '../types';
 import type { ServiceInstance,ServiceRegistry,OperationalFrameworkConfig} from '../types';
+import { logger } from '../../../utils/logger';
+
+export function createServiceId(
+  service: Pick<ServiceInstance, 'name' | 'type' | 'host' | 'port'>
+): string {
+  const identity = [
+    service.name.trim().toLowerCase(),
+    service.type,
+    service.host.trim().toLowerCase(),
+    service.port,
+  ].join('|');
+
+  return `svc_${createHash('sha256').update(identity).digest('hex').substring(0, 12)}`;
+}
+
 export class SystemDiscovery extends EventEmitter {
   private registry: ServiceRegistry;
   private discoveryInterval: NodeJS.Timeout | null = null;
@@ -155,11 +170,9 @@ export class SystemDiscovery extends EventEmitter {
    * Discover a single service by attempting connection and health check
    */
   private async discoverService(partial: Partial<ServiceInstance>): Promise<ServiceInstance> {
-    const serviceId = this.generateServiceId(partial.name || 'unknown');
     const now = new Date();
 
     const service: ServiceInstance = {
-      id: serviceId,
       name: partial.name || 'unknown',
       type: partial.type || ServiceType.EXTERNAL_API,
       host: partial.host || 'localhost',
@@ -175,7 +188,9 @@ export class SystemDiscovery extends EventEmitter {
       createdAt: now,
       discoveredAt: now,
       lastModifiedAt: now,
+      id: '',
     };
+    service.id = createServiceId(service);
 
     // Attempt health check to determine if service is running
     await this.checkServiceHealth(service);
@@ -193,73 +208,163 @@ export class SystemDiscovery extends EventEmitter {
     const startTime = Date.now();
 
     try {
+      if (service.type === ServiceType.DATABASE) {
+        await this.checkDatabaseHealth(service, startTime);
+        return;
+      }
+
+      if (service.type === ServiceType.CACHE) {
+        await this.checkCacheHealth(service, startTime);
+        return;
+      }
+
       const healthCheckUrl = service.healthCheckUrl || this.buildHealthCheckUrl(service);
 
       if (!healthCheckUrl) {
-        service.healthStatus = ServiceHealthStatus.UNKNOWN;
+        this.markHealthCheckResult(service, ServiceHealthStatus.UNKNOWN, Date.now() - startTime);
         return;
       }
 
       const timeout = this.config.discovery.healthCheckTimeout;
-
-      try {
-        const response = await axios.get(healthCheckUrl, {
-          timeout,
-          validateStatus: () => true, // Don't throw on any status
-          headers: {
-            'User-Agent': 'OperationalFramework/1.0',
-          },
-        });
-
-        const responseTime = Date.now() - startTime;
-
-        // Track response times (keep last 10)
-        if (!service.responseTimes) {
-          service.responseTimes = [];
-        }
-        service.responseTimes.push(responseTime);
-        if (service.responseTimes.length > 10) {
-          service.responseTimes.shift();
-        }
-
-        const expectedStatus = service.responseExpectation || 200;
-
-        if (response.status === expectedStatus || response.status === 200) {
-          service.healthStatus = ServiceHealthStatus.HEALTHY;
-          this.metrics.successfulHealthChecks++;
-        } else if (response.status >= 500) {
-          service.healthStatus = ServiceHealthStatus.DEGRADED;
-          this.metrics.failedHealthChecks++;
-        } else if (response.status >= 400) {
-          service.healthStatus = ServiceHealthStatus.DEGRADED;
-          this.metrics.failedHealthChecks++;
-        }
-      } catch (error) {
-        if (axios.isAxiosError(error) && error.code === 'ECONNREFUSED') {
-          service.healthStatus = ServiceHealthStatus.OFFLINE;
-        } else if (axios.isAxiosError(error) && error.code === 'ETIMEDOUT') {
-          service.healthStatus = ServiceHealthStatus.DEGRADED;
-        } else {
-          service.healthStatus = ServiceHealthStatus.OFFLINE;
-        }
-        this.metrics.failedHealthChecks++;
-      }
-
-      service.lastHealthCheck = new Date();
-      service.lastModifiedAt = new Date();
-
-      if (service.healthStatus !== ServiceHealthStatus.HEALTHY) {
-        this.emit('service:unhealthy', {
-          service: service.name,
-          status: service.healthStatus,
-          timestamp: new Date(),
-        });
-      }
+      const response = await axios.get(healthCheckUrl, {
+        timeout,
+        validateStatus: () => true,
+        headers: {
+          'User-Agent': 'OperationalFramework/1.0',
+        },
+      });
+      const status = response.status === (service.responseExpectation || 200) || response.status === 200
+        ? ServiceHealthStatus.HEALTHY
+        : ServiceHealthStatus.DEGRADED;
+      this.markHealthCheckResult(service, status, Date.now() - startTime);
     } catch (error) {
-      service.healthStatus = ServiceHealthStatus.UNKNOWN;
-      console.error(
-        `[SystemDiscovery] Health check failed for ${service.name}: ${error instanceof Error ? error.message : String(error)}`
+      const status = axios.isAxiosError(error) && error.code === 'ETIMEDOUT'
+        ? ServiceHealthStatus.DEGRADED
+        : ServiceHealthStatus.OFFLINE;
+      const statusChanged = service.healthStatus !== status;
+      service.metadata = {
+        ...service.metadata,
+        healthCheckError: error instanceof Error ? error.message : String(error),
+      };
+      this.markHealthCheckResult(service, status, Date.now() - startTime);
+      if (statusChanged) {
+        logger.error('Service health check failed', error, {
+          service: service.name,
+          host: service.host,
+          port: service.port,
+          protocol: service.protocol,
+        });
+      }
+    }
+  }
+
+  private databaseProbe: Promise<void> | null = null;
+
+  private async checkDatabaseHealth(service: ServiceInstance, startTime: number): Promise<void> {
+    const timeoutMs = this.config.discovery.healthCheckTimeout;
+    let probe = this.databaseProbe;
+    if (!probe) {
+      probe = import('../../../db')
+        .then(({ pool }) => pool.query({ text: 'SELECT 1', query_timeout: timeoutMs }))
+        .then(() => undefined)
+        .finally(() => {
+          this.databaseProbe = null;
+        });
+      this.databaseProbe = probe;
+    }
+
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        probe,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(`Database health probe timed out after ${timeoutMs}ms`)), timeoutMs);
+        }),
+      ]);
+      this.markHealthCheckResult(service, ServiceHealthStatus.HEALTHY, Date.now() - startTime);
+    } catch (error) {
+      const timedOut = error instanceof Error && error.message.includes('timed out');
+      const status = timedOut ? ServiceHealthStatus.DEGRADED : ServiceHealthStatus.OFFLINE;
+      const statusChanged = service.healthStatus !== status;
+      service.metadata = {
+        ...service.metadata,
+        healthCheckError: error instanceof Error ? error.message : String(error),
+      };
+      this.markHealthCheckResult(service, status, Date.now() - startTime);
+      if (statusChanged) {
+        logger.error('Database service health probe failed', error, {
+          service: service.name,
+          host: service.host,
+          port: service.port,
+          timeoutMs,
+        });
+      }
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+  }
+
+  private async checkCacheHealth(service: ServiceInstance, startTime: number): Promise<void> {
+    try {
+      const { redisService } = await import('../../redis');
+      const healthy = await redisService.healthCheck();
+      const status = redisService.getStatus();
+      service.metadata = {
+        ...service.metadata,
+        connected: status.connected,
+        usingFallback: status.usingFallback,
+        circuitState: status.circuitState,
+        lastErrorAt: status.lastErrorAt,
+      };
+      this.markHealthCheckResult(
+        service,
+        healthy ? ServiceHealthStatus.HEALTHY : ServiceHealthStatus.DEGRADED,
+        Date.now() - startTime
       );
+    } catch (error) {
+      const statusChanged = service.healthStatus !== ServiceHealthStatus.OFFLINE;
+      service.metadata = {
+        ...service.metadata,
+        healthCheckError: error instanceof Error ? error.message : String(error),
+      };
+      this.markHealthCheckResult(service, ServiceHealthStatus.OFFLINE, Date.now() - startTime);
+      if (statusChanged) {
+        logger.error('Cache service health probe failed', error, {
+          service: service.name,
+          host: service.host,
+          port: service.port,
+        });
+      }
+    }
+  }
+
+  private markHealthCheckResult(
+    service: ServiceInstance,
+    status: ServiceHealthStatus,
+    responseTime: number
+  ): void {
+    const previousStatus = service.healthStatus;
+    service.healthStatus = status;
+    service.lastHealthCheck = new Date();
+    service.lastModifiedAt = new Date();
+    service.responseTimes ??= [];
+    service.responseTimes.push(responseTime);
+    if (service.responseTimes.length > 10) service.responseTimes.shift();
+    if (status === ServiceHealthStatus.HEALTHY && service.metadata) {
+      const metadata = { ...service.metadata };
+      delete metadata.healthCheckError;
+      service.metadata = metadata;
+    }
+
+    if (status === ServiceHealthStatus.HEALTHY) {
+      this.metrics.successfulHealthChecks++;
+    } else if (previousStatus !== status) {
+      this.metrics.failedHealthChecks++;
+      this.emit('service:unhealthy', {
+        service: service.name,
+        status,
+        timestamp: new Date(),
+      });
     }
   }
 
@@ -299,9 +404,8 @@ export class SystemDiscovery extends EventEmitter {
       case ServiceType.API_SERVER:
         return `${baseUrl}/health`;
       case ServiceType.DATABASE:
-        return null; // Database health checks via connection test, not HTTP
       case ServiceType.CACHE:
-        return null; // Redis health checks via connection test, not HTTP
+        return null;
       case ServiceType.MONITORING:
         return `${baseUrl}/-/healthy`;
       case ServiceType.LOAD_BALANCER:
@@ -313,17 +417,6 @@ export class SystemDiscovery extends EventEmitter {
       default:
         return null;
     }
-  }
-
-  /**
-   * Generate unique service ID from service name
-   */
-  private generateServiceId(serviceName: string): string {
-    const hash = createHash('sha256')
-      .update(`${serviceName}-${Date.now()}-${Math.random()}`)
-      .digest('hex')
-      .substring(0, 12);
-    return `svc_${hash}`;
   }
 
   /**

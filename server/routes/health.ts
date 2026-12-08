@@ -22,6 +22,7 @@ import { getRedisInstanceCount } from '../config/redisConnectionManager';
 import { redisService } from '../services/redis';
 import { RedisViolationScanner } from '../utils/redisViolationScanner';
 import type { RedisViolation } from '../utils/redisViolationScanner';
+import { getHeapUsageSummary } from '../utils/memoryUsage';
 
 // ── HealthRegistry Integration ───────────────────────────────────────────────
 import { healthRegistry } from '../core/consolidation/HealthRegistryConsolidation';
@@ -136,17 +137,18 @@ async function checkRedis(): Promise<HealthCheckResult> {
 
 function checkMemory(): HealthCheckResult {
   const memoryUsage = process.memoryUsage();
-  const memoryUsageMB = memoryUsage.heapUsed / 1024 / 1024;
+  const heapSummary = getHeapUsageSummary(memoryUsage);
+  const memoryUsageMB = heapSummary.usedMB;
 
   let status: 'pass' | 'warn' | 'fail' = 'pass';
   let message: string | undefined;
 
-  if (memoryUsageMB > 1000) {
+  if (heapSummary.usagePercent > 85) {
     status = 'fail';
-    message = `High memory usage: ${memoryUsageMB.toFixed(2)}MB`;
-  } else if (memoryUsageMB > 500) {
+    message = `High heap pressure: ${heapSummary.usagePercent}% of the V8 heap limit`;
+  } else if (heapSummary.usagePercent > 70) {
     status = 'warn';
-    message = `Moderate memory usage: ${memoryUsageMB.toFixed(2)}MB`;
+    message = `Elevated heap pressure: ${heapSummary.usagePercent}% of the V8 heap limit`;
   }
 
   // ── Registry update ──
@@ -175,6 +177,8 @@ function checkMemory(): HealthCheckResult {
     details: {
       heapUsed: `${memoryUsageMB.toFixed(2)}MB`,
       heapTotal: `${(memoryUsage.heapTotal / 1024 / 1024).toFixed(2)}MB`,
+      heapLimit: `${heapSummary.limitMB}MB`,
+      heapUsagePercent: heapSummary.usagePercent,
       external: `${(memoryUsage.external / 1024 / 1024).toFixed(2)}MB`,
     },
   };

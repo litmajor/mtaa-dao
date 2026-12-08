@@ -15,6 +15,14 @@ export interface RpcProvider {
 }
 
 export class BlockchainAdapter extends BaseAdapter {
+  supportsDataType(dataType: string, params?: any): boolean {
+    if (dataType === "price") {
+      return Boolean(params?.poolAddress && params?.token0 && params?.token1);
+    }
+
+    return dataType === "balance" || dataType === "transaction";
+  }
+
   private rpcProviders: RpcProvider;
 
   constructor(config: BaseAdapterConfig) {

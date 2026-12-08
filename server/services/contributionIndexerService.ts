@@ -5,8 +5,13 @@ import { contributions, daos, users, wallets } from '../../shared/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { tokenService } from './tokenService';
+import { startPollerWatchdog } from '../utils/pollerWatchdog';
 
-const logger = Logger.getLogger();
+const logger = Logger.getLogger().child({ poller: 'contribution-indexer' });
+const CONTRIBUTION_INDEXER_TICK_TIMEOUT_MS = Math.max(
+  1000,
+  Number(process.env.CONTRIBUTION_INDEXER_TICK_TIMEOUT_MS) || 900_000
+);
 
 interface PendingContribution {
   id: string;
@@ -22,6 +27,8 @@ interface PendingContribution {
 
 export class ContributionIndexerService {
   private isRunning = false;
+  private isIndexing = false;
+  private indexingInterval: NodeJS.Timeout | null = null;
   private lastProcessedBlock: { [key: string]: number } = {};
   private pendingContributions: PendingContribution[] = [];
 
@@ -31,13 +38,36 @@ export class ContributionIndexerService {
     logger.info('🔍 Starting Contribution Indexer Service');
     
     // Poll every 30 seconds
-    setInterval(() => this.indexContributions(), 30000);
+    this.indexingInterval = setInterval(() => {
+      void this.indexContributions('interval');
+    }, 30000);
     
     // Initial run
-    await this.indexContributions();
+    await this.indexContributions('startup');
   }
 
-  private async indexContributions() {
+  stop(): void {
+    if (this.indexingInterval) {
+      clearInterval(this.indexingInterval);
+      this.indexingInterval = null;
+    }
+    this.isRunning = false;
+    logger.info('Contribution Indexer Service stopped');
+  }
+
+  private async indexContributions(trigger: 'startup' | 'interval') {
+    if (this.isIndexing) {
+      logger.warn('Skipping overlapping contribution indexer tick', { trigger });
+      return;
+    }
+
+    this.isIndexing = true;
+    const stopWatchdog = startPollerWatchdog(
+      logger,
+      'contribution-indexer',
+      CONTRIBUTION_INDEXER_TICK_TIMEOUT_MS,
+      { trigger }
+    );
     try {
       // Get all active DAOs with treasury addresses
       const activeDaos = await db
@@ -64,7 +94,10 @@ export class ContributionIndexerService {
         );
       }
     } catch (error) {
-      logger.error('Error indexing contributions:', error);
+      logger.error('Contribution indexer tick failed', error, { trigger });
+    } finally {
+      stopWatchdog();
+      this.isIndexing = false;
     }
   }
 
@@ -96,7 +129,7 @@ export class ContributionIndexerService {
 
       this.lastProcessedBlock[daoId] = currentBlock;
     } catch (error) {
-      logger.error(`Error indexing DAO ${daoId}:`, error);
+      logger.error('DAO contribution indexing failed', error, { daoId, daoName });
     }
   }
 
@@ -126,7 +159,12 @@ export class ContributionIndexerService {
       transfers.push(...erc20Transfers);
 
     } catch (error) {
-      logger.error('Error fetching transfers:', error);
+      logger.error('Contribution transfer fetch failed', error, {
+        toAddress,
+        fromBlock,
+        toBlock,
+      });
+      throw error;
     }
 
     return transfers;

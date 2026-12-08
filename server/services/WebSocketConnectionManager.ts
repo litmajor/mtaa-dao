@@ -12,6 +12,7 @@
 
 import { WebSocket } from 'ws';
 import { logger } from '../utils/logger';
+import { getHeapUsageSummary } from '../utils/memoryUsage';
 
 interface WsClient {
   id: string;                    // Unique connection ID
@@ -326,10 +327,20 @@ export class WebSocketConnectionManager {
     setInterval(() => {
       const memUsage = process.memoryUsage();
       this.stats.memoryUsageMB = Math.round(memUsage.heapUsed / 1024 / 1024);
+      const heapSummary = getHeapUsageSummary(memUsage);
 
       // Alert on high memory usage
-      if (this.stats.memoryUsageMB > 500) {
-        logger.warn(`[WebSocket] High memory usage: ${this.stats.memoryUsageMB}MB`, {
+      if (heapSummary.usagePercent > 85) {
+        logger.error('[WebSocket] Critical heap pressure', {
+          heapUsagePercent: heapSummary.usagePercent,
+          heapLimitMB: heapSummary.limitMB,
+          connections: this.stats.totalConnections,
+          deadConnections: this.stats.deadConnections
+        });
+      } else if (heapSummary.usagePercent > 70) {
+        logger.warn('[WebSocket] High heap pressure', {
+          heapUsagePercent: heapSummary.usagePercent,
+          heapLimitMB: heapSummary.limitMB,
           connections: this.stats.totalConnections,
           deadConnections: this.stats.deadConnections
         });

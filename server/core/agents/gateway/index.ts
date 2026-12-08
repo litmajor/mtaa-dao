@@ -212,7 +212,7 @@ export class GatewayAgent {
     for (const symbol of symbols) {
       const result = await this.fetchWithFailover(
         "price",
-        { symbol, chains, preferredSource },
+        { symbol, symbols: [symbol], chains, preferredSource },
         requestId
       );
       if (result) {
@@ -333,6 +333,7 @@ export class GatewayAgent {
     for (const adapterName of this.config.priorityOrder) {
       const adapter = this.adapters.get(adapterName);
       if (!adapter) continue;
+      if (!adapter.supportsDataType(dataType, params)) continue;
 
       const breaker = this.circuitBreakerManager.getBreaker(adapterName);
 

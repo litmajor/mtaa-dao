@@ -50,7 +50,7 @@ export class WebSocketHealthMonitor {
     avgLatency: { warning: 100, critical: 500 },           // ms
     packetLoss: { warning: 1, critical: 5 },               // percent
     errorRate: { warning: 0.5, critical: 2 },              // percent
-    memoryUsage: { warning: 400, critical: 800 },          // MB
+    memoryUsage: { warning: 70, critical: 85 },             // percent of the V8 heap limit
     messageQueueDepth: { warning: 1000, critical: 10000 }, // messages
     reconnectRate: { warning: 5, critical: 20 },           // per minute
     subscriptionSaturation: { warning: 80, critical: 95 }  // percent
@@ -170,7 +170,7 @@ export class WebSocketHealthMonitor {
     
     const memUsage = this.metrics.get('memoryUsage');
     if (memUsage) {
-      parts.push(`Memory: ${memUsage.value.toFixed(0)}MB`);
+      parts.push(`Heap pressure: ${memUsage.value.toFixed(0)}%`);
     }
 
     return parts.join(' | ');

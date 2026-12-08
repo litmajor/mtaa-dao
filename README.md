@@ -294,7 +294,11 @@ cp .env.example .env
 # - RPC_URL (Celo RPC endpoint)
 # - PRIVATE_KEY (for contract deployment)
 # - API_KEYS (OpenAI, CEX exchanges, payment providers)
+# - ENCRYPTION_KEY (32 characters) and ENCRYPTION_SALT (at least 16 characters)
 ```
+
+Redis is required in production: the server exits instead of silently starting with process-local fallback state when Redis cannot connect. Development retains the in-memory fallback.
+Generate unique encryption values for each environment and keep them in a secret manager or local environment file; do not commit them.
 
 ### 3. Database Setup
 

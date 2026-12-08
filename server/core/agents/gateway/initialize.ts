@@ -5,8 +5,9 @@
  */
 
 import type{ GatewayConfig } from "./types";
-import { GatewayAgentService, setGatewayAgentService } from "./service";
+import { getGatewayAgentService, type GatewayAgentService } from "./service";
 import { type BaseAdapter } from "./adapters/base-adapter";
+import { singletonRegistry } from "../../../utils/singletonRegistry";
 import { ChainlinkAdapter } from "./adapters/chainlink-adapter";
 import { CurveAdapter } from "./adapters/curve-adapter";
 import { MentoAdapter } from "./adapters/mento-adapter";
@@ -169,6 +170,10 @@ export function initializeAdapters(baseConfig: any = {}): Map<string, BaseAdapte
   return adapters;
 }
 
+export function getSharedGatewayAdapters(baseConfig: any = {}): Map<string, BaseAdapter> {
+  return singletonRegistry.get('GatewayAdapterRegistry', () => initializeAdapters(baseConfig));
+}
+
 /**
  * Get default Gateway Agent configuration
  */
@@ -228,16 +233,14 @@ export async function initializeGatewayAgent(
     };
 
     // Initialize adapters
-    const adapters = initializeAdapters(adapterConfig);
+    const adapters = getSharedGatewayAdapters(adapterConfig);
 
     // Get service instance
-    const service = new GatewayAgentService();
+    const service = getGatewayAgentService();
+    if (service.isHealthy()) return service;
 
     // Initialize service
     await service.initialize(finalConfig, adapters, coordinatorInstance);
-
-    // Store initialized singleton so other code paths see the same healthy gateway
-    setGatewayAgentService(service);
 
     console.log("[Gateway Init] Initialization complete");
     return service;

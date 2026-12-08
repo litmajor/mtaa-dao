@@ -87,6 +87,7 @@ export class OperationalFramework extends EventEmitter {
         console.log('[OperationalFramework] Initializing architecture validator...');
         this.metadataModel = new SystemMetadataModel(this.config);
         this.validator = new ArchitectureValidator(this.config, this.metadataModel);
+        await this.metadataModel.generateMetadata();
 
         // Schedule validation
         this.scheduleValidation();
@@ -156,13 +157,21 @@ export class OperationalFramework extends EventEmitter {
     const vault = getVault();
     const remediation = getRemediation();
     const metadata = this.metadataModel?.getMetadata();
+    if (!metadata) {
+      throw new Error('System metadata is not available; enable discovery and validation before requesting operational state.');
+    }
 
     const state: OperationalState = {
       id: `state_${Date.now()}`,
       timestamp: now,
       registry: discovery.getRegistry(),
-      metadata: metadata || ({} as any),
-      dependencyGraph: this.metadataModel?.getDependencyGraph() || ({} as any),
+      metadata,
+      dependencyGraph: this.metadataModel?.getDependencyGraph() ?? {
+        nodes: new Map(),
+        edges: new Map(),
+        cycles: [],
+        riskZones: [],
+      },
       vault: {
         credentials: new Map(),
         rotationSchedule: new Map(),
@@ -179,11 +188,11 @@ export class OperationalFramework extends EventEmitter {
     };
 
     // Compute overall health
-    const offlineServices = discovery.getServices().filter((s) => s.healthStatus === 'offline');
-    if (offlineServices.length > 0) {
+    const unhealthyServices = discovery.getServices().filter((s) => s.healthStatus !== 'healthy');
+    if (unhealthyServices.length > 0) {
       state.overallHealth = 'degraded';
       state.warningAlerts.push(
-        `${offlineServices.length} services offline: ${offlineServices.map((s) => s.name).join(', ')}`
+        `${unhealthyServices.length} services are not healthy: ${unhealthyServices.map((s) => `${s.name} (${s.healthStatus})`).join(', ')}`
       );
     }
 
@@ -212,8 +221,7 @@ export class OperationalFramework extends EventEmitter {
     }
 
     // Generate fresh metadata
-    const expectedServices = this.buildExpectedServices();
-    await this.metadataModel.generateMetadata(expectedServices);
+    await this.metadataModel.generateMetadata();
 
     // Run validation
     const report = await this.validator.validate();
@@ -244,16 +252,6 @@ export class OperationalFramework extends EventEmitter {
         );
       }
     }, this.config.validation.intervalMs);
-  }
-
-  /**
-   * Build expected services list from configuration
-   * Maps config to ServiceInstance format
-   */
-  private buildExpectedServices(): any[] {
-    // This would be populated from your system configuration
-    // For now, return empty - discovery will find what's running
-    return [];
   }
 
   /**

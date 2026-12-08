@@ -16,8 +16,9 @@ import type{
   ArchitectureValidationReport,
   OperationalFrameworkConfig,
 } from '../types';
-import {ServiceHealthStatus, ServiceType, PrivilegeLevel,  DependencyType} from '../types';
-import { getDiscovery } from '../discovery/discovery';
+import {ServiceHealthStatus, ServiceType, PrivilegeLevel, TrustLevel, DependencyType} from '../types';
+import { createServiceId, getDiscovery } from '../discovery/discovery';
+import { getSingletonHealthStatus } from '../../../utils/singletonVerifier';
 import { promises as fs } from 'fs';
 import path from 'path';
 
@@ -35,17 +36,18 @@ export class SystemMetadataModel extends EventEmitter {
   /**
    * Generate current system metadata from discovery
    */
-  async generateMetadata(expectedServices: ServiceInstance[] = []): Promise<SystemMetadata> {
+  async generateMetadata(expectedServices?: ServiceInstance[]): Promise<SystemMetadata> {
     const discovery = getDiscovery();
     const discoveredServices = discovery.getServices();
+    const configuredExpectedServices = expectedServices ?? this.getConfiguredExpectedServices();
     const now = new Date();
 
     // Build dependency graph
     this.dependencyGraph = this.buildDependencyGraph(discoveredServices);
 
     // Identify gaps
-    const missingServices = this.identifyMissingServices(discoveredServices, expectedServices);
-    const unexpectedServices = this.identifyUnexpectedServices(discoveredServices, expectedServices);
+    const missingServices = this.identifyMissingServices(discoveredServices, configuredExpectedServices);
+    const unexpectedServices = this.identifyUnexpectedServices(discoveredServices, configuredExpectedServices);
 
     // Build privilege matrix
     const privilegeMatrix = this.buildPrivilegeMatrix(discoveredServices);
@@ -63,9 +65,10 @@ export class SystemMetadataModel extends EventEmitter {
       services: discoveredServices,
       dependencies: Array.from(this.dependencyGraph.edges.values()).flat(),
       privilegeMatrix,
-      expectedServices,
+      expectedServices: configuredExpectedServices,
       missingServices,
       unexpectedServices,
+      runtimeSingletons: getSingletonHealthStatus(),
       topologyHash,
       previousTopologyHash: this.previousTopologyHash ?? undefined,
       changesSinceLastCapture,
@@ -85,6 +88,36 @@ export class SystemMetadataModel extends EventEmitter {
     );
 
     return this.metadata as SystemMetadata;
+  }
+
+  private getConfiguredExpectedServices(): ServiceInstance[] {
+    const now = new Date();
+    return this.config.discovery.expectedServices.map((service) => {
+      const expected: ServiceInstance = {
+        id: '',
+        name: service.name,
+        type: service.type,
+        host: service.host,
+        port: service.port,
+        protocol: service.protocol as ServiceInstance['protocol'],
+        healthStatus: ServiceHealthStatus.UNKNOWN,
+        trustLevel: TrustLevel.TRUSTED,
+        privilegeLevel: PrivilegeLevel.SERVICE,
+        canAccess: [],
+        canBeAccessedBy: [],
+        dependencies: [],
+        criticalityLevel: service.type === ServiceType.API_SERVER || service.type === ServiceType.DATABASE
+          ? 'critical'
+          : service.type === ServiceType.CACHE
+            ? 'high'
+            : 'medium',
+        createdAt: now,
+        discoveredAt: now,
+        lastModifiedAt: now,
+      };
+      expected.id = createServiceId(expected);
+      return expected;
+    });
   }
 
   /**
@@ -366,7 +399,7 @@ export class SystemMetadataModel extends EventEmitter {
    */
   private computeTopologyHash(services: ServiceInstance[]): string {
     const data = JSON.stringify(
-      services
+      [...services]
         .sort((a, b) => a.id.localeCompare(b.id))
         .map((s) => ({
           id: s.id,
@@ -515,6 +548,7 @@ export class ArchitectureValidator extends EventEmitter {
     gaps.push(...this.validatePrivileges(metadata));
     gaps.push(...this.validateCriticalServices(metadata));
     gaps.push(...this.validateCircularDependencies(metadata));
+    gaps.push(...this.validateSingletons(metadata));
 
     // Compute statistics
     const healthyServices = metadata.services.filter((s) => s.healthStatus === ServiceHealthStatus.HEALTHY).length;
@@ -593,6 +627,21 @@ export class ArchitectureValidator extends EventEmitter {
     })();
 
     return report;
+  }
+
+  private validateSingletons(metadata: SystemMetadata): ArchitectureGap[] {
+    const duplicates = metadata.runtimeSingletons?.instances.filter((instance) => instance.count > 1) ?? [];
+    return duplicates.map((instance) => ({
+      id: `singleton-${instance.serviceName}`,
+      detectedAt: new Date(),
+      category: 'singleton_violation',
+      severity: 'warning',
+      affectedServices: [instance.serviceName],
+      description: `${instance.serviceName} has ${instance.count} registered instances.`,
+      impact: 'Duplicate singleton instances can multiply connections, timers, memory use, and background work.',
+      suggestedRemediation: 'Route instance creation through the shared singleton accessor and remove duplicate initialization.',
+      resolved: false,
+    }));
   }
 
   /**
@@ -744,6 +793,11 @@ export class ArchitectureValidator extends EventEmitter {
 
     if (metadata.unexpectedServices.length > 0) {
       recommendations.push(`Investigate unexpected services: ${metadata.unexpectedServices.map((s) => s.name).join(', ')}`);
+    }
+
+    const duplicateSingletonCount = metadata.runtimeSingletons?.instances.filter((instance) => instance.count > 1).length ?? 0;
+    if (duplicateSingletonCount > 0) {
+      recommendations.push(`Consolidate ${duplicateSingletonCount} duplicated runtime singleton(s).`);
     }
 
     const offlineServices = metadata.services.filter((s) => s.healthStatus === ServiceHealthStatus.OFFLINE);

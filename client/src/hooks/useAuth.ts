@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { authClient } from "@/utils/authClient";
+import { AuthApiError, authClient } from "@/utils/authClient";
 
 interface User {
   id: string;
@@ -65,6 +65,9 @@ export function useAuth() {
         },
       };
     } catch (err) {
+      if (err instanceof AuthApiError && err.statusCode === 401) {
+        return { success: false };
+      }
       throw err;
     }
   };
@@ -73,11 +76,10 @@ export function useAuth() {
   const queryOptions: any = {
     queryKey: ["/api/auth/user"],
     queryFn,
-    // Enable retry (can be number, boolean, or function in react-query)
-    retry: 1,
+    // A missing session is a normal signed-out state, not a transient query failure.
+    retry: false,
     staleTime: 5 * 60 * 1000, // 5 minutes
-    // Use 0 to disable polling
-    refetchInterval: 0,
+    refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   };

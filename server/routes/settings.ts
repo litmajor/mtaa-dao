@@ -11,7 +11,6 @@
  */
 
 import express from 'express';
-import crypto from 'crypto';
 import { db } from '../db';
 import {
   userSettings,
@@ -29,6 +28,10 @@ import { logger } from '../utils/logger';
 import { AppError, ValidationError } from '../middleware/errorHandler';
 import { env, isProduction } from '../../shared/config';
 import { z } from 'zod';
+import {
+  createSettingsCredentialEncryption,
+  MissingCredentialEncryptionConfigError,
+} from '../services/settingsCredentialEncryption';
 
 const router = express.Router();
 
@@ -44,7 +47,6 @@ const router = express.Router();
  * (existing rows would need re-encryption), not a drop-in swap.
  */
 const ENCRYPTION_KEY = String(env.ENCRYPTION_KEY ?? '');
-const ENCRYPTION_ALGORITHM = 'aes-256-gcm';
 const SALT = String(env.ENCRYPTION_SALT ?? '');
 
 if (!ENCRYPTION_KEY || !SALT) {
@@ -55,40 +57,18 @@ if (!ENCRYPTION_KEY || !SALT) {
   logger.warn(message);
 }
 
-/**
- * Derive the encryption key ONCE at module load, not per request.
- * The inputs (master key, salt) are static, so the output is deterministic —
- * recomputing it per call via pbkdf2Sync (100k rounds, synchronous) just
- * blocks the event loop for no security benefit.
- *
- * NOTE: this still falls back to a hardcoded salt outside production, which
- * is inconsistent with the throw-in-production guard above. Left as-is
- * behaviorally (not silently changing your dev experience), but worth
- * deciding deliberately rather than leaving two guards that disagree.
- */
-function deriveKey(masterKey: string, salt: string): Buffer {
-  const effectiveSalt = salt || 'default-salt';
-  return crypto.pbkdf2Sync(masterKey, effectiveSalt, 100000, 32, 'sha256');
-}
-
-const DERIVED_KEY = deriveKey(ENCRYPTION_KEY, SALT);
+const credentialEncryption = createSettingsCredentialEncryption(ENCRYPTION_KEY, SALT);
 
 /**
  * Encrypt sensitive data
  */
 function encryptData(data: string): string {
   try {
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv(ENCRYPTION_ALGORITHM, DERIVED_KEY, iv);
-
-    let encrypted = cipher.update(data, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-
-    const authTag = cipher.getAuthTag();
-
-    // Return: iv.authTag.encrypted
-    return `${iv.toString('hex')}.${authTag.toString('hex')}.${encrypted}`;
+    return credentialEncryption.encrypt(data);
   } catch (error) {
+    if (error instanceof MissingCredentialEncryptionConfigError) {
+      throw new AppError(error.message, error.statusCode, true, error.code);
+    }
     logger.error('Encryption failed', error as Error);
     throw new AppError('Failed to encrypt data', 500);
   }
@@ -104,23 +84,11 @@ function encryptData(data: string): string {
  */
 function decryptData(encryptedData: string): string {
   try {
-    const parts = encryptedData.split('.');
-    if (parts.length !== 3) {
-      throw new Error('Invalid encrypted data format');
-    }
-
-    const iv = Buffer.from(parts[0] ?? '', 'hex');
-    const authTag = Buffer.from(parts[1] ?? '', 'hex');
-    const encrypted = parts[2] ?? '';
-
-    const decipher = crypto.createDecipheriv(ENCRYPTION_ALGORITHM, DERIVED_KEY, iv);
-    decipher.setAuthTag(authTag);
-
-    let decrypted = decipher.update(encrypted, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-
-    return decrypted;
+    return credentialEncryption.decrypt(encryptedData);
   } catch (error) {
+    if (error instanceof MissingCredentialEncryptionConfigError) {
+      throw new AppError(error.message, error.statusCode, true, error.code);
+    }
     logger.error('Decryption failed', error as Error);
     throw new AppError('Failed to decrypt data', 500);
   }

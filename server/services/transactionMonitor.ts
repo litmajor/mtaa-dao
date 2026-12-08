@@ -5,8 +5,13 @@ import { tokenService } from './tokenService';
 import { Logger } from '../utils/logger';
 import { notificationService } from '../notificationService';
 import { WebSocketService } from './WebSocketService';
+import { startPollerWatchdog } from '../utils/pollerWatchdog';
 
-const logger = Logger.getLogger();
+const logger = Logger.getLogger().child({ poller: 'transaction-monitor' });
+const TRANSACTION_TICK_TIMEOUT_MS = Math.max(
+  1000,
+  Number(process.env.TRANSACTION_MONITOR_TICK_TIMEOUT_MS) || 120_000
+);
 
 
 function getWsService(): WebSocketService {
@@ -28,6 +33,7 @@ const DEFAULT_RETRY_CONFIG: TransactionRetryConfig = {
 export class TransactionMonitor {
   private retryQueue = new Map<string, { attempt: number; nextRetry: number }>();
   private monitoringInterval: NodeJS.Timeout | null = null;
+  private isChecking = false;
 
   start() {
     if (this.monitoringInterval) return;
@@ -36,11 +42,11 @@ export class TransactionMonitor {
     
     // Check pending transactions every 30 seconds
     this.monitoringInterval = setInterval(() => {
-      this.checkPendingTransactions();
+      void this.checkPendingTransactions('interval');
     }, 30000);
 
     // Initial check
-    this.checkPendingTransactions();
+    void this.checkPendingTransactions('startup');
   }
 
   stop() {
@@ -51,7 +57,19 @@ export class TransactionMonitor {
     }
   }
 
-  private async checkPendingTransactions() {
+  private async checkPendingTransactions(trigger: 'startup' | 'interval') {
+    if (this.isChecking) {
+      logger.warn('Skipping overlapping transaction monitor tick', { trigger });
+      return;
+    }
+
+    this.isChecking = true;
+    const stopWatchdog = startPollerWatchdog(
+      logger,
+      'transaction-monitor',
+      TRANSACTION_TICK_TIMEOUT_MS,
+      { trigger }
+    );
     try {
       // Check wallet transactions
       const pendingWallet = await db.query.walletTransactions.findMany({
@@ -81,7 +99,10 @@ export class TransactionMonitor {
       await this.processRetryQueue();
 
     } catch (error) {
-      logger.error('Transaction monitoring error:', error);
+      logger.error('Transaction monitoring tick failed', error, { trigger });
+    } finally {
+      stopWatchdog();
+      this.isChecking = false;
     }
   }
 

@@ -31,6 +31,7 @@ import ccxt from 'ccxt';
 import NodeCache from 'node-cache';
 import pLimit from 'p-limit';
 import { logger } from '../utils/logger';
+import { singletonRegistry } from '../utils/singletonRegistry';
 import { assetOverrides } from '../../shared/config';
 import { externalAPITracker } from './externalAPITracker';
 import { unifiedCache } from './unifiedCacheService';
@@ -2021,7 +2022,7 @@ export class CCXTAggregator {
 /**
  * Singleton instance
  */
-const ccxtService = new CCXTAggregator();
+const ccxtService = singletonRegistry.get('CCXTAggregator', () => new CCXTAggregator());
 
 export default ccxtService;
 export { ccxtService };

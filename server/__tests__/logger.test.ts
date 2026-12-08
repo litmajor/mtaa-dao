@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createSystemLogMock = vi.fn();
-const appendFileSyncMock = vi.fn();
+const appendFileMock = vi.fn();
+const mkdirMock = vi.fn();
 const existsSyncMock = vi.fn(() => true);
 const mkdirSyncMock = vi.fn();
 const winstonLogMock = vi.fn();
@@ -40,7 +41,10 @@ vi.mock('fs', () => ({
   default: {
     existsSync: existsSyncMock,
     mkdirSync: mkdirSyncMock,
-    appendFileSync: appendFileSyncMock,
+    promises: {
+      mkdir: mkdirMock,
+      appendFile: appendFileMock,
+    },
   },
 }));
 
@@ -57,9 +61,14 @@ describe('logger infrastructure safeguards', () => {
     createSystemLogMock.mockResolvedValue(undefined);
     existsSyncMock.mockReturnValue(true);
     mkdirSyncMock.mockImplementation(() => undefined);
-    appendFileSyncMock.mockImplementation(() => undefined);
+    appendFileMock.mockResolvedValue(undefined);
+    mkdirMock.mockResolvedValue(undefined);
     (globalThis as typeof globalThis & { isServerStarting?: boolean }).isServerStarting = false;
     (vi as any).unstubAllEnvs?.();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('skips DB writes for all log levels during startup', async () => {
@@ -85,10 +94,51 @@ describe('logger infrastructure safeguards', () => {
     instance.error('db failed', new Error('pool exhausted'));
 
     await vi.waitFor(() => {
-      expect(appendFileSyncMock).toHaveBeenCalled();
+      expect(appendFileMock).toHaveBeenCalled();
     });
 
     expect((Logger as any).dbLoggingDisabledUntil).toBeGreaterThan(Date.now());
+  });
+
+  it('preserves structured connection error fields in log metadata', async () => {
+    const { Logger } = await import('../utils/logger');
+    const instance = new Logger('service-structured-error');
+    const error = Object.assign(new Error('connect failed'), {
+      code: 'ECONNREFUSED',
+      syscall: 'connect',
+      address: '127.0.0.1',
+      port: 5432,
+    });
+
+    instance.error('Database connection failed', error);
+
+    const payload = winstonLogMock.mock.calls[0]?.[2];
+    expect(payload.error).toMatchObject({
+      message: 'connect failed',
+      code: 'ECONNREFUSED',
+      syscall: 'connect',
+      address: '127.0.0.1',
+      port: 5432,
+    });
+  });
+
+  it('surfaces non-critical database sink failures with their error context', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    createSystemLogMock.mockRejectedValue(new Error('permission denied'));
+
+    const { Logger } = await import('../utils/logger');
+    new Logger('service-db-sink').info('persist this message');
+
+    await vi.waitFor(() => {
+      expect(consoleError).toHaveBeenCalledWith(
+        '[DBLog] Failed to persist log record',
+        expect.objectContaining({
+          level: 'info',
+          service: 'service-db-sink',
+          error: expect.objectContaining({ message: 'permission denied' }),
+        })
+      );
+    });
   });
 
   it('rate-limits DB logging once the threshold is hit', async () => {
