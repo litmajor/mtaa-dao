@@ -405,48 +405,14 @@ async function main() {
   if (chamaAddr && ethers.isAddress(chamaAddr)) {
     console.log(`\n  ${c.cyan('Per-ChamaTreasury')} [${chamaAddr}]`);
 
-    // 9a. Whitelist RotationModule as approved proposer
+    // ChamaTreasury v2 has no deployer role, so this script cannot configure a treasury.
+    //  - Approving the RotationModule is a signer-quorum admin proposal (SET_APPROVED_MODULE).
+    //  - The APY calculator is read from the PlatformRegistry (setApyCalculator on the registry).
     if (state.RotationModule) {
-      await runStep(
-        '  ChamaTreasury ← RotationModule',
-        'chamaTreasury.whitelistRotationModule',
-        results, wired,
-        async () => {
-          const chama      = await ethers.getContractAt('ChamaTreasury', chamaAddr);
-          const isApproved = await tryReadBool(
-            () => chama.approvedProposers(state.RotationModule!)
-          );
-          if (isApproved) {
-            return { status: 'skipped', detail: 'RotationModule already approved' };
-          }
-          await exec(
-            `chama.setApprovedProposer(${state.RotationModule}, true)`,
-            () => chama.setApprovedProposer(state.RotationModule!, true)
-          );
-          return { status: 'done', detail: state.RotationModule! };
-        }
-      );
+      console.log(`  ${c.yellow('!')} Approve RotationModule ${state.RotationModule} on this treasury with the admin proposal SET_APPROVED_MODULE (signer quorum).`);
     }
-
-    // 9b. Set APY calculator on this chama instance
     if (state.FloatingAPYCalculator) {
-      await runStep(
-        '  ChamaTreasury ← APY calculator',
-        'chamaTreasury.setApyCalculator',
-        results, wired,
-        async () => {
-          const chama   = await ethers.getContractAt('ChamaTreasury', chamaAddr);
-          const current = await tryRead(() => chama.apyCalculator());
-          if (current.toLowerCase() === state.FloatingAPYCalculator!.toLowerCase()) {
-            return { status: 'skipped', detail: 'already set' };
-          }
-          await exec(
-            `chama.setApyCalculator(${state.FloatingAPYCalculator})`,
-            () => chama.setApyCalculator(state.FloatingAPYCalculator!)
-          );
-          return { status: 'done', detail: state.FloatingAPYCalculator! };
-        }
-      );
+      console.log(`  ${c.yellow('!')} Set the APY calculator ${state.FloatingAPYCalculator} on the PlatformRegistry (setApyCalculator).`);
     }
   }
 

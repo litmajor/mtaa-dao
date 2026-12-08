@@ -50,10 +50,14 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
 
     address public stablecoin;
     address public platformTreasury;
-    address public strategyRegistry;
-    address public apyCalculator;
-    address public platformFeeCollector;
-    address public subscriptionManager;
+    /// Platform registry handed to every new treasury (fee, collector, strategy registry, APY calculator).
+    address public registry;
+
+    /// Only authorized deployers can register a DAO id, unless permissionlessDeploy is on. This stops
+    /// anyone from claiming a DAO id before the platform does. It gives deployers no control over a
+    /// treasury: v2 treasuries have no deployer role.
+    mapping(address => bool) public authorizedDeployers;
+    bool public permissionlessDeploy;
 
     mapping(DAOType => FeeTier) public feeTiers;
     mapping(string => address) public treasuryByDaoId;
@@ -90,6 +94,8 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
     event PlatformTreasuryUpdated(address indexed oldTreasury, address indexed newTreasury);
     event DefaultTimelockUpdated(uint256 smallLimit, uint256 smallDelay, uint256 largeDelay);
     event ConfigUpdated(string indexed configName, address indexed value);
+    event DeployerAuthorizationUpdated(address indexed deployer, bool authorized);
+    event PermissionlessDeployUpdated(bool enabled);
 
     // =========================================================================
     // ERRORS
@@ -106,6 +112,8 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
     error EmptyDaoId();
     error EmptyChamaName();
     error InvalidTimelockConfig();
+    error NotAuthorizedDeployer();
+    error RegistryNotSet();
 
     // =========================================================================
     // CONSTRUCTOR
@@ -121,6 +129,7 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         stablecoin = _stablecoin;
         platformTreasury = _platformTreasury;
         treasuryImplementation = _treasuryImplementation;
+        authorizedDeployers[msg.sender] = true;
 
         defaultSmallTransferLimit = 50 * 1e18; // 50 cUSD
         defaultSmallTransferDelay = 1 hours;
@@ -138,6 +147,11 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
     // INTERNAL HELPERS
     // =========================================================================
 
+    function _checkDeployer() internal view {
+        if (!permissionlessDeploy && !authorizedDeployers[msg.sender]) revert NotAuthorizedDeployer();
+        if (registry == address(0)) revert RegistryNotSet();
+    }
+
     function _validateDeployment(
         string calldata _chamaName,
         string calldata _daoId,
@@ -148,7 +162,7 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         if (bytes(_daoId).length == 0) revert EmptyDaoId();
         if (bytes(_chamaName).length == 0) revert EmptyChamaName();
         if (treasuryByDaoId[_daoId] != address(0)) revert DaoIdAlreadyRegistered(_daoId);
-        if (_signers.length < 2 || _signers.length > 10) revert InvalidSignerConfig();
+        if (_signers.length < 3 || _signers.length > 10) revert InvalidSignerConfig();
         if (_signers.length != _signerNames.length) revert InvalidSignerConfig();
         if (_requiredSignatures < 2 || _requiredSignatures > _signers.length) revert InvalidThreshold();
 
@@ -182,6 +196,7 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         uint256 _requiredSignatures,
         DAOType _daoType
     ) external whenNotPaused returns (address treasury) {
+        _checkDeployer();
         _validateDeployment(_chamaName, _daoId, _signers, _signerNames, _requiredSignatures);
 
         FeeTier memory tier = feeTiers[_daoType];
@@ -192,32 +207,10 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
             if (!ok) revert InsufficientFee(0, tier.fee);
         }
 
-        address clone = treasuryImplementation.clone();
-        try ChamaTreasury(clone).initialize(
-            _chamaName,
-            _daoId,
-            _signers,
-            _signerNames,
-            _requiredSignatures,
-            stablecoin,
-            defaultSmallTransferLimit,
-            msg.sender
-        ) {
-            treasury = clone;
-            // If factory has a registry configured, set it on the deployed treasury
-            if (strategyRegistry != address(0)) {
-                ChamaTreasury(payable(clone)).setRegistry(strategyRegistry);
-            }
-            // If factory has an APY calculator configured, set it on the deployed treasury
-            if (apyCalculator != address(0)) {
-                ChamaTreasury(payable(clone)).setApyCalculator(apyCalculator);
-            }
-            if (platformFeeCollector != address(0) || subscriptionManager != address(0)) {
-                ChamaTreasury(payable(clone)).setPlatformWallets(platformFeeCollector, subscriptionManager);
-            }
-        } catch {
-            revert DeploymentFailed();
-        }
+        treasury = _clone(
+            _chamaName, _daoId, _signers, _signerNames, _requiredSignatures,
+            defaultSmallTransferLimit, defaultSmallTransferDelay, defaultLargeTransferDelay
+        );
 
         _registerTreasury(_chamaName, _daoId, _daoType, treasury, tier.fee);
         return treasury;
@@ -234,8 +227,9 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         uint256 _smallTransferDelay,
         uint256 _largeTransferDelay
     ) external whenNotPaused returns (address treasury) {
+        _checkDeployer();
         _validateDeployment(_chamaName, _daoId, _signers, _signerNames, _requiredSignatures);
-        if (_largeTransferDelay < _smallTransferDelay) revert InvalidTimelockConfig();
+        if (_smallTransferDelay < 1 hours || _largeTransferDelay < _smallTransferDelay || _largeTransferDelay > 30 days) revert InvalidTimelockConfig();
 
         FeeTier memory tier = feeTiers[_daoType];
         if (!tier.active) revert FeeTierNotActive();
@@ -245,34 +239,42 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
             if (!ok) revert InsufficientFee(0, tier.fee);
         }
 
-        address clone = treasuryImplementation.clone();
-        try ChamaTreasury(clone).initialize(
-            _chamaName,
-            _daoId,
-            _signers,
-            _signerNames,
-            _requiredSignatures,
-            stablecoin,
-            _smallTransferLimit,
-            msg.sender
-        ) {
-            treasury = clone;
-            ChamaTreasury(payable(clone)).updateTimelocks(_smallTransferLimit, _smallTransferDelay, _largeTransferDelay);
-            if (strategyRegistry != address(0)) {
-                ChamaTreasury(payable(clone)).setRegistry(strategyRegistry);
-            }
-            if (apyCalculator != address(0)) {
-                ChamaTreasury(payable(clone)).setApyCalculator(apyCalculator);
-            }
-            if (platformFeeCollector != address(0) || subscriptionManager != address(0)) {
-                ChamaTreasury(payable(clone)).setPlatformWallets(platformFeeCollector, subscriptionManager);
-            }
-        } catch {
-            revert DeploymentFailed();
-        }
+        treasury = _clone(
+            _chamaName, _daoId, _signers, _signerNames, _requiredSignatures,
+            _smallTransferLimit, _smallTransferDelay, _largeTransferDelay
+        );
 
         _registerTreasury(_chamaName, _daoId, _daoType, treasury, tier.fee);
         return treasury;
+    }
+
+    function _clone(
+        string calldata _chamaName,
+        string calldata _daoId,
+        address[] calldata _signers,
+        string[] calldata _signerNames,
+        uint256 _requiredSignatures,
+        uint256 _smallLimit,
+        uint256 _smallDelay,
+        uint256 _largeDelay
+    ) internal returns (address clone) {
+        clone = treasuryImplementation.clone();
+        ChamaTreasury.InitParams memory params = ChamaTreasury.InitParams({
+            chamaName: _chamaName,
+            daoId: _daoId,
+            signers: _signers,
+            signerNames: _signerNames,
+            threshold: _requiredSignatures,
+            stablecoin: stablecoin,
+            registry: registry,
+            smallTransferLimit: _smallLimit,
+            smallTransferDelay: _smallDelay,
+            largeTransferDelay: _largeDelay
+        });
+        try ChamaTreasury(clone).initialize(params) {
+        } catch {
+            revert DeploymentFailed();
+        }
     }
 
     function _registerTreasury(
@@ -317,25 +319,25 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         platformTreasury = newTreasury;
     }
 
-    function setStrategyRegistry(address _registry) external onlyOwner {
-        strategyRegistry = _registry;
-        emit ConfigUpdated("strategyRegistry", _registry);
+    /// Applies to treasuries created after the change. Existing treasuries keep their registry.
+    function setRegistry(address _registry) external onlyOwner {
+        if (_registry == address(0)) revert InvalidAddress();
+        registry = _registry;
+        emit ConfigUpdated("registry", _registry);
     }
 
-    function setApyCalculator(address _calculator) external onlyOwner {
-        apyCalculator = _calculator;
-        emit ConfigUpdated("apyCalculator", _calculator);
+    function setAuthorizedDeployer(address deployer, bool authorized) external onlyOwner {
+        authorizedDeployers[deployer] = authorized;
+        emit DeployerAuthorizationUpdated(deployer, authorized);
     }
 
-    function setPlatformWallets(address _collector, address _subManager) external onlyOwner {
-        platformFeeCollector = _collector;
-        subscriptionManager = _subManager;
-        emit ConfigUpdated("platformFeeCollector", _collector);
-        emit ConfigUpdated("subscriptionManager", _subManager);
+    function setPermissionlessDeploy(bool enabled) external onlyOwner {
+        permissionlessDeploy = enabled;
+        emit PermissionlessDeployUpdated(enabled);
     }
 
     function setDefaultTimelocks(uint256 _smallLimit, uint256 _smallDelay, uint256 _largeDelay) external onlyOwner {
-        if (_largeDelay < _smallDelay) revert InvalidTimelockConfig();
+        if (_smallDelay < 1 hours || _largeDelay < _smallDelay || _largeDelay > 30 days) revert InvalidTimelockConfig();
         defaultSmallTransferLimit = _smallLimit;
         defaultSmallTransferDelay = _smallDelay;
         defaultLargeTransferDelay = _largeDelay;

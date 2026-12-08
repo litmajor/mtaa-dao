@@ -490,8 +490,12 @@ export async function daoDeployHandler(req: Request, res: Response) {
       .map((u) => u.walletAddress)
       .filter((w): w is string => !!w && isAddress(w));
     const allSignersVerified = signerWallets.length === signerUsers.length;
-    const wantOnchain = factoryConfigured && allSignersVerified;
-    if (factoryConfigured && !allSignersVerified) {
+    // ChamaTreasury v2 needs 3 to 10 signers. Smaller groups stay on application approvals.
+    const signerCountOk = signerUsers.length >= 3 && signerUsers.length <= 10;
+    const wantOnchain = factoryConfigured && allSignersVerified && signerCountOk;
+    if (factoryConfigured && allSignersVerified && !signerCountOk) {
+      logger.warn(`On-chain ChamaTreasury needs 3 to 10 signers; DAO ${daoId} has ${signerUsers.length}. It uses application-level approvals.`);
+    } else if (factoryConfigured && !allSignersVerified) {
       logger.warn(
         `Skipping on-chain ChamaTreasury deployment: ${signerUsers.length - signerWallets.length} ` +
         `signer(s) have no verified wallet yet. DAO ${daoId} will use application-level approvals.`
