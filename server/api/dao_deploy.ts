@@ -9,8 +9,7 @@ import {
   daoMemberships,
   daoInvitations,
   daoTreasuryDeployments,
-  vaults,
-  loanFacilities,
+  vaults, 
   multisigWallets,
   multisigSigners,
 } from '../../shared/schema';
@@ -23,12 +22,12 @@ import {
   logRuleEvaluation,
 } from '../services/rules-integration';
 import {
-  getChamaTreasuryDeployer,
+  DAO_TYPE_ENUM,
   type DaoTypeKey,
 } from '../../contracts/chamaTreasuryDeployer';
 import { ethers } from 'ethers';
-import { createWalletIfValid } from '../utils/cryptoWallet';
 import { registerEscrowReferral } from '../services/referral-integration';
+import { runDeployment } from '../services/treasuryDeploymentService';
 
 const logger = new Logger('dao-deploy');
 
@@ -307,10 +306,15 @@ export async function daoDeployHandler(req: Request, res: Response) {
 
     const daoType = normalizeType(daoData.daoType);
 
-    const clientContractAddress = (req.body as any)?.multisig?.contractAddress;
-    if (clientContractAddress && !isAddress(clientContractAddress)) {
+    // NOTE: DAO type tier gating removed per pricing.md § 3, § 7.
+    // No DAO type requires subscription tier to be created.
+    // Feature gating (if any) belongs in subscription upsell flow, not creation path.
+
+    // A treasury address is never taken from the client. MtaaDAO deploys the contract through
+    // the factory and records the address only after reading it back from the chain.
+    if ((req.body as any)?.multisig?.contractAddress) {
       return res.status(400).json({
-        error: `Invalid multisig contractAddress: ${clientContractAddress}`,
+        error: 'Treasury addresses are assigned by MtaaDAO after on-chain verification and cannot be supplied.',
       });
     }
 
@@ -476,111 +480,44 @@ export async function daoDeployHandler(req: Request, res: Response) {
 
     // ── 5. Optional on-chain ChamaTreasury deployment ──────────────────────
 
-    let treasuryAddress: string | null = null;
-    const grantTxs: { manager?: string; rebalancer?: string } = {};
     const vaultId = uuidv4();
 
-    if (clientContractAddress) {
-      treasuryAddress = clientContractAddress;
-      logger.info(`Using client-provided treasury address: ${treasuryAddress}`);
-    } else {
-      const factoryConfigured = !!process.env.CHAMA_FACTORY_CONTRACT_ADDRESS;
-      const signerWallets = signerUsers
-        .filter((u) => u.walletVerifiedAt)
-        .map((u) => u.walletAddress)
-        .filter((w): w is string => !!w && isAddress(w));
-
-      if (factoryConfigured && signerWallets.length < signerUsers.length) {
-        logger.warn(
-          `Skipping on-chain ChamaTreasury deployment: ${signerUsers.length - signerWallets.length} ` +
-            `signer(s) have no verified wallet yet. DAO ${daoId} will use the off-chain ledger.`
-        );
-      } else if (factoryConfigured) {
-        try {
-          const signerNames = signers.map((_, i) =>
-            i === 0 ? 'Founder' : `Elder ${i}`
-          );
-          const deployer = getChamaTreasuryDeployer();
-          const result = await deployer.deployTreasury({
-            chamaName: daoData.name,
-            daoId,
-            signers: signerWallets,
-            signerNames,
-            requiredSignatures,
-            daoType: daoType as DaoTypeKey,
-          });
-          treasuryAddress = result.treasuryAddress;
-          logger.info(
-            `ChamaTreasury deployed: ${treasuryAddress} tx: ${result.txHash} fee: ${result.deploymentFee}`
-          );
-        } catch (err) {
-          logger.error('ChamaTreasury on-chain deployment failed', formatErrorMeta(err));
-          treasuryAddress = null;
-        }
-      } else {
-        logger.warn(
-          'CHAMA_FACTORY_CONTRACT_ADDRESS not set — skipping on-chain ChamaTreasury deployment.'
-        );
-      }
+    // On-chain deployment is a recorded job that runs after the DAO exists. Here we only decide
+    // whether this DAO is eligible and what the deployed contract must look like.
+    const factoryConfigured = !!(process.env.CHAMA_FACTORY_CONTRACT_ADDRESS || process.env.FACTORY_CONTRACT_ADDRESS);
+    const signerWallets = signerUsers
+      .filter((u) => u.walletVerifiedAt)
+      .map((u) => u.walletAddress)
+      .filter((w): w is string => !!w && isAddress(w));
+    const allSignersVerified = signerWallets.length === signerUsers.length;
+    const wantOnchain = factoryConfigured && allSignersVerified;
+    if (factoryConfigured && !allSignersVerified) {
+      logger.warn(
+        `Skipping on-chain ChamaTreasury deployment: ${signerUsers.length - signerWallets.length} ` +
+        `signer(s) have no verified wallet yet. DAO ${daoId} will use application-level approvals.`
+      );
+    } else if (!factoryConfigured) {
+      logger.warn('CHAMA_FACTORY_CONTRACT_ADDRESS not set: DAO uses application-level approvals until a factory is configured.');
     }
-
-    // ── 6.a Optional MultiAssetVault role grants ────────────────────────────
-
-    const multiAssetVaultAddress =
-      (req.body as any).multiAssetVaultAddress || (daoData as any).vaultAddress || null;
-    if (multiAssetVaultAddress && treasuryAddress) {
-      try {
-        const rpcUrl = process.env.CELO_RPC_URL || process.env.RPC_URL;
-        const pk = process.env.PLATFORM_PRIVATE_KEY;
-        if (!rpcUrl || !pk) {
-          throw new Error('Missing PLATFORM_PRIVATE_KEY or RPC URL for role grants');
-        }
-
-        const provider = new ethers.JsonRpcProvider(rpcUrl);
-        const wallet = createWalletIfValid(pk, provider);
-        if (!wallet) {
-          throw new Error('Invalid PLATFORM_PRIVATE_KEY; cannot perform on-chain role grants');
-        }
-
-        const VAULT_ABI = [
-          'function hasRole(bytes32 role, address account) view returns (bool)',
-          'function grantRole(bytes32 role, address account)',
-        ];
-        const vaultContract = new ethers.Contract(multiAssetVaultAddress, VAULT_ABI, wallet);
-        const MANAGER_ROLE = ethers.keccak256(ethers.toUtf8Bytes('MANAGER_ROLE'));
-        const REBALANCER_ROLE = ethers.keccak256(ethers.toUtf8Bytes('REBALANCER_ROLE'));
-
-        async function ensureGrant(role: string, subject: string): Promise<string | null> {
-          try {
-            const has = await vaultContract.hasRole(role, subject);
-            if (has) {
-              logger.info(`Vault ${multiAssetVaultAddress} already has role ${role} for ${subject}`);
-              return null;
-            }
-            const tx = await vaultContract.grantRole(role, subject);
-            const receipt = await tx.wait();
-            logger.info(
-              `Granted role ${role} to ${subject} on vault ${multiAssetVaultAddress} tx=${receipt.transactionHash}`
-            );
-            return receipt.transactionHash as string;
-          } catch (err) {
-            logger.warn(
-              `Could not grant role ${role} to ${subject} on ${multiAssetVaultAddress}`,
-              formatErrorMeta(err)
-            );
-            return null;
-          }
-        }
-
-        const managerTx = await ensureGrant(MANAGER_ROLE, treasuryAddress);
-        if (managerTx) grantTxs.manager = managerTx;
-
-        const rebalancerTx = await ensureGrant(REBALANCER_ROLE, treasuryAddress);
-        if (rebalancerTx) grantTxs.rebalancer = rebalancerTx;
-      } catch (err) {
-        logger.warn('Role grant flow skipped or failed', formatErrorMeta(err));
-      }
-    }
+    const expectedSigners = signerWallets.map((address, i) => ({
+      address: ethers.getAddress(address),
+      name: i === 0 ? 'Founder' : `Elder ${i}`,
+    }));
+    const wantLoanFacility = Boolean(
+      (daoData as any).enableLoanFacility || (daoData as any).loanFacility?.enabled
+    );
+    const rewardsManagerAddress = (daoData as any).rewardsManagerAddress || (req.body as any).rewardsManagerAddress;
+    const rewardsInitialFunding = Number((daoData as any).rewards?.initialFunding || (req.body as any).rewardsInitialFunding || 0);
+    const rawVaultAddr = (req.body as any).multiAssetVaultAddress || (daoData as any).vaultAddress || null;
+    const postDeployConfig = {
+      multiAssetVaultAddress: typeof rawVaultAddr === 'string' && isAddress(rawVaultAddr) ? rawVaultAddr : null,
+      loanFacility: wantLoanFacility
+        ? { initialFunding: Number((daoData as any).loanFacility?.initialFunding || (daoData as any).initialLoanFund || 0) || 0 }
+        : null,
+      rewards: rewardsManagerAddress && isAddress(rewardsManagerAddress) && rewardsInitialFunding > 0
+        ? { managerAddress: rewardsManagerAddress, initialFunding: rewardsInitialFunding }
+        : null,
+    };
 
     // ── 7. Atomic DB persistence ──────────────────────────────────────────
 
@@ -744,7 +681,67 @@ export async function daoDeployHandler(req: Request, res: Response) {
           })) as any
         );
 
-        return resDao[0];
+      // Treasury records are part of the same transaction: a DAO never exists half-built.
+      const resolvedAddr = `pending-${daoId}`;
+      const currency = treasuryType === 'dual' ? 'CELO' : 'cUSD';
+      [vault] = await tx.insert(vaults).values({
+        id: vaultId,
+        daoId,
+        treasuryId: daoId,
+        ownerType: 'dao',
+        ownerId: daoId,
+        creatorId: founderId,
+        vaultType: 'dao_treasury',
+        name: `${daoData.name} Treasury`,
+        balance: '0',
+        currency,
+        address: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as any).returning();
+      const chainId = Number(process.env.MULTISIG_CHAIN_ID || '42220');
+      const chainName = chainId === 42220 ? 'celo' : chainId === 1 ? 'ethereum' : String(chainId);
+      [multisig] = await tx.insert(multisigWallets).values({
+        daoId,
+        contractAddress: resolvedAddr,
+        chain: chainName,
+        chainId,
+        requiredSignatures,
+        totalSigners: signers.length,
+        walletStandard: 'chama',
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as any).returning();
+      // The treasury belongs to the DAO and records its deployment state explicitly.
+      // Approvals are application-level until the deployment job has read the contract back
+      // and marked it deployed.
+      await tx.insert(daoTreasuryDeployments).values({
+        daoId,
+        chainId,
+        address: null,
+        status: wantOnchain ? 'deployment_pending' : 'not_deployed',
+        controlType: 'application_approval',
+        requiredSignatures,
+        totalSigners: signers.length,
+        legacyMultisigWalletId: multisig.id,
+        expectedSigners: wantOnchain ? expectedSigners : null,
+        postDeployConfig: wantOnchain ? postDeployConfig : null,
+      } as any);
+      // signerAddress falls back to the user ID until a verified wallet is linked.
+      await tx.insert(multisigSigners).values(signerUsers.map((signer, i) => ({
+        multisigWalletId: multisig.id,
+        signerAddress: (signer.walletVerifiedAt && signer.walletAddress) || signer.id,
+        userId: signer.id,
+        signerIndex: i,
+        role: i === 0 ? 'lead_signer' : 'signer',
+        isActive: true,
+        joinedAt: new Date(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })) as any);
+      return resDao[0];
       });
       logger.info(`DAO DB record created with ${membershipRows.length} memberships: ${dao.id}`);
     } catch (err: any) {
@@ -753,10 +750,8 @@ export async function daoDeployHandler(req: Request, res: Response) {
         logger.warn('DAO insertion failed due to unique constraint', formatErrorMeta(err));
         return res.status(409).json({ error: 'DAO name already exists' });
       }
-      logger.error(
-        `Failed creating DAO record${treasuryAddress ? ` (on-chain treasury ${treasuryAddress} was already deployed and needs attaching)` : ''}`,
-        formatErrorMeta(err)
-      );
+
+      logger.error('Failed creating DAO record', formatErrorMeta(err));
       return res.status(500).json({ error: 'Failed to create DAO' });
     }
 
@@ -772,155 +767,12 @@ export async function daoDeployHandler(req: Request, res: Response) {
       }
     }
 
-    const postDeploySetup: PostDeploySetupReport = {
-      loanFacility: { status: 'skipped' },
-      rewards: { status: 'skipped' },
-    };
-
-    const wantLoanFacility = Boolean(
-      (daoData as any).enableLoanFacility || (daoData as any).loanFacility?.enabled
-    );
-
-    if (wantLoanFacility) {
-      const initialFundingStr =
-        (daoData as any).loanFacility?.initialFunding ||
-        (daoData as any).initialLoanFund ||
-        '0';
-      const initialFunding = Number(initialFundingStr) || 0;
-      const stablecoinAddr = process.env.STABLECOIN_ADDRESS || null;
-
-      if (!stablecoinAddr) {
-        const msg = 'STABLECOIN_ADDRESS not configured; skipping LoanFacility deploy';
-        logger.warn(msg, { daoId: dao.id });
-        postDeploySetup.loanFacility = {
-          status: 'missing_config',
-          missing: ['STABLECOIN_ADDRESS'],
-        };
-      } else if (!treasuryAddress) {
-        const msg =
-          'No deployed ChamaTreasury address yet; skipping LoanFacility deploy until treasury is deployed';
-        logger.warn(msg, { daoId: dao.id });
-        postDeploySetup.loanFacility = {
-          status: 'pending_treasury',
-          reason: msg,
-        };
-      } else {
-        try {
-          const deployer = getChamaTreasuryDeployer();
-          const fundingAtomic = BigInt(Math.round(initialFunding * 1e18));
-          const result = await deployer.deployLoanFacility({
-            chamaName: daoData.name,
-            daoId: dao.id,
-            stablecoin: stablecoinAddr,
-            elderCouncil: treasuryAddress,
-            initialFunding: fundingAtomic,
-          });
-
-          await db.insert(loanFacilities).values({
-            id: uuidv4(),
-            daoId: dao.id,
-            address: result.loanFacilityAddress,
-            stablecoin: stablecoinAddr,
-            elderCouncil: treasuryAddress,
-            fundedAmount: String(initialFunding),
-            metadata: {},
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          } as any);
-
-          logger.info(`LoanFacility deployed: ${result.loanFacilityAddress}`);
-          postDeploySetup.loanFacility = {
-            status: 'deployed',
-            address: result.loanFacilityAddress,
-          };
-        } catch (err) {
-          const errorMessage = err instanceof Error ? err.message : String(err);
-          logger.error('LoanFacility deployment failed', {
-            daoId: dao.id,
-            ...formatErrorMeta(err),
-          });
-          postDeploySetup.loanFacility = {
-            status: 'failed',
-            error: errorMessage,
-          };
-        }
-      }
-    }
-
-    const rewardsManagerAddress =
-      (daoData as any).rewardsManagerAddress || (req.body as any).rewardsManagerAddress;
-    const rewardsInitialFunding = Number(
-      (daoData as any).rewards?.initialFunding ||
-        (req.body as any).rewardsInitialFunding ||
-        0
-    );
-
-    if (rewardsManagerAddress && rewardsInitialFunding > 0) {
-      const rpcUrl = process.env.CELO_RPC_URL || process.env.RPC_URL;
-      const pk = process.env.PLATFORM_PRIVATE_KEY;
-      const missingEnv: string[] = [];
-      if (!rpcUrl) missingEnv.push('CELO_RPC_URL (or RPC_URL)');
-      if (!pk) missingEnv.push('PLATFORM_PRIVATE_KEY');
-
-      if (!isAddress(rewardsManagerAddress)) {
-        postDeploySetup.rewards = {
-          status: 'failed',
-          error: `Invalid rewardsManagerAddress: ${rewardsManagerAddress}`,
-        };
-      } else if (missingEnv.length > 0) {
-        logger.warn('Missing RPC or PLATFORM_PRIVATE_KEY for rewards setup', {
-          daoId: dao.id,
-          missingEnv,
-        });
-        postDeploySetup.rewards = {
-          status: 'missing_config',
-          missing: missingEnv,
-        };
-      } else if (!treasuryAddress) {
-        const msg =
-          'No deployed ChamaTreasury address yet; skipping automatic rewards pull';
-        logger.warn(msg, { daoId: dao.id });
-        postDeploySetup.rewards = {
-          status: 'pending_treasury',
-          reason: msg,
-        };
-      } else {
-        try {
-          const provider = new ethers.JsonRpcProvider(rpcUrl);
-          const wallet = createWalletIfValid(pk!, provider);
-          if (!wallet) {
-            throw new Error(
-              'Invalid PLATFORM_PRIVATE_KEY; cannot perform on-chain reward pull'
-            );
-          }
-
-          const REWARDS_ABI = [
-            'function pullRewardsFrom(address from, uint256 amount) external',
-          ];
-          const contract = new ethers.Contract(rewardsManagerAddress, REWARDS_ABI, wallet);
-          const amountWei = ethers.parseUnits(String(rewardsInitialFunding), 18);
-
-          const tx = await contract.pullRewardsFrom(treasuryAddress, amountWei);
-          const receipt = await tx.wait();
-          const txHash = String(receipt?.hash || receipt?.transactionHash || tx.hash);
-
-          logger.info(`pullRewardsFrom executed tx: ${txHash}`, { daoId: dao.id });
-          postDeploySetup.rewards = {
-            status: 'funded',
-            txHash,
-          };
-        } catch (err) {
-          const errorMessage = err instanceof Error ? err.message : String(err);
-          logger.warn(
-            'Could not pull rewards automatically; ensure multisig approved or call pullRewardsFrom manually',
-            { daoId: dao.id, ...formatErrorMeta(err) }
-          );
-          postDeploySetup.rewards = {
-            status: 'failed',
-            error: errorMessage,
-          };
-        }
-      }
+    // Start the deployment job after the response path is committed. A crash here is safe:
+    // the pending row is picked up again by recovery at the next boot.
+    if (wantOnchain) {
+      setImmediate(() => {
+        runDeployment(dao.id).catch((err) => logger.error('Treasury deployment run failed', formatErrorMeta(err)));
+      });
     }
 
     // ── 9. Respond ──────────────────────────────────────────────────────────
@@ -930,10 +782,11 @@ export async function daoDeployHandler(req: Request, res: Response) {
       daoId: dao.id,
       daoAddress: dao.id,
       vaultId: vault.id,
-      vaultAddress: treasuryAddress || null,
-      treasuryAddress: treasuryAddress || null,
-      treasuryPending: !treasuryAddress,
-      setup: postDeploySetup,
+      vaultAddress: null,
+      treasuryAddress: null,
+      treasuryPending: wantOnchain,
+      treasuryStatus: wantOnchain ? 'deployment_pending' : 'not_deployed',
+      treasuryControl: 'application_approval',
       dao: {
         id: dao.id,
         name: dao.name,

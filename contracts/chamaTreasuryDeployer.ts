@@ -104,6 +104,9 @@ export interface DeployTreasuryParams {
   smallTransferLimit?: bigint; // default: 50 cUSD (50n * 10n**18n)
   smallTransferDelay?: number; // seconds, default: 3600 (1 hour)
   largeTransferDelay?: number; // seconds, default: 86400 (24 hours)
+
+  /** Called with the transaction hash as soon as it is submitted, before waiting for it. */
+  onSubmitted?: (txHash: string) => Promise<void> | void;
 }
 
 export interface DeployTreasuryResult {
@@ -125,7 +128,7 @@ export class ChamaTreasuryDeployer {
   constructor() {
     const rpcUrl = process.env.CELO_RPC_URL;
     const privateKey = process.env.PLATFORM_PRIVATE_KEY;
-    const factoryAddress = process.env.FACTORY_CONTRACT_ADDRESS;
+    const factoryAddress = process.env.FACTORY_CONTRACT_ADDRESS || process.env.CHAMA_FACTORY_CONTRACT_ADDRESS;
     const stablecoinAddress = process.env.STABLECOIN_ADDRESS;
 
     if (!rpcUrl || !privateKey || !factoryAddress || !stablecoinAddress) {
@@ -203,6 +206,7 @@ export class ChamaTreasuryDeployer {
       smallTransferLimit,
       smallTransferDelay,
       largeTransferDelay,
+      onSubmitted,
     } = params;
 
     // -- Validate params --
@@ -274,6 +278,9 @@ export class ChamaTreasuryDeployer {
         daoTypeEnum,
       );
     }
+
+    // Hand the hash to the caller before waiting, so a crash can be recovered from it.
+    if (onSubmitted) await onSubmitted(tx.hash);
 
     const receipt = await tx.wait();
     if (!receipt) throw new Error('Transaction receipt not found');
