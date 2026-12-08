@@ -130,16 +130,24 @@ describe('DAO creation: founder identity', () => {
       // A factory is configured but no RPC is reachable, so the job cannot finish: the record must
       // stay pending and the DAO must not claim an on-chain treasury.
       process.env.CHAMA_FACTORY_CONTRACT_ADDRESS = '0x2222222222222222222222222222222222222222';
+      // Two signers is below the contract's minimum: application approvals only.
+      const f1b = await mkVerified();
+      const e1b = await mkVerified();
+      const r1b = await deploy(f1b, { daoData: { name: `Chama ${uuidv4()}`, daoType: 'community' }, selectedElders: [e1b] });
+      const [d1b] = await db.select().from(daoTreasuryDeployments).where(eq(daoTreasuryDeployments.daoId, r1b.body.daoId));
+      expect(d1b.status).toBe('not_deployed');
+
       const f2 = await mkVerified();
       const e2 = await mkVerified();
-      const r2 = await deploy(f2, { daoData: { name: `Chama ${uuidv4()}`, daoType: 'community' }, selectedElders: [e2] });
+      const e2b = await mkVerified();
+      const r2 = await deploy(f2, { daoData: { name: `Chama ${uuidv4()}`, daoType: 'community' }, selectedElders: [e2, e2b] });
       expect(r2.status).toBe(201);
       expect(r2.body.treasuryAddress).toBeNull();
       expect(r2.body.treasuryStatus).toBe('deployment_pending');
       const [d2] = await db.select().from(daoTreasuryDeployments).where(eq(daoTreasuryDeployments.daoId, r2.body.daoId));
       expect(d2.status).toBe('deployment_pending');
       expect(d2.controlType).toBe('application_approval');
-      expect((d2.expectedSigners as any[]).length).toBe(2);
+      expect((d2.expectedSigners as any[]).length).toBe(3);
 
       // Signers without verified wallets: not eligible.
       const f3 = await makeUser();

@@ -4,7 +4,6 @@ pragma solidity ^0.8.20;
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 
 // Minimal interface for notifying modules (implemented in RotationModule)
@@ -22,34 +21,41 @@ interface IFloatingAPYCalculator {
     function getCurrentAPY() external view returns (uint256);
 }
 
+// Platform-level settings. The platform can change only these values, and the treasury bounds
+// the fee itself. The registry has no power over signers, thresholds, timelocks or funds.
+interface IPlatformRegistry {
+    function feeBps() external view returns (uint256);
+    function feeCollector() external view returns (address);
+    function strategyRegistry() external view returns (address);
+    function apyCalculator() external view returns (address);
+}
+
 /**
- * @title ChamaTreasury
+ * @title ChamaTreasury v2
  * @notice On-chain treasury for informal savings groups (chamas)
  *
- * Design principles:
- * - Configurable multisig: signer requests require the configured threshold of
- *   independent signers, capped at the number of signers other than the proposer
- * - Dual mode: LEDGER_ONLY (manual M-Pesa recording) → LIVE_VAULT (real cUSD)
- * Same contract, same address, same history. Flip mode when M-Pesa→cUSD is live.
- * - Tiered timelock: small transfers fast, large transfers slower
- * - Contribution tracking: per-member KES amounts + pro-rata share calculation
- * - Typed proposals: field added now, enforced in future upgrade (Option B path)
- * - No MTAA dependency: chama treasury uses stablecoin only
+ * Authority model
+ * - There is no deployer role. initialize() runs once from the factory; nothing privileged remains.
+ * - Every privileged change (signers, threshold, timelocks, going live, pause, modules, subscription
+ *   pulls) is an ADMIN proposal: proposed by a signer, confirmed by the threshold of signers,
+ *   executed after the large timelock.
+ * - The platform registry supplies the fee and collector. The treasury caps the fee itself.
  *
- * Deployment flow:
- * 1. Deploy with signers[], requiredSignatures, stablecoin address
- * 2. Starts in LEDGER_ONLY mode — signers record M-Pesa payments manually
- * 3. When M-Pesa→cUSD conversion live: owner calls activateLiveVault()
- * 4. Members deposit cUSD directly, contract holds real funds
+ * Approvals
+ * - A signer's proposal counts as that signer's first approval. Threshold means exactly what it says:
+ *   a proposal needs `threshold` distinct approvals. The threshold is at least 2, so a proposer can
+ *   never execute alone.
+ * - A signer-set epoch invalidates every pending proposal whenever signers or the threshold change,
+ *   or the treasury goes live.
+ * - Proposals expire.
  *
- * Withdrawal flow:
- * 1. Any signer proposes withdrawal (recipient, amount, reason)
- * 2. Required other signers confirm; the submitter never counts toward quorum
- * 3. Timelock expires (small: 1h, large: 24h)
- * 4. Any signer executes
+ * Modes: LEDGER_ONLY (records only, no token movement) then LIVE_VAULT (real stablecoin). The switch
+ * is one way and needs a quorum.
  */
-contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
+contract ChamaTreasury is ReentrancyGuard, Initializable {
     using SafeERC20 for IERC20;
+
+    uint256 public constant VERSION = 2;
 
     // =========================================================================
     // ENUMS
@@ -57,23 +63,40 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
 
     enum TreasuryMode {
         LEDGER_ONLY,  // Manual recording, no real token transfers
-        LIVE_VAULT    // Real cUSD deposits and withdrawals
+        LIVE_VAULT    // Real stablecoin deposits and withdrawals
     }
 
     enum ProposalStatus {
-        PENDING,    // Awaiting confirmations
-        APPROVED,   // Enough confirmations, in timelock
+        PENDING,    // Awaiting approvals
+        APPROVED,   // Enough approvals, in timelock
         EXECUTED,   // Completed
-        CANCELLED   // Cancelled by proposer or majority
+        CANCELLED   // Cancelled
     }
 
-    // Future typed proposals — field exists now, enforced later
     enum ProposalType {
-        WITHDRAWAL,   // Send funds to recipient
-        LOAN,         // Loan to member (tracked separately)
-        INVESTMENT,   // Route to MaonoVault / Amara layer
-        PENALTY,      // Deduct from member contribution record
-        SIGNER_CHANGE // Add/remove signer via multisig
+        WITHDRAWAL,
+        LOAN,
+        INVESTMENT,
+        PENALTY,
+        SIGNER_CHANGE
+    }
+
+    enum ProposalKind {
+        WITHDRAWAL,
+        ADMIN
+    }
+
+    // The complete list of privileged actions. There is no arbitrary calldata.
+    enum AdminAction {
+        ADD_SIGNER,         // target = new signer, text = name
+        REMOVE_SIGNER,      // target = signer to remove
+        SWAP_SIGNER,        // target = old signer, target2 = new signer, text = name
+        SET_THRESHOLD,      // a = new threshold
+        SET_TIMELOCKS,      // a = small limit, b = small delay, c = large delay
+        ACTIVATE_LIVE,      // one way switch to LIVE_VAULT
+        SET_PAUSE,          // a = pause duration in seconds (0 = unpause)
+        SET_APPROVED_MODULE,// target = module, a = 1 approve / 0 revoke
+        SET_SUBSCRIPTION    // target = manager (0 disables), a = cap per pull
     }
 
     // =========================================================================
@@ -81,151 +104,159 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     // =========================================================================
 
     struct Proposal {
-        uint256        strategyId;      // optional: for INVESTMENT proposals
         uint256 id;
-        ProposalType proposalType;  // typed for future use
+        ProposalKind kind;
+        ProposalType proposalType;
         address proposedBy;
         address recipient;
-        uint256 amount;             // in stablecoin units (18 decimals)
+        uint256 amount;             // stablecoin units (18 decimals)
         uint256 amountKES;          // KES display amount (off-chain reference)
-        uint256 loanApyBp;          // for LOAN proposals: APY in basis points
+        uint256 loanApyBp;
+        uint256 strategyId;
         string reason;
         ProposalStatus status;
         uint256 confirmations;
+        uint256 required;           // approvals needed, fixed at creation
         uint256 createdAt;
         uint256 executableAfter;    // timelock expiry
-        bool cancelled;
+        uint256 expiresAt;
+        uint256 epoch;              // signer epoch at creation
+        uint256 cancelVotes;
         mapping(address => bool) confirmedBy;
+        mapping(address => bool) cancelVotedBy;
+    }
+
+    struct AdminPayload {
+        AdminAction action;
+        address target;
+        address target2;
+        uint256 a;
+        uint256 b;
+        uint256 c;
+        string text;
     }
 
     struct ContributionRecord {
-        uint256 totalAmountStable;  // cumulative cUSD (or recorded KES as uint)
-        uint256 totalAmountKES;     // cumulative KES (human reference)
-        uint256 contributionCount;  // number of contributions
-        uint256 lastContribution;   // timestamp
-        uint256 missedCount;        // missed contribution cycles
+        uint256 totalAmountStable;
+        uint256 totalAmountKES;
+        uint256 contributionCount;
+        uint256 lastContribution;
+        uint256 missedCount;
     }
 
     struct SignerInfo {
         address addr;
-        string name;        // human readable e.g. "Jane (Treasurer)"
+        string name;
         uint256 addedAt;
         bool active;
     }
+
+    struct InitParams {
+        string chamaName;
+        string daoId;
+        address[] signers;
+        string[] signerNames;
+        uint256 threshold;
+        address stablecoin;
+        address registry;
+        uint256 smallTransferLimit;
+        uint256 smallTransferDelay;
+        uint256 largeTransferDelay;
+    }
+
+    // =========================================================================
+    // CONSTANTS
+    // =========================================================================
+
+    uint256 public constant MIN_SIGNERS = 3;
+    uint256 public constant MAX_SIGNERS = 10;
+    uint256 public constant MIN_THRESHOLD = 2;
+    /** The treasury never charges more than this, whatever the registry says. */
+    uint256 public constant MAX_FEE_BPS = 100;
+    uint256 public constant MIN_DELAY = 1 hours;
+    uint256 public constant MAX_DELAY = 30 days;
+    uint256 public constant EXPIRY_WINDOW = 7 days;
+    uint256 public constant PAUSE_MAX = 24 hours;      // single signer emergency pause
+    uint256 public constant PAUSE_COOLDOWN = 24 hours; // gap after an emergency pause ends
+    uint256 public constant MAX_QUORUM_PAUSE = 30 days;
+    uint256 public constant SUBSCRIPTION_INTERVAL = 28 days;
 
     // =========================================================================
     // STATE
     // =========================================================================
 
-    // --- Identity ---
     string public chamaName;
-    string public daoId;            // off-chain DAO ID for indexing
-    address public deployer;        // original deployer, limited admin rights
+    string public daoId;
 
-    // --- Mode ---
     TreasuryMode public mode;
-    IERC20 public stablecoin;       // cUSD on Celo
+    IERC20 public stablecoin;
+    IPlatformRegistry public registry;
 
-    // --- Multisig ---
     address[] public signers;
     mapping(address => bool) public isSigner;
     mapping(address => SignerInfo) public signerInfo;
     uint256 public requiredSignatures;
-    uint256 public constant MIN_SIGNERS = 2;
-    uint256 public constant MAX_SIGNERS = 10;
+    /** Bumps on every signer or threshold change and on going live. Pending proposals die with it. */
+    uint256 public signerEpoch;
 
-    // --- Tiered timelock ---
     uint256 public smallTransferLimit;
-    uint256 public smallTransferDelay; // default 1 hour
-    uint256 public largeTransferDelay; // default 24 hours
+    uint256 public smallTransferDelay;
+    uint256 public largeTransferDelay;
 
-    // --- Proposals ---
     uint256 public proposalCount;
-    mapping(uint256 => Proposal) public proposals;
-    mapping(uint256 => uint256) public proposalRequiredApprovals;
-    mapping(uint256 => bool) public proposalExcludesSubmitter;
-    address public strategyRegistry;
-    address public apyCalculator;
-    // Modules (contracts) allowed to create proposals on behalf of external modules
+    mapping(uint256 => Proposal) private proposals;
+    mapping(uint256 => AdminPayload) private adminPayloads;
     mapping(address => bool) public approvedProposers;
 
-    // --- Protocol Fee & Subscriptions ---
-    uint256 public protocolFeeBps = 30; // 0.3%
-    address public platformFeeCollector;
-    address public subscriptionManager;
-    // --- Activation confirmations for switching to LIVE_VAULT (multisig) ---
-    mapping(address => bool) public activationConfirmed;
-    uint256 public activationConfirmationCount;
+    // Pause: while block.timestamp < pausedUntil the treasury is paused.
+    uint256 public pausedUntil;
+    uint256 public emergencyPauseAvailableAt;
 
-    // --- Contributions ---
+    // Opt-in subscription pull, granted by quorum and bounded.
+    address public subscriptionManager;
+    uint256 public subscriptionCap;
+    uint256 public lastSubscriptionPull;
+
     address[] public members;
     mapping(address => bool) public isMember;
     mapping(address => ContributionRecord) public contributions;
-    uint256 public totalContributionsStable;  // sum of all cUSD recorded
-    uint256 public totalContributionsKES;     // sum of all KES recorded
+    uint256 public totalContributionsStable;
+    uint256 public totalContributionsKES;
 
     // =========================================================================
     // EVENTS
     // =========================================================================
 
     event ContributionRecorded(
-        address indexed member,
-        uint256 amountStable,
-        uint256 amountKES,
-        string referenceCode,       // M-Pesa code or tx hash
-        address recordedBy,
-        uint256 timestamp
+        address indexed member, uint256 amountStable, uint256 amountKES,
+        string referenceCode, address recordedBy, uint256 timestamp
     );
-    event ContributionDeposited(
-        address indexed member,
-        uint256 amount,
-        uint256 timestamp
-    );
+    event ContributionDeposited(address indexed member, uint256 amount, uint256 timestamp);
     event ProposalCreated(
-        uint256 indexed proposalId,
-        ProposalType proposalType,
-        address indexed proposedBy,
-        address indexed recipient,
-        uint256 amount,
-        uint256 executableAfter
+        uint256 indexed proposalId, ProposalType proposalType, address indexed proposedBy,
+        address indexed recipient, uint256 amount, uint256 executableAfter
     );
-    event ApprovedProposerUpdated(address indexed proposer, bool approved);
-
-    event ProposalConfirmed(
-        uint256 indexed proposalId,
-        address indexed confirmedBy,
-        uint256 totalConfirmations
+    event AdminProposalCreated(
+        uint256 indexed proposalId, AdminAction action, address indexed proposedBy,
+        address target, address target2, uint256 a, uint256 b, uint256 c
     );
-    event ProposalExecuted(
-        uint256 indexed proposalId,
-        address indexed executedBy,
-        address indexed recipient,
-        uint256 amount
-    );
-    event ProposalCancelled(
-        uint256 indexed proposalId,
-        address indexed cancelledBy
-    );
-    event ConfirmationRevoked(
-        uint256 indexed proposalId,
-        address indexed revokedBy
-    );
+    event ProposalConfirmed(uint256 indexed proposalId, address indexed confirmedBy, uint256 totalConfirmations);
+    event ProposalExecuted(uint256 indexed proposalId, address indexed executedBy, address indexed recipient, uint256 amount);
+    event ProposalCancelled(uint256 indexed proposalId, address indexed cancelledBy);
+    event CancelVoted(uint256 indexed proposalId, address indexed voter, uint256 votes);
+    event ConfirmationRevoked(uint256 indexed proposalId, address indexed revokedBy);
     event SignerAdded(address indexed signer, string name);
     event SignerRemoved(address indexed signer);
+    event SignerSwapped(address indexed oldSigner, address indexed newSigner, string name);
+    event ThresholdUpdated(uint256 newThreshold);
+    event EpochBumped(uint256 newEpoch);
     event MemberAdded(address indexed member);
-
     event ModeActivated(TreasuryMode newMode, uint256 timestamp);
-    event ActivationConfirmed(address indexed signer, uint256 totalConfirmations);
-    event ActivationConfirmationRevoked(address indexed signer, uint256 totalConfirmations);
-    event TimelockUpdated(
-        uint256 smallLimit,
-        uint256 smallDelay,
-        uint256 largeDelay
-    );
-    event MissedContribution(
-        address indexed member,
-        uint256 cycleTimestamp
-    );
+    event TimelockUpdated(uint256 smallLimit, uint256 smallDelay, uint256 largeDelay);
+    event PausedUntil(uint256 until, address indexed by);
+    event ApprovedProposerUpdated(address indexed proposer, bool approved);
+    event SubscriptionConfigured(address indexed manager, uint256 capPerPull);
+    event MissedContribution(address indexed member, uint256 cycleTimestamp);
 
     // =========================================================================
     // ERRORS
@@ -234,17 +265,18 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     error NotSigner();
     error NotMember();
     error AlreadySigner();
-    error AlreadyMember();
     error InvalidSignerCount();
     error InvalidThreshold();
     error ProposalNotFound();
-    error ProposalNotPending();
     error ProposalNotApproved();
     error ProposalAlreadyExecuted();
     error ProposalCancelledError();
+    error ProposalExpired();
+    error StaleProposal();
     error AlreadyConfirmed();
-    error SubmitterCannotConfirm();
     error NotConfirmed();
+    error AlreadyVoted();
+    error NotProposalKind();
     error TimelockNotExpired(uint256 executableAfter);
     error InsufficientConfirmations(uint256 have, uint256 need);
     error InsufficientVaultBalance(uint256 available, uint256 requested);
@@ -253,12 +285,14 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     error ZeroAmount();
     error ZeroAddress();
     error StrategyNotActive();
-    error InvalidThresholdValue();
-    error CannotRemoveSelf();
-    error BelowMinSigners();
-    error TransferFailed();
     error NamesLengthMismatch();
     error DuplicateSigner();
+    error InvalidDelay();
+    error InvalidAdminAction();
+    error TreasuryPaused();
+    error PauseNotAvailable();
+    error NotSubscriptionManager();
+    error SubscriptionNotAllowed();
 
     // =========================================================================
     // MODIFIERS
@@ -266,11 +300,6 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
 
     modifier onlySigner() {
         if (!isSigner[msg.sender]) revert NotSigner();
-        _;
-    }
-
-    modifier onlyDeployer() {
-        require(msg.sender == deployer, "Only deployer");
         _;
     }
 
@@ -284,113 +313,47 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         _;
     }
 
+    modifier whenNotPaused() {
+        if (block.timestamp < pausedUntil) revert TreasuryPaused();
+        _;
+    }
+
     // =========================================================================
-    // CONSTRUCTOR
+    // INITIALIZATION (runs once, from the factory)
     // =========================================================================
 
     constructor() {
         _disableInitializers();
     }
 
-    function initialize(
-        string calldata _chamaName,
-        string calldata _daoId,
-        address[] calldata _signers,
-        string[] calldata _signerNames,
-        uint256 _requiredSignatures,
-        address _stablecoin,
-        uint256 _smallTransferLimit,
-        address _deployer
-    ) external initializer {
-        if (_signers.length < MIN_SIGNERS || _signers.length > MAX_SIGNERS)
-            revert InvalidSignerCount();
-        if (_requiredSignatures < 2 || _requiredSignatures > _signers.length)
-            revert InvalidThreshold();
-        if (_stablecoin == address(0) || _deployer == address(0)) revert ZeroAddress();
-        if (_signerNames.length != _signers.length) revert NamesLengthMismatch();
+    function initialize(InitParams calldata p) external initializer {
+        uint256 n = p.signers.length;
+        if (n < MIN_SIGNERS || n > MAX_SIGNERS) revert InvalidSignerCount();
+        if (p.threshold < MIN_THRESHOLD || p.threshold > n) revert InvalidThreshold();
+        if (p.stablecoin == address(0) || p.registry == address(0)) revert ZeroAddress();
+        if (p.signerNames.length != n) revert NamesLengthMismatch();
+        _checkDelays(p.smallTransferDelay, p.largeTransferDelay);
 
-        chamaName = _chamaName;
-        daoId = _daoId;
-        deployer = _deployer;
-        stablecoin = IERC20(_stablecoin);
-        requiredSignatures = _requiredSignatures;
+        chamaName = p.chamaName;
+        daoId = p.daoId;
+        stablecoin = IERC20(p.stablecoin);
+        registry = IPlatformRegistry(p.registry);
+        requiredSignatures = p.threshold;
+        smallTransferLimit = p.smallTransferLimit;
+        smallTransferDelay = p.smallTransferDelay;
+        largeTransferDelay = p.largeTransferDelay;
 
-        smallTransferLimit = _smallTransferLimit;
-        smallTransferDelay = 1 hours;
-        largeTransferDelay = 24 hours;
-
-        for (uint256 i = 0; i < _signers.length; i++) {
-            address s = _signers[i];
+        for (uint256 i = 0; i < n; i++) {
+            address s = p.signers[i];
             if (s == address(0)) revert ZeroAddress();
-
-            for (uint256 j = i + 1; j < _signers.length; j++) {
-                if (_signers[j] == s) revert DuplicateSigner();
-            }
-
-            signers.push(s);
-            isSigner[s] = true;
-            signerInfo[s] = SignerInfo({
-                addr: s,
-                name: _signerNames[i],
-                addedAt: block.timestamp,
-                active: true
-            });
-
-            if (!isMember[s]) {
-                members.push(s);
-                isMember[s] = true;
-                emit MemberAdded(s);
-            }
-
-            emit SignerAdded(s, _signerNames[i]);
+            if (isSigner[s]) revert DuplicateSigner();
+            _addSigner(s, p.signerNames[i]);
         }
-
         mode = TreasuryMode.LEDGER_ONLY;
     }
 
     // =========================================================================
-    // MODE MANAGEMENT
-    // =========================================================================
-
-    function activateLiveVault() external onlyDeployer {
-        if (mode == TreasuryMode.LIVE_VAULT) revert AlreadyInLiveMode();
-        mode = TreasuryMode.LIVE_VAULT;
-        emit ModeActivated(TreasuryMode.LIVE_VAULT, block.timestamp);
-        _resetActivationConfirmations();
-    }
-
-    function confirmActivateLiveVault() external onlySigner {
-        if (mode == TreasuryMode.LIVE_VAULT) revert AlreadyInLiveMode();
-        if (activationConfirmed[msg.sender]) revert AlreadyConfirmed();
-
-        activationConfirmed[msg.sender] = true;
-        activationConfirmationCount++;
-
-        emit ActivationConfirmed(msg.sender, activationConfirmationCount);
-        if (activationConfirmationCount >= requiredSignatures) {
-            mode = TreasuryMode.LIVE_VAULT;
-            emit ModeActivated(TreasuryMode.LIVE_VAULT, block.timestamp);
-            _resetActivationConfirmations();
-        }
-    }
-
-    function revokeActivateConfirmation() external onlySigner {
-        if (!activationConfirmed[msg.sender]) revert NotConfirmed();
-        activationConfirmed[msg.sender] = false;
-        activationConfirmationCount--;
-
-        emit ActivationConfirmationRevoked(msg.sender, activationConfirmationCount);
-    }
-
-    function _resetActivationConfirmations() internal {
-        for (uint256 i = 0; i < signers.length; i++) {
-            activationConfirmed[signers[i]] = false;
-        }
-        activationConfirmationCount = 0;
-    }
-
-    // =========================================================================
-    // CONTRIBUTION RECORDING (LEDGER_ONLY mode)
+    // CONTRIBUTION RECORDING (LEDGER_ONLY mode only)
     // =========================================================================
 
     function recordContribution(
@@ -399,14 +362,13 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         uint256 amountStable,
         string calldata referenceCode
     ) external onlySigner {
+        // In live mode the books come from real deposits. A signer recording numbers by hand would
+        // distort every member's share.
+        if (mode != TreasuryMode.LEDGER_ONLY) revert WrongMode(TreasuryMode.LEDGER_ONLY);
         if (amountKES == 0) revert ZeroAmount();
         if (member == address(0)) revert ZeroAddress();
 
-        if (!isMember[member]) {
-            members.push(member);
-            isMember[member] = true;
-            emit MemberAdded(member);
-        }
+        _ensureMember(member);
 
         ContributionRecord storage record = contributions[member];
         record.totalAmountKES += amountKES;
@@ -416,14 +378,7 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
 
         totalContributionsKES += amountKES;
         totalContributionsStable += amountStable;
-        emit ContributionRecorded(
-            member,
-            amountStable,
-            amountKES,
-            referenceCode,
-            msg.sender,
-            block.timestamp
-        );
+        emit ContributionRecorded(member, amountStable, amountKES, referenceCode, msg.sender, block.timestamp);
     }
 
     function recordMissedContribution(address member) external onlySigner {
@@ -438,54 +393,49 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
 
     function deposit(uint256 amount) external nonReentrant inLiveMode whenNotPaused {
         if (amount == 0) revert ZeroAmount();
-        if (!isMember[msg.sender]) {
-            members.push(msg.sender);
-            isMember[msg.sender] = true;
-            emit MemberAdded(msg.sender);
-        }
+        _ensureMember(msg.sender);
 
-        uint256 feeAmount = (amount * protocolFeeBps) / 10000;
+        uint256 feeAmount = _feeOn(amount);
         uint256 netAmount = amount - feeAmount;
 
         stablecoin.safeTransferFrom(msg.sender, address(this), amount);
-        if (feeAmount > 0) {
-            _routeProtocolFee(feeAmount);
-        }
+        if (feeAmount > 0) _routeFee(feeAmount);
 
         ContributionRecord storage record = contributions[msg.sender];
         record.totalAmountStable += netAmount;
         record.contributionCount++;
         record.lastContribution = block.timestamp;
-
         totalContributionsStable += netAmount;
 
         emit ContributionDeposited(msg.sender, amount, block.timestamp);
     }
 
-    function _routeProtocolFee(uint256 feeAmount) internal {
-        if (feeAmount == 0 || platformFeeCollector == address(0)) return;
-        stablecoin.safeTransfer(platformFeeCollector, feeAmount);
-    }
-
     // =========================================================================
-    // LAYER 3 SUBSCRIPTIONS
+    // SUBSCRIPTION PULL (opt-in, bounded)
     // =========================================================================
 
     /**
-     * @notice Called by DAOSubscriptionManager to pull the monthly subscription fee
-     * @param amount The fee to deduct from the DAO's treasury
+     * @notice Pull a platform subscription fee. Disabled until a quorum grants it with
+     *         SET_SUBSCRIPTION, and then limited to the granted cap, once per interval.
      */
-    function paySubscription(uint256 amount) external nonReentrant {
-        if (msg.sender != subscriptionManager) revert("Not subscription manager");
-        if (amount == 0 || platformFeeCollector == address(0)) return;
-        
-        stablecoin.safeTransfer(platformFeeCollector, amount);
+    function paySubscription(uint256 amount) external nonReentrant inLiveMode whenNotPaused {
+        if (subscriptionManager == address(0) || msg.sender != subscriptionManager) revert NotSubscriptionManager();
+        if (amount == 0) return;
+        if (amount > subscriptionCap) revert SubscriptionNotAllowed();
+        if (lastSubscriptionPull != 0 && block.timestamp < lastSubscriptionPull + SUBSCRIPTION_INTERVAL)
+            revert SubscriptionNotAllowed();
+        address collector = _collector();
+        if (collector == address(0)) return;
+
+        lastSubscriptionPull = block.timestamp;
+        stablecoin.safeTransfer(collector, amount);
     }
 
     // =========================================================================
-    // PROPOSAL SYSTEM
+    // WITHDRAWAL PROPOSALS
     // =========================================================================
 
+    /// @notice A signer's proposal counts as that signer's first approval.
     function proposeWithdrawal(
         address recipient,
         uint256 amount,
@@ -494,68 +444,15 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         ProposalType proposalType,
         uint256 strategyId
     ) external onlySigner returns (uint256 proposalId) {
-        if (recipient == address(0)) revert ZeroAddress();
-        if (amount == 0) revert ZeroAmount();
-
-        if (mode == TreasuryMode.LIVE_VAULT) {
-            uint256 balance = stablecoin.balanceOf(address(this));
-            if (balance < amount) revert InsufficientVaultBalance(balance, amount);
-        }
-
-        // If this is an investment proposal, ensure registry approves it
-        if (proposalType == ProposalType.INVESTMENT) {
-            if (strategyRegistry == address(0)) revert ZeroAddress();
-            if (!IStrategyRegistry(strategyRegistry).isStrategyActive(strategyId)) revert StrategyNotActive();
-        }
-
-        uint256 delay = amount <= smallTransferLimit
-            ? smallTransferDelay
-            : largeTransferDelay;
-
-        proposalId = proposalCount++;
+        proposalId = _createWithdrawal(recipient, amount, amountKES, reason, proposalType, strategyId, msg.sender);
         Proposal storage p = proposals[proposalId];
-        p.strategyId = strategyId;
-        // attach current loan APY if this is a LOAN proposal
-        if (proposalType == ProposalType.LOAN && apyCalculator != address(0)) {
-            try IFloatingAPYCalculator(apyCalculator).getCurrentAPY() returns (uint256 apy) {
-                p.loanApyBp = apy;
-            } catch {
-                p.loanApyBp = 0;
-            }
-        } else {
-            p.loanApyBp = 0;
-        }
-        p.id = proposalId;
-        p.proposalType = proposalType;
-        p.proposedBy = msg.sender;
-        p.recipient = recipient;
-        p.amount = amount;
-        p.amountKES = amountKES;
-        p.reason = reason;
-        p.status = ProposalStatus.PENDING;
-        p.confirmations = 0;
-        p.createdAt = block.timestamp;
-        p.executableAfter = block.timestamp + delay;
-        proposalRequiredApprovals[proposalId] = requiredSignatures < signers.length
-            ? requiredSignatures
-            : signers.length - 1;
-        proposalExcludesSubmitter[proposalId] = true;
-
-        if (p.confirmations >= proposalRequiredApprovals[proposalId]) {
-            p.status = ProposalStatus.APPROVED;
-        }
-
-        emit ProposalCreated(
-            proposalId,
-            proposalType,
-            msg.sender,
-            recipient,
-            amount,
-            p.executableAfter
-        );
-        return proposalId;
+        p.confirmedBy[msg.sender] = true;
+        p.confirmations = 1;
+        emit ProposalConfirmed(proposalId, msg.sender, 1);
     }
 
+    /// @notice Approved modules (e.g. the rotation module) can propose. They carry no approval of
+    ///         their own: the full threshold of signers is needed.
     function proposeWithdrawalByModule(
         address recipient,
         uint256 amount,
@@ -565,122 +462,208 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         uint256 strategyId
     ) external returns (uint256 proposalId) {
         if (!approvedProposers[msg.sender]) revert NotSigner();
+        if (proposalTypeType > uint8(ProposalType.SIGNER_CHANGE)) revert InvalidAdminAction();
+        return _createWithdrawal(
+            recipient, amount, amountKES, reason, ProposalType(proposalTypeType), strategyId, msg.sender
+        );
+    }
+
+    function _createWithdrawal(
+        address recipient,
+        uint256 amount,
+        uint256 amountKES,
+        string calldata reason,
+        ProposalType proposalType,
+        uint256 strategyId,
+        address proposer
+    ) internal returns (uint256 proposalId) {
         if (recipient == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
+
         if (mode == TreasuryMode.LIVE_VAULT) {
             uint256 balance = stablecoin.balanceOf(address(this));
             if (balance < amount) revert InsufficientVaultBalance(balance, amount);
         }
 
-        // If this is an investment proposal, ensure registry approves it
-        if (ProposalType(proposalTypeType) == ProposalType.INVESTMENT) {
-            if (strategyRegistry == address(0)) revert ZeroAddress();
-            if (!IStrategyRegistry(strategyRegistry).isStrategyActive(strategyId)) revert StrategyNotActive();
+        if (proposalType == ProposalType.INVESTMENT) {
+            address sr = _strategyRegistry();
+            if (sr == address(0)) revert ZeroAddress();
+            if (!IStrategyRegistry(sr).isStrategyActive(strategyId)) revert StrategyNotActive();
         }
 
-        uint256 delay = amount <= smallTransferLimit
-            ? smallTransferDelay
-            : largeTransferDelay;
+        uint256 delay = amount <= smallTransferLimit ? smallTransferDelay : largeTransferDelay;
 
         proposalId = proposalCount++;
         Proposal storage p = proposals[proposalId];
-        p.strategyId = strategyId;
-        if (ProposalType(proposalTypeType) == ProposalType.LOAN && apyCalculator != address(0)) {
-            try IFloatingAPYCalculator(apyCalculator).getCurrentAPY() returns (uint256 apy) {
-                p.loanApyBp = apy;
-            } catch {
-                p.loanApyBp = 0;
-            }
-        } else {
-            p.loanApyBp = 0;
-        }
         p.id = proposalId;
-        p.proposalType = ProposalType(proposalTypeType);
-        p.proposedBy = msg.sender; 
+        p.kind = ProposalKind.WITHDRAWAL;
+        p.proposalType = proposalType;
+        p.proposedBy = proposer;
         p.recipient = recipient;
         p.amount = amount;
         p.amountKES = amountKES;
+        p.strategyId = strategyId;
         p.reason = reason;
         p.status = ProposalStatus.PENDING;
-        p.confirmations = 0;
+        p.required = requiredSignatures;
         p.createdAt = block.timestamp;
         p.executableAfter = block.timestamp + delay;
-        proposalRequiredApprovals[proposalId] = requiredSignatures;
-        emit ProposalCreated(
-            proposalId,
-            p.proposalType,
-            msg.sender,
-            recipient,
-            amount,
-            p.executableAfter
-        );
-        return proposalId;
-    }
+        p.expiresAt = p.executableAfter + EXPIRY_WINDOW;
+        p.epoch = signerEpoch;
 
-    function setApprovedProposer(address proposer, bool approved) external onlyDeployer {
-        approvedProposers[proposer] = approved;
-        emit ApprovedProposerUpdated(proposer, approved);
-    }
-
-    // --- Strategy Registry Integration ---
-    function setRegistry(address _registry) external onlyDeployer {
-        if (_registry == address(0)) revert ZeroAddress();
-        strategyRegistry = _registry;
-    }
-
-    function setApyCalculator(address _calculator) external onlyDeployer {
-        if (_calculator == address(0)) revert ZeroAddress();
-        apyCalculator = _calculator;
-    }
-
-    function setPlatformWallets(address _collector, address _subManager) external onlyDeployer {
-        platformFeeCollector = _collector;
-        subscriptionManager = _subManager;
-    }
-
-    function setProtocolFeeBps(uint256 _bps) external onlyDeployer {
-        require(_bps <= 1000, "Fee too high"); // max 10%
-        protocolFeeBps = _bps;
-    }
-
-    function confirmProposal(uint256 proposalId)
-        external
-        onlySigner
-        proposalExists(proposalId)
-    {
-        Proposal storage p = proposals[proposalId];
-        if (p.cancelled) revert ProposalCancelledError();
-        if (p.status == ProposalStatus.EXECUTED) revert ProposalAlreadyExecuted();
-        if (proposalExcludesSubmitter[proposalId] && msg.sender == p.proposedBy) {
-            revert SubmitterCannotConfirm();
+        if (proposalType == ProposalType.LOAN) {
+            address calc = _apyCalculator();
+            if (calc != address(0)) {
+                try IFloatingAPYCalculator(calc).getCurrentAPY() returns (uint256 apy) {
+                    p.loanApyBp = apy;
+                } catch {}
+            }
         }
+
+        emit ProposalCreated(proposalId, proposalType, proposer, recipient, amount, p.executableAfter);
+    }
+
+    // =========================================================================
+    // ADMIN PROPOSALS (every privileged change goes through here)
+    // =========================================================================
+
+    function proposeAdmin(
+        AdminAction action,
+        address target,
+        address target2,
+        uint256 a,
+        uint256 b,
+        uint256 c,
+        string calldata text
+    ) external onlySigner returns (uint256 proposalId) {
+        _validateAdmin(action, target, target2, a, b, c);
+
+        proposalId = proposalCount++;
+        Proposal storage p = proposals[proposalId];
+        p.id = proposalId;
+        p.kind = ProposalKind.ADMIN;
+        p.proposedBy = msg.sender;
+        p.reason = text;
+        p.status = ProposalStatus.PENDING;
+        p.required = requiredSignatures;
+        p.createdAt = block.timestamp;
+        p.executableAfter = block.timestamp + largeTransferDelay;
+        p.expiresAt = p.executableAfter + EXPIRY_WINDOW;
+        p.epoch = signerEpoch;
+        p.confirmedBy[msg.sender] = true;
+        p.confirmations = 1;
+
+        adminPayloads[proposalId] = AdminPayload(action, target, target2, a, b, c, text);
+
+        emit AdminProposalCreated(proposalId, action, msg.sender, target, target2, a, b, c);
+        emit ProposalConfirmed(proposalId, msg.sender, 1);
+    }
+
+    function _validateAdmin(AdminAction action, address target, address target2, uint256 a, uint256 b, uint256 c)
+        internal
+        view
+    {
+        uint256 n = signers.length;
+        if (action == AdminAction.ADD_SIGNER) {
+            if (target == address(0)) revert ZeroAddress();
+            if (isSigner[target]) revert AlreadySigner();
+            if (n >= MAX_SIGNERS) revert InvalidSignerCount();
+        } else if (action == AdminAction.REMOVE_SIGNER) {
+            if (!isSigner[target]) revert NotSigner();
+            if (n - 1 < MIN_SIGNERS) revert InvalidSignerCount();
+            if (requiredSignatures > n - 1) revert InvalidThreshold();
+        } else if (action == AdminAction.SWAP_SIGNER) {
+            if (!isSigner[target]) revert NotSigner();
+            if (target2 == address(0)) revert ZeroAddress();
+            if (isSigner[target2]) revert AlreadySigner();
+        } else if (action == AdminAction.SET_THRESHOLD) {
+            if (a < MIN_THRESHOLD || a > n) revert InvalidThreshold();
+        } else if (action == AdminAction.SET_TIMELOCKS) {
+            _checkDelays(b, c); // the small limit has no bounds of its own
+        } else if (action == AdminAction.ACTIVATE_LIVE) {
+            if (mode == TreasuryMode.LIVE_VAULT) revert AlreadyInLiveMode();
+        } else if (action == AdminAction.SET_PAUSE) {
+            if (a > MAX_QUORUM_PAUSE) revert InvalidDelay();
+        } else if (action == AdminAction.SET_APPROVED_MODULE) {
+            if (target == address(0)) revert ZeroAddress();
+            if (a > 1) revert InvalidAdminAction();
+        } else if (action == AdminAction.SET_SUBSCRIPTION) {
+            if (target != address(0) && a == 0) revert InvalidAdminAction();
+        } else {
+            revert InvalidAdminAction();
+        }
+    }
+
+    function _executeAdmin(uint256 proposalId) internal {
+        AdminPayload storage x = adminPayloads[proposalId];
+        _validateAdmin(x.action, x.target, x.target2, x.a, x.b, x.c);
+
+        if (x.action == AdminAction.ADD_SIGNER) {
+            _addSigner(x.target, x.text);
+            _bumpEpoch();
+        } else if (x.action == AdminAction.REMOVE_SIGNER) {
+            _removeSigner(x.target);
+            emit SignerRemoved(x.target);
+            _bumpEpoch();
+        } else if (x.action == AdminAction.SWAP_SIGNER) {
+            _removeSigner(x.target);
+            _addSigner(x.target2, x.text);
+            emit SignerSwapped(x.target, x.target2, x.text);
+            _bumpEpoch();
+        } else if (x.action == AdminAction.SET_THRESHOLD) {
+            requiredSignatures = x.a;
+            emit ThresholdUpdated(x.a);
+            _bumpEpoch();
+        } else if (x.action == AdminAction.SET_TIMELOCKS) {
+            smallTransferLimit = x.a;
+            smallTransferDelay = x.b;
+            largeTransferDelay = x.c;
+            emit TimelockUpdated(x.a, x.b, x.c);
+        } else if (x.action == AdminAction.ACTIVATE_LIVE) {
+            mode = TreasuryMode.LIVE_VAULT;
+            emit ModeActivated(TreasuryMode.LIVE_VAULT, block.timestamp);
+            // Anything created while recording only must not settle in live mode.
+            _bumpEpoch();
+        } else if (x.action == AdminAction.SET_PAUSE) {
+            pausedUntil = x.a == 0 ? 0 : block.timestamp + x.a;
+            emit PausedUntil(pausedUntil, msg.sender);
+        } else if (x.action == AdminAction.SET_APPROVED_MODULE) {
+            approvedProposers[x.target] = x.a == 1;
+            emit ApprovedProposerUpdated(x.target, x.a == 1);
+        } else if (x.action == AdminAction.SET_SUBSCRIPTION) {
+            subscriptionManager = x.target;
+            subscriptionCap = x.target == address(0) ? 0 : x.a;
+            emit SubscriptionConfigured(x.target, subscriptionCap);
+        }
+    }
+
+    // =========================================================================
+    // CONFIRM / REVOKE / EXECUTE / CANCEL
+    // =========================================================================
+
+    function confirmProposal(uint256 proposalId) external onlySigner proposalExists(proposalId) {
+        Proposal storage p = proposals[proposalId];
+        _requireLive(p);
         if (p.confirmedBy[msg.sender]) revert AlreadyConfirmed();
 
         p.confirmedBy[msg.sender] = true;
         p.confirmations++;
         emit ProposalConfirmed(proposalId, msg.sender, p.confirmations);
 
-        if (p.confirmations >= proposalRequiredApprovals[proposalId]) {
-            p.status = ProposalStatus.APPROVED;
-        }
+        if (p.confirmations >= p.required) p.status = ProposalStatus.APPROVED;
     }
 
-    function revokeConfirmation(uint256 proposalId)
-        external
-        onlySigner
-        proposalExists(proposalId)
-    {
+    function revokeConfirmation(uint256 proposalId) external onlySigner proposalExists(proposalId) {
         Proposal storage p = proposals[proposalId];
         if (p.status == ProposalStatus.EXECUTED) revert ProposalAlreadyExecuted();
+        if (p.status == ProposalStatus.CANCELLED) revert ProposalCancelledError();
         if (!p.confirmedBy[msg.sender]) revert NotConfirmed();
 
         p.confirmedBy[msg.sender] = false;
         p.confirmations--;
-        if (p.status == ProposalStatus.APPROVED &&
-            p.confirmations < proposalRequiredApprovals[proposalId]) {
+        if (p.status == ProposalStatus.APPROVED && p.confirmations < p.required) {
             p.status = ProposalStatus.PENDING;
         }
-
         emit ConfirmationRevoked(proposalId, msg.sender);
     }
 
@@ -691,137 +674,179 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         proposalExists(proposalId)
     {
         Proposal storage p = proposals[proposalId];
+        _requireLive(p);
+        if (p.status != ProposalStatus.APPROVED) revert InsufficientConfirmations(p.confirmations, p.required);
+        if (block.timestamp < p.executableAfter) revert TimelockNotExpired(p.executableAfter);
 
-        if (p.cancelled) revert ProposalCancelledError();
-        if (p.status == ProposalStatus.EXECUTED) revert ProposalAlreadyExecuted();
-        if (p.status != ProposalStatus.APPROVED)
-            revert InsufficientConfirmations(p.confirmations, proposalRequiredApprovals[proposalId]);
-        if (block.timestamp < p.executableAfter)
-            revert TimelockNotExpired(p.executableAfter);
-        
         p.status = ProposalStatus.EXECUTED;
 
+        if (p.kind == ProposalKind.ADMIN) {
+            _executeAdmin(proposalId);
+            emit ProposalExecuted(proposalId, msg.sender, address(0), 0);
+            return;
+        }
+
+        if (block.timestamp < pausedUntil) revert TreasuryPaused();
+
         if (mode == TreasuryMode.LIVE_VAULT) {
-            uint256 feeAmount = (p.amount * protocolFeeBps) / 10000;
+            uint256 feeAmount = _feeOn(p.amount);
             uint256 netAmount = p.amount - feeAmount;
 
             uint256 balance = stablecoin.balanceOf(address(this));
-            if (balance < p.amount)
-                revert InsufficientVaultBalance(balance, p.amount);
-                
-            stablecoin.safeTransfer(p.recipient, netAmount);
-            if (feeAmount > 0) {
-                _routeProtocolFee(feeAmount);
-            }
+            if (balance < p.amount) revert InsufficientVaultBalance(balance, p.amount);
 
-            if (p.proposedBy != address(0)) {
+            stablecoin.safeTransfer(p.recipient, netAmount);
+            if (feeAmount > 0) _routeFee(feeAmount);
+
+            if (approvedProposers[p.proposedBy] && p.proposedBy.code.length > 0) {
                 try IRotationModule(p.proposedBy).onTreasuryProposalExecuted(proposalId, p.recipient, p.amount) {
-                } catch {
-                    // ignore
-                }
+                } catch {}
             }
         }
 
         emit ProposalExecuted(proposalId, msg.sender, p.recipient, p.amount);
     }
 
-    function cancelProposal(uint256 proposalId)
-        external
-        onlySigner
-        proposalExists(proposalId)
-    {
+    /**
+     * @notice The proposer can cancel their own proposal. Any other signer registers a cancel vote;
+     *         the proposal is cancelled when the votes reach the proposal's threshold. A proposal
+     *         that can no longer execute (stale or expired) can be cleared by any signer.
+     */
+    function cancelProposal(uint256 proposalId) external onlySigner proposalExists(proposalId) {
         Proposal storage p = proposals[proposalId];
         if (p.status == ProposalStatus.EXECUTED) revert ProposalAlreadyExecuted();
-        if (p.cancelled) revert ProposalCancelledError();
-        require(
-            msg.sender == p.proposedBy || p.status == ProposalStatus.PENDING,
-            "Only proposer can cancel approved proposals"
-        );
-        p.cancelled = true;
-        p.status = ProposalStatus.CANCELLED;
+        if (p.status == ProposalStatus.CANCELLED) revert ProposalCancelledError();
 
-        emit ProposalCancelled(proposalId, msg.sender);
-    }
-
-    // =========================================================================
-    // SIGNER MANAGEMENT (via multisig)
-    // =========================================================================
-
-    function addSigner(address newSigner, string calldata name)
-        external
-        onlyDeployer
-    {
-        if (newSigner == address(0)) revert ZeroAddress();
-        if (isSigner[newSigner]) revert AlreadySigner();
-        if (signers.length >= MAX_SIGNERS) revert InvalidSignerCount();
-
-        signers.push(newSigner);
-        isSigner[newSigner] = true;
-        signerInfo[newSigner] = SignerInfo({
-            addr: newSigner,
-            name: name,
-            addedAt: block.timestamp,
-            active: true
-        });
-        if (!isMember[newSigner]) {
-            members.push(newSigner);
-            isMember[newSigner] = true;
-            emit MemberAdded(newSigner);
+        bool dead = p.epoch != signerEpoch || block.timestamp > p.expiresAt;
+        if (dead || msg.sender == p.proposedBy) {
+            p.status = ProposalStatus.CANCELLED;
+            emit ProposalCancelled(proposalId, msg.sender);
+            return;
         }
 
-        emit SignerAdded(newSigner, name);
+        if (p.cancelVotedBy[msg.sender]) revert AlreadyVoted();
+        p.cancelVotedBy[msg.sender] = true;
+        p.cancelVotes++;
+        emit CancelVoted(proposalId, msg.sender, p.cancelVotes);
+
+        if (p.cancelVotes >= p.required) {
+            p.status = ProposalStatus.CANCELLED;
+            emit ProposalCancelled(proposalId, msg.sender);
+        }
     }
 
-    function removeSigner(address signer) external onlyDeployer {
-        if (signer == msg.sender) revert CannotRemoveSelf();
-        if (!isSigner[signer]) revert NotSigner();
-        if (signers.length - 1 < MIN_SIGNERS) revert BelowMinSigners();
+    function _requireLive(Proposal storage p) internal view {
+        if (p.status == ProposalStatus.CANCELLED) revert ProposalCancelledError();
+        if (p.status == ProposalStatus.EXECUTED) revert ProposalAlreadyExecuted();
+        if (p.epoch != signerEpoch) revert StaleProposal();
+        if (block.timestamp > p.expiresAt) revert ProposalExpired();
+    }
 
-        isSigner[signer] = false;
-        signerInfo[signer].active = false;
-        for (uint256 i = 0; i < signers.length; i++) {
-            if (signers[i] == signer) {
-                signers[i] = signers[signers.length - 1];
+    // =========================================================================
+    // EMERGENCY PAUSE
+    // =========================================================================
+
+    /**
+     * @notice Any signer can pause for at most PAUSE_MAX, then must wait PAUSE_COOLDOWN before
+     *         pausing again. Longer or earlier-ended pauses are quorum decisions (SET_PAUSE).
+     */
+    function emergencyPause() external onlySigner {
+        if (block.timestamp < pausedUntil || block.timestamp < emergencyPauseAvailableAt) revert PauseNotAvailable();
+        pausedUntil = block.timestamp + PAUSE_MAX;
+        emergencyPauseAvailableAt = pausedUntil + PAUSE_COOLDOWN;
+        emit PausedUntil(pausedUntil, msg.sender);
+    }
+
+    function paused() external view returns (bool) {
+        return block.timestamp < pausedUntil;
+    }
+
+    // =========================================================================
+    // INTERNALS
+    // =========================================================================
+
+    function _checkDelays(uint256 smallDelay, uint256 largeDelay) internal pure {
+        if (smallDelay < MIN_DELAY || largeDelay < smallDelay || largeDelay > MAX_DELAY) revert InvalidDelay();
+    }
+
+    function _bumpEpoch() internal {
+        signerEpoch++;
+        emit EpochBumped(signerEpoch);
+    }
+
+    function _ensureMember(address who) internal {
+        if (!isMember[who]) {
+            members.push(who);
+            isMember[who] = true;
+            emit MemberAdded(who);
+        }
+    }
+
+    function _addSigner(address s, string memory name) internal {
+        signers.push(s);
+        isSigner[s] = true;
+        signerInfo[s] = SignerInfo({ addr: s, name: name, addedAt: block.timestamp, active: true });
+        _ensureMember(s);
+        emit SignerAdded(s, name);
+    }
+
+    function _removeSigner(address s) internal {
+        isSigner[s] = false;
+        signerInfo[s].active = false;
+        uint256 len = signers.length;
+        for (uint256 i = 0; i < len; i++) {
+            if (signers[i] == s) {
+                signers[i] = signers[len - 1];
                 signers.pop();
                 break;
             }
         }
+    }
 
-        if (requiredSignatures > signers.length) {
-            requiredSignatures = signers.length;
+    // --- Registry reads. A failing registry must never block the DAO's own money. ---
+
+    function _feeBps() internal view returns (uint256 bps) {
+        try registry.feeBps() returns (uint256 v) {
+            bps = v > MAX_FEE_BPS ? MAX_FEE_BPS : v;
+        } catch {
+            bps = 0;
         }
-
-        emit SignerRemoved(signer);
     }
 
-    function updateThreshold(uint256 newThreshold) external onlyDeployer {
-        if (newThreshold < 2 || newThreshold > signers.length)
-            revert InvalidThreshold();
-        requiredSignatures = newThreshold;
+    function _collector() internal view returns (address c) {
+        try registry.feeCollector() returns (address v) {
+            c = v;
+        } catch {
+            c = address(0);
+        }
     }
 
-    // =========================================================================
-    // TIMELOCK CONFIGURATION
-    // =========================================================================
-
-    function updateTimelocks(
-        uint256 _smallLimit,
-        uint256 _smallDelay,
-        uint256 _largeDelay
-    ) external onlyDeployer {
-        require(_largeDelay >= _smallDelay, "Large delay must >= small delay");
-        smallTransferLimit = _smallLimit;
-        smallTransferDelay = _smallDelay;
-        largeTransferDelay = _largeDelay;
-        emit TimelockUpdated(_smallLimit, _smallDelay, _largeDelay);
+    function _strategyRegistry() internal view returns (address c) {
+        try registry.strategyRegistry() returns (address v) {
+            c = v;
+        } catch {
+            c = address(0);
+        }
     }
 
-    // =========================================================================
-    // PAUSE (emergency)
-    // =========================================================================
+    function _apyCalculator() internal view returns (address c) {
+        try registry.apyCalculator() returns (address v) {
+            c = v;
+        } catch {
+            c = address(0);
+        }
+    }
 
-    function pause() external onlyDeployer { _pause(); }
-    function unpause() external onlyDeployer { _unpause(); }
+    function _feeOn(uint256 amount) internal view returns (uint256) {
+        if (_collector() == address(0)) return 0;
+        return (amount * _feeBps()) / 10000;
+    }
+
+    function _routeFee(uint256 feeAmount) internal {
+        address collector = _collector();
+        if (feeAmount == 0 || collector == address(0)) return;
+        stablecoin.safeTransfer(collector, feeAmount);
+    }
 
     // =========================================================================
     // VIEW FUNCTIONS
@@ -831,16 +856,13 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         return stablecoin.balanceOf(address(this));
     }
 
-    function getMemberShareBps(address member) external view returns (uint256) {
+    function getMemberShareBps(address member) public view returns (uint256) {
         if (mode == TreasuryMode.LIVE_VAULT) {
             if (totalContributionsStable == 0) return 0;
-            return (contributions[member].totalAmountStable * 10000)
-                / totalContributionsStable;
-        } else {
-            if (totalContributionsKES == 0) return 0;
-            return (contributions[member].totalAmountKES * 10000)
-                / totalContributionsKES;
+            return (contributions[member].totalAmountStable * 10000) / totalContributionsStable;
         }
+        if (totalContributionsKES == 0) return 0;
+        return (contributions[member].totalAmountKES * 10000) / totalContributionsKES;
     }
 
     function getMemberContributions(address member)
@@ -857,12 +879,8 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     {
         ContributionRecord storage r = contributions[member];
         return (
-            r.totalAmountKES,
-            r.totalAmountStable,
-            r.contributionCount,
-            r.missedCount,
-            r.lastContribution,
-            this.getMemberShareBps(member)
+            r.totalAmountKES, r.totalAmountStable, r.contributionCount,
+            r.missedCount, r.lastContribution, getMemberShareBps(member)
         );
     }
 
@@ -874,11 +892,7 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
         return signers;
     }
 
-    function hasConfirmed(uint256 proposalId, address signer)
-        external
-        view
-        returns (bool)
-    {
+    function hasConfirmed(uint256 proposalId, address signer) external view returns (bool) {
         return proposals[proposalId].confirmedBy[signer];
     }
 
@@ -902,18 +916,40 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     {
         Proposal storage p = proposals[proposalId];
         return (
-            p.proposalType,
-            p.proposedBy,
-            p.recipient,
-            p.amount,
-            p.amountKES,
-            p.reason,
-            p.status,
-            p.confirmations,
-            p.executableAfter,
-            p.cancelled
-            ,p.loanApyBp
+            p.proposalType, p.proposedBy, p.recipient, p.amount, p.amountKES, p.reason, p.status,
+            p.confirmations, p.executableAfter, p.status == ProposalStatus.CANCELLED, p.loanApyBp
         );
+    }
+
+    /// @notice Everything the backend needs to reconcile a proposal against its own record.
+    function getProposalMeta(uint256 proposalId)
+        external
+        view
+        proposalExists(proposalId)
+        returns (
+            ProposalKind kind,
+            uint256 required,
+            uint256 epoch,
+            uint256 expiresAt,
+            uint256 cancelVotes,
+            bool stale,
+            bool expired
+        )
+    {
+        Proposal storage p = proposals[proposalId];
+        return (
+            p.kind, p.required, p.epoch, p.expiresAt, p.cancelVotes,
+            p.epoch != signerEpoch, block.timestamp > p.expiresAt
+        );
+    }
+
+    function getAdminPayload(uint256 proposalId)
+        external
+        view
+        proposalExists(proposalId)
+        returns (AdminPayload memory)
+    {
+        return adminPayloads[proposalId];
     }
 
     function getTreasuryOverview()
@@ -932,21 +968,15 @@ contract ChamaTreasury is ReentrancyGuard, Pausable, Initializable {
     {
         uint256 pending = 0;
         for (uint256 i = 0; i < proposalCount; i++) {
-            if (proposals[i].status == ProposalStatus.PENDING ||
-                proposals[i].status == ProposalStatus.APPROVED) {
+            Proposal storage p = proposals[i];
+            if ((p.status == ProposalStatus.PENDING || p.status == ProposalStatus.APPROVED)
+                && p.epoch == signerEpoch && block.timestamp <= p.expiresAt) {
                 pending++;
             }
         }
-
         return (
-            chamaName,
-            mode,
-            stablecoin.balanceOf(address(this)),
-            totalContributionsKES,
-            totalContributionsStable,
-            members.length,
-            signers.length,
-            pending
+            chamaName, mode, stablecoin.balanceOf(address(this)), totalContributionsKES,
+            totalContributionsStable, members.length, signers.length, pending
         );
     }
 }

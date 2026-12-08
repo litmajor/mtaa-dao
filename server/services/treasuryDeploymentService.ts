@@ -15,6 +15,9 @@ import { getChamaTreasuryDeployer, type DaoTypeKey } from '../../contracts/chama
 
 const logger = new Logger('treasury-deployment');
 
+/** The contract version this backend knows how to run. Anything else is refused. */
+export const SUPPORTED_TREASURY_VERSION = 2;
+
 /** ChamaTreasury.TreasuryMode.LEDGER_ONLY. A new treasury must start here. */
 export const LEDGER_ONLY_MODE = 0;
 export const MAX_DEPLOY_ATTEMPTS = 3;
@@ -34,6 +37,7 @@ export interface PostDeployConfig {
 }
 
 export interface TreasuryConfigRead {
+  version: number;
   mode: number;
   signers: string[];
   requiredSignatures: number;
@@ -119,6 +123,9 @@ export async function verifyTreasuryReadBack(
       `threshold on chain ${config.requiredSignatures} does not match expected ${expected.threshold}`
     );
   }
+  if (config.version !== SUPPORTED_TREASURY_VERSION) {
+    mismatches.push(`contract version ${config.version} is not the supported version ${SUPPORTED_TREASURY_VERSION}`);
+  }
   if (config.mode !== LEDGER_ONLY_MODE) {
     mismatches.push(`mode ${config.mode} is not LEDGER_ONLY: a new treasury must not start live`);
   }
@@ -133,6 +140,8 @@ const TREASURY_READ_ABI = [
   'function getSigners() view returns (address[])',
   'function requiredSignatures() view returns (uint256)',
   'function mode() view returns (uint8)',
+  'function VERSION() view returns (uint256)',
+  'function signerEpoch() view returns (uint256)',
 ];
 
 export function createEthersTreasuryChain(): TreasuryChain {
@@ -153,12 +162,14 @@ export function createEthersTreasuryChain(): TreasuryChain {
     getCode: (address) => getProvider().getCode(address),
     async readConfig(address) {
       const c = new ethers.Contract(address, TREASURY_READ_ABI, getProvider());
-      const [signers, required, mode] = await Promise.all([
+      const [signers, required, mode, version] = await Promise.all([
         c.getFunction('getSigners')(),
         c.getFunction('requiredSignatures')(),
         c.getFunction('mode')(),
+        c.getFunction('VERSION')().catch(() => 0n), // v1 has no VERSION
       ]);
       return {
+        version: Number(version),
         signers: (signers as string[]).map((s) => ethers.getAddress(s)),
         requiredSignatures: Number(required),
         mode: Number(mode),
