@@ -73,7 +73,7 @@ export async function authRegisterHandler(req: Request, res: Response) {
 
     // Check if user already exists
     const existingUser = await db
-      .select()
+      .select({ id: users.id })
       .from(users)
       .where(
         email 
@@ -114,7 +114,10 @@ export async function authRegisterHandler(req: Request, res: Response) {
     } catch (sendError) {
       // Clean up OTP if sending fails
       await otpService.deleteOTP(identifier);
-      console.error('Registration OTP delivery failed:', sendError);
+      console.error('Registration OTP delivery failed', {
+        name: sendError instanceof Error ? sendError.name : 'UnknownError',
+        code: typeof (sendError as any)?.code === 'string' ? (sendError as any).code : undefined,
+      });
       return res.status(503).json({
         success: false,
         error: 'Verification code delivery is temporarily unavailable. Please try again later.',
@@ -123,10 +126,24 @@ export async function authRegisterHandler(req: Request, res: Response) {
 
     res.status(200).json({
       success: true,
-      message: `Verification code sent to your ${email ? 'email' : 'phone'}`
+      message: `Verification code sent to your ${email ? 'email' : 'phone'}`,
+      ...(process.env.NODE_ENV !== 'production' && process.env.ALLOW_TEST_OTP === 'true'
+        ? { developmentOtp: '000000' }
+        : {}),
     });
   } catch (error) {
-    console.error('Registration error:', error);
+    const errorCode = (error as any)?.code || (error as any)?.cause?.code;
+    console.error('Registration failed', {
+      name: error instanceof Error ? error.name : 'UnknownError',
+      ...(typeof errorCode === 'string' ? { code: errorCode } : {}),
+    });
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    if (errorMessage.startsWith('[UnifiedRedis] Redis unavailable for security-sensitive key otp:')) {
+      return res.status(503).json({
+        success: false,
+        error: 'Registration is temporarily unavailable. Please try again later.',
+      });
+    }
     res.status(500).json({
       success: false,
       error: 'Registration failed'

@@ -20,7 +20,18 @@ export async function authUserHandler(req: Request, res: Response) {
     }
 
     const [user] = await db
-      .select()
+      .select({
+        id: users.id,
+        email: users.email,
+        phone: users.phone,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        roles: users.roles,
+        walletAddress: users.walletAddress,
+        isEmailVerified: users.isEmailVerified,
+        isPhoneVerified: users.isPhoneVerified,
+        profileImageUrl: users.profileImageUrl,
+      })
       .from(users)
       .where(eq(users.id, userIdToQuery))
       .limit(1);

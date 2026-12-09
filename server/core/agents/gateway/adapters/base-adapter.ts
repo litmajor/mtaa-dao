@@ -5,6 +5,42 @@
 
 import type { AdapterResponse, NormalizedData, BaseAdapterConfig } from "../types";
 
+function retryAfterMs(value: string | null, now: number): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+
+  const retryAt = Date.parse(value);
+  return Number.isNaN(retryAt) ? undefined : Math.max(0, retryAt - now);
+}
+
+export function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object" && "message" in error) {
+    const message = error.message;
+    if (message !== undefined && message !== null && String(message)) return String(message);
+  }
+
+  try {
+    const serialized = JSON.stringify(error);
+    if (serialized) return serialized;
+  } catch {
+    // Fall back to the value's string representation when it is not serializable.
+  }
+  return String(error);
+}
+
+function toError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  const normalized = new Error(getErrorMessage(error));
+  if (error && typeof error === "object") {
+    if ("name" in error && typeof error.name === "string") normalized.name = error.name;
+    if ("stack" in error && typeof error.stack === "string") normalized.stack = error.stack;
+  }
+  return normalized;
+}
+
 export abstract class BaseAdapter {
   protected name: string;
   protected config: BaseAdapterConfig;
@@ -117,6 +153,7 @@ export abstract class BaseAdapter {
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      let delayBeforeRetry: number | undefined;
 
       try {
         const response = await fetch(url, {
@@ -127,6 +164,9 @@ export abstract class BaseAdapter {
         clearTimeout(timeout);
 
         if (!response.ok) {
+          if (response.status === 429) {
+            delayBeforeRetry = retryAfterMs(response.headers.get("Retry-After"), Date.now());
+          }
           throw new Error(
             `HTTP ${response.status}: ${response.statusText}`
           );
@@ -135,7 +175,7 @@ export abstract class BaseAdapter {
         return (await response.json()) as T;
       } catch (error) {
         clearTimeout(timeout);
-        lastError = error instanceof Error ? error : new Error(String(error));
+        lastError = toError(error);
 
         const message = lastError.name === 'AbortError'
           ? `Request timeout after ${timeoutMs}ms`
@@ -147,7 +187,7 @@ export abstract class BaseAdapter {
         );
 
         if (attempt < maxRetries - 1) {
-          const delay = baseDelay * Math.pow(2, attempt);
+          const delay = delayBeforeRetry ?? baseDelay * Math.pow(2, attempt);
           await new Promise((resolve) => setTimeout(resolve, delay));
         }
       }

@@ -96,7 +96,9 @@ export class GatewayAgent {
    * Process incoming message request
    */
   async handleMessage(message: GatewayMessage): Promise<GatewayMessage | null> {
-    const requestId = `${this.name}:${Date.now()}:${Math.random()}`;
+     const requestId = typeof message.payload?.requestId === "string" && message.payload.requestId.trim()
+       ? message.payload.requestId
+       : `${this.name}:${Date.now()}:${Math.random()}`;
 
     try {
       this.metrics.requestsTotal++;
@@ -368,7 +370,9 @@ export class GatewayAgent {
           return normalizedData;
         }
 
-        const adapterError = result.error || "Unknown error";
+        const adapterError = typeof result.error === "string" && result.error.trim()
+          ? result.error
+          : `${adapterName} adapter returned failure without an error message`;
         console.error(`[${this.name}] ${adapterName} returned failure:`, adapterError);
         if ((result as any).warning) {
           console.warn(`[${this.name}] ${adapterName} warning:`, (result as any).warning);

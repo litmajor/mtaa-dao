@@ -135,6 +135,7 @@ export class UnifiedRedisService {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
   private connectPromise: Promise<void> | null = null;
+  private isShuttingDown = false;
   private available = false;
   private loggedFallback = false;
   private lastError: string | null = null;
@@ -165,6 +166,7 @@ export class UnifiedRedisService {
    * Check `getStatus().connected` to know whether Redis is actually usable.
    */
   async connect(): Promise<void> {
+    this.isShuttingDown = false;
     if (this.client?.isReady) return;
     if (this.connectPromise) return this.connectPromise;
 
@@ -192,6 +194,31 @@ export class UnifiedRedisService {
     });
 
     return this.connectPromise;
+  }
+
+  async waitUntilReady(timeoutMs = REDIS_CONNECT_TIMEOUT_MS + 250): Promise<boolean> {
+    await this.connect();
+    if (this.getStatus().connected) return true;
+
+    const client = this.client;
+    if (!client) return false;
+
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ready: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        client.off('ready', onReady);
+        client.off('end', onEnd);
+        resolve(ready);
+      };
+      const onReady = () => finish(true);
+      const onEnd = () => finish(false);
+      const timer = setTimeout(() => finish(false), Math.max(100, timeoutMs));
+      client.once('ready', onReady);
+      client.once('end', onEnd);
+    });
   }
 
   isUsingFallback(): boolean {
@@ -270,6 +297,7 @@ export class UnifiedRedisService {
   }
 
   private markUnavailable(op: string, error: unknown): void {
+    if (this.isShuttingDown) return;
     this.lastError = errorMessage(error);
     this.lastErrorAt = Date.now();
     const connectionLost = !this.client?.isReady;
@@ -284,7 +312,7 @@ export class UnifiedRedisService {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer) return;
+    if (this.isShuttingDown || this.reconnectTimer) return;
     const base = Math.min(MAX_RECONNECT_DELAY_MS, 1000 * Math.pow(2, this.reconnectAttempts));
     const delay = Math.min(MAX_RECONNECT_DELAY_MS, base + Math.floor(Math.random() * 500));
     this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 10);
@@ -635,6 +663,7 @@ export class UnifiedRedisService {
   // ═══════════════════════════════════════════════════════════════════════════════
 
   async disconnect(): Promise<void> {
+    this.isShuttingDown = true;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

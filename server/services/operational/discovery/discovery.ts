@@ -265,7 +265,7 @@ export class SystemDiscovery extends EventEmitter {
     let probe = this.databaseProbe;
     if (!probe) {
       probe = import('../../../db')
-        .then(({ pool }) => pool.query({ text: 'SELECT 1', query_timeout: timeoutMs }))
+        .then(({ pool }) => pool.query('SELECT 1'))
         .then(() => undefined)
         .finally(() => {
           this.databaseProbe = null;

@@ -46,6 +46,9 @@ class OTPServiceInternal {
    * send, never generate a separate one themselves (see FIX #1 above).
    */
   async storeOTP(identifier: string, password: string): Promise<string> {
+    if (!(await redis.waitUntilReady(3000))) {
+      throw new Error('[UnifiedRedis] Redis unavailable for security-sensitive key otp: registration');
+    }
     const otp = this.generateOTP();
     const otpData: OTPData = {
       otp,
@@ -65,7 +68,10 @@ class OTPServiceInternal {
 
   async verifyOTP(identifier: string, otp: string): Promise<{ valid: boolean; password?: string; error?: string }> {
     try {
-      console.log(`🔍 Verifying OTP for identifier: ${identifier}`);
+      if (!(await redis.waitUntilReady(3000))) {
+        return { valid: false, error: 'Verification service temporarily unavailable' };
+      }
+      console.log('🔍 Verifying OTP request');
 
       const isDevBypassEnabled = otp === '000000' && process.env.NODE_ENV !== 'production' && process.env.ALLOW_TEST_OTP === 'true';
       if (isDevBypassEnabled) {
@@ -85,7 +91,7 @@ class OTPServiceInternal {
       const data = await redis.get(`otp:${identifier}`);
 
       if (!data) {
-        console.log(`❌ OTP not found in Redis for identifier: ${identifier}`);
+        console.log('❌ OTP not found in Redis');
         return { valid: false, error: 'OTP not found or expired' };
       }
 
@@ -128,6 +134,7 @@ class OTPServiceInternal {
   }
 
   async getPendingPassword(identifier: string): Promise<string | null> {
+    if (!(await redis.waitUntilReady(3000))) return null;
     const data = await redis.get(`otp:${identifier}`);
     if (!data) return null;
     const otpData = typeof data === 'string' ? JSON.parse(data) as OTPData : data as OTPData;
@@ -144,13 +151,19 @@ class OTPServiceInternal {
   }
 
   async sendEmailOTP(email: string, otp: string): Promise<void> {
-    const hasEmailProvider = Boolean(
-      process.env.SENDGRID_API_KEY ||
-      ((process.env.EMAIL_HOST || process.env.SMTP_HOST) &&
-        (process.env.EMAIL_USER || process.env.SMTP_USER))
+    const sendGridConfigured = Boolean(
+      process.env.SENDGRID_API_KEY &&
+      !process.env.SENDGRID_API_KEY.includes('REPLACE_WITH_SECRET')
     );
+    const smtpConfigured = Boolean(
+      (process.env.EMAIL_HOST || process.env.SMTP_HOST) &&
+      (process.env.EMAIL_USER || process.env.SMTP_USER) &&
+      (process.env.EMAIL_PASS || process.env.SMTP_PASS) &&
+      !(process.env.EMAIL_PASS || process.env.SMTP_PASS || '').includes('REPLACE_WITH_SECRET')
+    );
+    const hasEmailProvider = sendGridConfigured || smtpConfigured;
     if (process.env.NODE_ENV === 'development' && !hasEmailProvider) {
-      console.warn(`[OTP] No email provider configured; development OTP for ${email}: ${otp}`);
+      console.warn('[OTP] No email provider configured; development OTP mode active');
       return;
     }
 
@@ -201,8 +214,7 @@ class OTPServiceInternal {
         console.log('\n════════════════════════════════════════');
         console.log('📱 SMS OTP (Development Mode - No Provider)');
         console.log('════════════════════════════════════════');
-        console.log(`Phone: ${phone}`);
-        console.log(`OTP Code: ${otp}`);
+        console.log('Development SMS OTP delivery available; use configured test OTP');
         console.log(`Expires: ${OTP_EXPIRY_MINUTES} minutes`);
         console.log('════════════════════════════════════════\n');
       }
@@ -226,8 +238,7 @@ class OTPServiceInternal {
           console.log('\n════════════════════════════════════════');
           console.log('💬 WhatsApp OTP (Development Mode - No Provider)');
           console.log('════════════════════════════════════════');
-          console.log(`Phone: ${phone}`);
-          console.log(`OTP Code: ${otp}`);
+          console.log('WhatsApp OTP delivery available in development mode');
           console.log(`Expires: ${OTP_EXPIRY_MINUTES} minutes`);
           console.log('════════════════════════════════════════\n');
         }
@@ -254,7 +265,7 @@ class OTPServiceInternal {
         throw new Error(`WhatsApp API error: ${response.status}`);
       }
 
-      console.log(`✅ OTP WhatsApp sent to ${phone}`);
+      console.log('✅ OTP WhatsApp sent');
     } catch (error) {
       console.error('Failed to send OTP WhatsApp:', error);
       throw new Error('Failed to send verification code via WhatsApp');
@@ -307,7 +318,7 @@ class OTPServiceInternal {
         throw new Error('Africa\'s Talking did not accept the OTP message');
       }
 
-      console.log(`✅ OTP SMS sent to ${phone} via Africa's Talking`);
+      console.log("✅ OTP SMS sent via Africa's Talking");
     } catch (error) {
       console.error('Africa\'s Talking SMS error:', error);
       throw error;
@@ -342,7 +353,7 @@ class OTPServiceInternal {
         throw new Error(`Twilio API error: ${response.status}`);
       }
 
-      console.log(`✅ OTP SMS sent to ${phone} via Twilio`);
+      console.log('✅ OTP SMS sent via Twilio');
     } catch (error) {
       console.error('Twilio SMS error:', error);
       throw error;

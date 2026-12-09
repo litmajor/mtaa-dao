@@ -53,33 +53,15 @@ export async function authLoginHandler(req: Request, res: Response) {
     const [user] = await db
       .select({
         id: users.id,
-        name: users.name,
-        username: users.username,
         password: users.password,
         email: users.email,
         phone: users.phone,
-        emailVerified: users.emailVerified,
-        phoneVerified: users.phoneVerified,
         firstName: users.firstName,
         lastName: users.lastName,
         profileImageUrl: users.profileImageUrl,
-        referralCode: users.referralCode,
         walletAddress: users.walletAddress,
-        bio: users.bio,
-        location: users.location,
-        website: users.website,
-        lastLoginAt: users.lastLoginAt,
-        reputationScore: users.reputationScore,
         roles: users.roles,
-        totalContributions: users.totalContributions,
         isBanned: users.isBanned,
-        banReason: users.banReason,
-        isSuperUser: users.isSuperUser,
-        darkMode: users.darkMode,
-        joinedAt: users.joinedAt,
-        createdAt: users.createdAt,
-        updatedAt: users.updatedAt,
-        isActive: users.isActive,
         isEmailVerified: users.isEmailVerified,
         isPhoneVerified: users.isPhoneVerified,
       })
@@ -182,7 +164,7 @@ export async function authLoginHandler(req: Request, res: Response) {
     });
 
     // Log successful login for security monitoring
-    console.log(` Successful login: ${user.id} (${email || phone}) from IP: ${req.ip}`);
+    console.log('Successful login', { userId: user.id });
 
     console.log('[LOGIN] Sending response...');
     //  NO accessToken in JSON response - it's now in httpOnly cookie
