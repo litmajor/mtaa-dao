@@ -105,28 +105,34 @@ export interface PostDeploySetupReport {
 
 // ── DAO type normalization ────────────────────────────────────────────────────
 
+/**
+ * Map any legacy or variant type string to the canonical type ID.
+ * Canonical IDs match DAO_TYPE_CONFIG keys and Solidity DAOType enum.
+ */
 const LEGACY_TYPE_MAP: Record<string, CanonicalDaoType> = {
   // Old keys
-  short_term: 'shortTerm',
-  shortterm: 'shortTerm',
-  collective: 'savings',
-  harambee_fund: 'harambee',
-  free: 'savings',
-  meta: 'community',
-  governance: 'community',
-  investment_club: 'investment',
-  // Already canonical
-  harambee: 'harambee',
-  shortTerm: 'shortTerm',
-  savings: 'savings',
-  merryGoRound: 'merryGoRound',
-  community: 'community',
-  investment: 'investment',
+  short_term:       'shortTerm',
+  shortterm:        'shortTerm',
+  collective:       'savings',
+  harambee_fund:    'harambee',
+  free:             'savings',
+  meta:             'community',
+  governance:       'community',
+  investment_club:  'investment',
+  // Already canonical — included for safety
+  harambee:         'harambee',
+  shortTerm:        'shortTerm',
+  savings:          'savings',
+  merryGoRound:     'merryGoRound',
+  community:        'community',
+  investment:       'investment',
 };
 
 function normalizeType(raw: string): CanonicalDaoType {
   const key = raw.replace(/-/g, '_').replace(/\s/g, '_').toLowerCase();
+  // Try exact match first
   if (LEGACY_TYPE_MAP[raw]) return LEGACY_TYPE_MAP[raw];
+  // Try lowercase normalized
   const found = Object.entries(LEGACY_TYPE_MAP).find(
     ([k]) => k.toLowerCase() === key
   );
@@ -237,7 +243,7 @@ const TREASURY_CONFIG: Record<CanonicalDaoType, Record<string, TreasuryConfig>> 
   },
 };
 
-// ── Validation & helpers ──────────────────────────────────────────────────────
+// ── Validation helpers ────────────────────────────────────────────────────────
 
 const isAddress = (v: string) => /^0x[a-fA-F0-9]{40}$/.test(v);
 
@@ -252,30 +258,6 @@ function formatErrorMeta(err: unknown): Record<string, unknown> {
     };
   }
   return { error: String(err) };
-}
-
-function calculateNextRotation(
-  fromDate: Date,
-  frequency: 'weekly' | 'monthly' | 'quarterly'
-): Date {
-  const next = new Date(fromDate.getTime());
-  if (frequency === 'weekly') {
-    next.setUTCDate(next.getUTCDate() + 7);
-  } else if (frequency === 'quarterly') {
-    next.setUTCMonth(next.getUTCMonth() + 3);
-  } else {
-    next.setUTCMonth(next.getUTCMonth() + 1);
-  }
-  return next;
-}
-
-function getDaoCapabilities(daoType: CanonicalDaoType) {
-  return {
-    supportsRotation: daoType === 'merryGoRound',
-    supportsTimeBoundedCampaign: daoType === 'harambee' || daoType === 'shortTerm',
-    supportsYieldStrategies: daoType === 'savings' || daoType === 'investment',
-    supportsMultisigTreasury: true,
-  };
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────
@@ -304,6 +286,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
 
     logger.info(`Creating DAO: "${daoData.name}" for founder: ${founderId}`);
 
+    // Normalize DAO type early — used in all subsequent logic
     const daoType = normalizeType(daoData.daoType);
 
     // NOTE: DAO type tier gating removed per pricing.md § 3, § 7.
@@ -318,12 +301,17 @@ export async function daoDeployHandler(req: Request, res: Response) {
       });
     }
 
+    // Elder validation
     if (!selectedElders || selectedElders.length < 1) {
       return res.status(400).json({
         error: 'At least 1 elder required (founder is added automatically)',
       });
     }
 
+    // ── Resolve people to existing accounts BEFORE creating anything.
+    // Elders become signers, so they must already have accounts. Members without an
+    // account get an invitation instead, so the response does not reveal whether a
+    // phone number or email is registered.
     if (await creationAttemptsExceeded(founderId)) {
       return res.status(429).json({ error: 'Too many DAO creation attempts. Try again later.' });
     }
@@ -332,12 +320,8 @@ export async function daoDeployHandler(req: Request, res: Response) {
     const unresolvedWallets: string[] = [];
     const pendingInvites: Array<{ email?: string; phone?: string }> = [];
     const seen = new Set<string>([founderId]);
-
     const resolveAll = async (refs: string[], asMembers: boolean) => {
-      const people: Array<{
-        ref: string;
-        user: NonNullable<Awaited<ReturnType<typeof resolveUserRef>>>;
-      }> = [];
+      const people: Array<{ ref: string; user: NonNullable<Awaited<ReturnType<typeof resolveUserRef>>> }> = [];
       for (const ref of refs) {
         const user = await resolveUserRef(ref);
         if (user) {
@@ -357,7 +341,6 @@ export async function daoDeployHandler(req: Request, res: Response) {
       }
       return people;
     };
-
     const elders = await resolveAll(selectedElders, false);
     const members = await resolveAll(invitedMembers || [], true);
 
@@ -377,6 +360,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
       return res.status(400).json({ error: 'Choose at least 1 elder other than yourself' });
     }
 
+    // Signer list: founder always first, max 5
     const signerUsers = [founder, ...elders.map((e) => e.user)].slice(0, 5);
     const signers = signerUsers.map((u) => u.id);
     const signerRefs = [founderId, ...elders.map((e) => e.ref)].slice(0, 5);
@@ -387,7 +371,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
     const treasuryConfig =
       TREASURY_CONFIG[daoType]?.[treasuryType] ??
       TREASURY_CONFIG[daoType]?.cusd ??
-      TREASURY_CONFIG.savings.cusd;
+      TREASURY_CONFIG.savings.cusd; // safe fallback
 
     const requiredSignatures = Math.max(
       2,
@@ -413,38 +397,41 @@ export async function daoDeployHandler(req: Request, res: Response) {
       if (!Number.isSafeInteger(contributionAmount) || Number(contributionAmount) <= 0) {
         return res.status(400).json({ error: 'rotationContributionAmountKes must be a positive whole KES amount' });
       }
-      nextRotationDate = calculateNextRotation(new Date(), rotationFrequency);
+      nextRotationDate = calculateNextRotation(
+        new Date(),
+        rotationFrequency
+      );
     }
 
-    // ── 4. Pre-check duplicate DAO name & prepare memberships ───────────────
-
-    const [nameTaken] = await db
-      .select({ id: daos.id })
-      .from(daos)
-      .where(sql`lower(${daos.name}) = ${daoData.name.toLowerCase()}`)
-      .limit(1);
-    if (nameTaken) {
-      return res.status(409).json({ error: 'DAO name already exists' });
+    // ── 4. Create DAO record ────────────────────────────────────────────────
+    // If a DAO with the same name already exists (not counting archived), fail fast
+    try {
+      const existing = await db.select().from(daos).where(eq(daos.name, daoData.name));
+      if (existing.length > 0) {
+        return res.status(409).json({ error: 'DAO name already exists' });
+      }
+    } catch (err) {
+      logger.warn('Failed to check existing DAO name', formatErrorMeta(err));
+      // continue — we'll let the insert fail if there's a DB constraint later
     }
 
     const daoId = uuidv4();
-    const now = new Date();
-    const membershipRows: Array<Record<string, unknown>> = [
-      {
-        userId: founderId,
-        daoId,
-        role: 'admin',
-        status: 'approved',
-        isAdmin: true,
-        isElder: true,
-        canInitiateWithdrawal: true,
-        canApproveWithdrawal: true,
-        joinedAt: now,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ];
 
+    // Work out memberships up front so they can be written with the DAO row.
+    const now = new Date();
+    const membershipRows: Array<Record<string, unknown>> = [{
+      userId: founderId,
+      daoId,
+      role: 'admin',
+      status: 'approved',
+      isAdmin: true,
+      isElder: true,
+      canInitiateWithdrawal: true,
+      canApproveWithdrawal: true,
+      joinedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    }];
     for (const [role, people] of [['elder', elders], ['member', members]] as const) {
       for (const { ref, user } of people) {
         const ruleResult = await evaluateMemberCreationRules(daoId, {
@@ -453,9 +440,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
           joinedAt: now,
         });
         if (!ruleResult.approved) {
-          logger.warn(
-            `${role} rejected by rules: ${user.id} — ${formatRuleRejectionMessage(ruleResult.results)}`
-          );
+          logger.warn(`${role} rejected by rules: ${user.id} — ${formatRuleRejectionMessage(ruleResult.results)}`);
           logRuleEvaluation(daoId, 'member_create', user.id, ruleResult.results);
           continue;
         }
@@ -472,13 +457,14 @@ export async function daoDeployHandler(req: Request, res: Response) {
           createdAt: now,
           updatedAt: now,
         });
-        if (role === 'elder') {
-          logRuleEvaluation(daoId, 'member_create', user.id, ruleResult.results);
-        }
+        if (role === 'elder') logRuleEvaluation(daoId, 'member_create', user.id, ruleResult.results);
       }
     }
 
-    // ── 5. Optional on-chain ChamaTreasury deployment ──────────────────────
+    // On-chain work first, so that every database row below is written in one transaction.
+    // A name clash is checked up front so no gas is spent on a DAO that cannot be saved.
+    const [nameTaken] = await db.select({ id: daos.id }).from(daos).where(sql`lower(${daos.name}) = ${daoData.name.toLowerCase()}`).limit(1);
+    if (nameTaken) return res.status(409).json({ error: 'DAO name already exists' });
 
     const vaultId = uuidv4();
 
@@ -523,167 +509,83 @@ export async function daoDeployHandler(req: Request, res: Response) {
         : null,
     };
 
-    // ── 7. Atomic DB persistence ──────────────────────────────────────────
-
     let dao: any;
     let vault: any;
     let multisig: any;
     try {
+      // A DAO must never exist without its administrator.
       dao = await db.transaction(async (tx) => {
-        const resDao = await tx
-          .insert(daos)
-          .values({
-            id: daoId,
-            name: daoData.name,
-            description: daoData.description || '',
-            creatorId: founderId,
-            founderId,
-            daoType,
-            access: 'public',
-            memberCount: signers.length,
+      const resDao = await tx
+        .insert(daos)
+        .values({
+          id: daoId,
+          name: daoData.name,
+          description: daoData.description || '',
+          creatorId: founderId,
+          founderId: founderId,
+          daoType,
+          access: 'public',
+          memberCount: signers.length,
 
-            primaryCause: daoData.primaryCause || '',
-            causeTags: daoData.causeTags || [],
+          primaryCause: daoData.primaryCause || '',
+          causeTags: daoData.causeTags || [],
 
-            treasuryBalance: '0',
-            treasuryMultisigEnabled: true,
-            treasuryRequiredSignatures: requiredSignatures,
-            treasurySigners: signers,
-            treasuryWithdrawalThreshold: String(treasuryConfig.dailyLimit),
-            treasuryDailyLimit: treasuryConfig.dailyLimit,
-            treasuryMonthlyBudget: treasuryConfig.monthlyBudget,
+          treasuryBalance: '0',
+          treasuryMultisigEnabled: true,
+          treasuryRequiredSignatures: requiredSignatures,
+          treasurySigners: signers,
+          treasuryWithdrawalThreshold: String(treasuryConfig.dailyLimit),
+          treasuryDailyLimit: treasuryConfig.dailyLimit,
+          treasuryMonthlyBudget: treasuryConfig.monthlyBudget,
 
-            vaultAddress:
-              typeof (daoData as any).vaultAddress === 'string' &&
-              isAddress((daoData as any).vaultAddress)
-                ? (daoData as any).vaultAddress
-                : null,
-            chamaTreasuryAddress: null,
-            withdrawalMode: treasuryConfig.withdrawalMode,
-            durationModel,
-            rotationFrequency,
-            rotationContributionAmountKes:
-              daoType === 'merryGoRound'
-                ? daoData.rotationContributionAmountKes
-                : null,
-            nextRotationDate,
-            minElders: 2,
-            maxElders: 5,
+          vaultAddress: typeof (daoData as any).vaultAddress === 'string' && isAddress((daoData as any).vaultAddress)
+            ? (daoData as any).vaultAddress
+            : null,
+          chamaTreasuryAddress: null,
+          withdrawalMode: treasuryConfig.withdrawalMode,
+          durationModel,
+          rotationFrequency,
+          rotationContributionAmountKes: daoType === 'merryGoRound'
+            ? daoData.rotationContributionAmountKes
+            : null,
+          nextRotationDate,
+          minElders: 2,
+          maxElders: 5,
 
-            quorumPercentage: 50,
-            votingPeriod: 48,
-            executionDelay: 24,
+          // Governance defaults — deferred to Settings post-creation
+          quorumPercentage: 50,
+          votingPeriod: 48,
+          executionDelay: 24,
 
-            plan: daoType,
-            metadata: {
-              features: DAO_TYPE_CONFIG[daoType]?.features || {},
-              durationDays: daoData.durationDays || null,
-              createdFromTemplate: daoType,
-              treasuryType,
-              customTokenAddress: daoData.customTokenAddress || null,
-            },
-            status: 'active',
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          } as any)
-          .returning();
+          plan: daoType,
+          metadata: {
+            features: DAO_TYPE_CONFIG[daoType]?.features || {},
+            durationDays: daoData.durationDays || null,
+            createdFromTemplate: daoType,
+            treasuryType,
+            customTokenAddress: daoData.customTokenAddress || null,
+          },
+          status: 'active',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as any)
+        .returning();
 
-        await tx.insert(daoMemberships).values(membershipRows as any);
-
-        if (pendingInvites.length > 0) {
-          const expires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-          await tx.insert(daoInvitations).values(
-            pendingInvites.map((inv) => ({
-              daoId,
-              invitedBy: founderId,
-              invitedEmail: inv.email,
-              invitedPhone: inv.phone,
-              role: 'member',
-              inviteLink: crypto.randomBytes(24).toString('hex'),
-              status: 'pending',
-              expiresAt: expires,
-              userExistedAtInvite: false,
-            })) as any
-          );
-        }
-
-        if (treasuryAddress) {
-          await tx
-            .update(daos)
-            .set({ chamaTreasuryAddress: treasuryAddress, updatedAt: new Date() })
-            .where(eq(daos.id, daoId));
-        }
-
-        const resolvedAddr = treasuryAddress || `pending-${daoId}`;
-        const currency = treasuryType === 'dual' ? 'CELO' : 'cUSD';
-
-        [vault] = await tx
-          .insert(vaults)
-          .values({
-            id: vaultId,
-            daoId,
-            treasuryId: daoId,
-            ownerType: 'dao',
-            ownerId: daoId,
-            creatorId: founderId,
-            vaultType: 'dao_treasury',
-            name: `${daoData.name} Treasury`,
-            balance: '0',
-            currency,
-            address: treasuryAddress || null,
-            isActive: true,
-            managerRoleGrantTx: grantTxs.manager,
-            rebalancerRoleGrantTx: grantTxs.rebalancer,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          } as any)
-          .returning();
-
-        const chainId = Number(process.env.MULTISIG_CHAIN_ID || '42220');
-        const chainName =
-          chainId === 42220 ? 'celo' : chainId === 1 ? 'ethereum' : String(chainId);
-
-        [multisig] = await tx
-          .insert(multisigWallets)
-          .values({
-            daoId,
-            contractAddress: resolvedAddr,
-            chain: chainName,
-            chainId,
-            requiredSignatures,
-            totalSigners: signers.length,
-            walletStandard: 'chama',
-            isActive: true,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          } as any)
-          .returning();
-
-        await tx.insert(daoTreasuryDeployments).values({
+      await tx.insert(daoMemberships).values(membershipRows as any);
+      if (pendingInvites.length > 0) {
+        const expires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+        await tx.insert(daoInvitations).values(pendingInvites.map((inv) => ({
           daoId,
-          chainId,
-          address: treasuryAddress || null,
-          status: treasuryAddress ? 'deployed' : 'not_deployed',
-          controlType: treasuryAddress ? 'onchain_multisig' : 'application_approval',
-          requiredSignatures,
-          totalSigners: signers.length,
-          deployedAt: treasuryAddress ? new Date() : null,
-          legacyMultisigWalletId: multisig.id,
-        } as any);
-
-        await tx.insert(multisigSigners).values(
-          signerUsers.map((signer, i) => ({
-            multisigWalletId: multisig.id,
-            signerAddress: (signer.walletVerifiedAt && signer.walletAddress) || signer.id,
-            userId: signer.id,
-            signerIndex: i,
-            role: i === 0 ? 'lead_signer' : 'signer',
-            isActive: true,
-            joinedAt: new Date(),
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          })) as any
-        );
+          invitedBy: founderId,
+          invitedEmail: inv.email,
+          invitedPhone: inv.phone,
+          role: 'member',
+          inviteLink: crypto.randomBytes(24).toString('hex'),
+          status: 'pending',
+          expiresAt: expires,
+          userExistedAtInvite: false,
+        })) as any);
+      }
 
       // Treasury records are part of the same transaction: a DAO never exists half-built.
       const resolvedAddr = `pending-${daoId}`;
@@ -749,6 +651,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
       });
       logger.info(`DAO DB record created with ${membershipRows.length} memberships: ${dao.id}`);
     } catch (err: any) {
+      // Postgres unique violation
       const msg = String(err?.message || err || '');
       if (err?.code === '23505' || msg.includes('daos_name_unique_idx') || /unique/i.test(msg)) {
         logger.warn('DAO insertion failed due to unique constraint', formatErrorMeta(err));
@@ -759,11 +662,12 @@ export async function daoDeployHandler(req: Request, res: Response) {
       return res.status(500).json({ error: 'Failed to create DAO' });
     }
 
-    // ── 8. Optional post-transaction setup (LoanFacility & Rewards) ─────────
 
+    // Wire referral service: if a referrer was supplied, register it
     const referrerId = (req.body as any).referrerId || (daoData as any).referrerId;
     if (referrerId) {
       try {
+        // Use daoId as escrowId surrogate for referral registration
         await registerEscrowReferral(referrerId, founderId, dao.id);
         logger.info(`Referral registered: ${referrerId} -> ${founderId}`);
       } catch (err) {
@@ -779,6 +683,23 @@ export async function daoDeployHandler(req: Request, res: Response) {
       });
     }
 
+    // Loan facility and rewards funding need the verified treasury address, so they run in the
+    // deployment job after the contract is read back. The report says what is waiting.
+    const postDeploySetup: PostDeploySetupReport = { loanFacility: { status: 'skipped' }, rewards: { status: 'skipped' } };
+    const pendingReason = wantOnchain
+      ? 'Runs after the treasury contract is deployed and verified.'
+      : 'No on-chain treasury for this DAO yet.';
+    if (postDeployConfig.loanFacility) {
+      postDeploySetup.loanFacility = !process.env.STABLECOIN_ADDRESS
+        ? { status: 'missing_config', missing: ['STABLECOIN_ADDRESS'] }
+        : { status: 'pending_treasury', reason: pendingReason };
+    }
+    if (rewardsManagerAddress && rewardsInitialFunding > 0) {
+      postDeploySetup.rewards = !isAddress(rewardsManagerAddress)
+        ? { status: 'failed', error: `Invalid rewardsManagerAddress: ${rewardsManagerAddress}` }
+        : { status: 'pending_treasury', reason: pendingReason };
+    }
+
     // ── 9. Respond ──────────────────────────────────────────────────────────
 
     return res.status(201).json({
@@ -791,6 +712,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
       treasuryPending: wantOnchain,
       treasuryStatus: wantOnchain ? 'deployment_pending' : 'not_deployed',
       treasuryControl: 'application_approval',
+      setup: postDeploySetup,
       dao: {
         id: dao.id,
         name: dao.name,
@@ -808,6 +730,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
         capabilities: getDaoCapabilities(daoType),
       },
     });
+
   } catch (error) {
     logger.error('DAO creation failed', error);
     return res.status(500).json({
@@ -817,22 +740,44 @@ export async function daoDeployHandler(req: Request, res: Response) {
   }
 }
 
+// Per-founder limit on creation attempts. Falls back to a per-process counter when
+// Redis is unavailable, so DAO creation never stops because of the limiter.
 const localAttempts = new Map<string, { count: number; resetAt: number }>();
-
 async function creationAttemptsExceeded(founderId: string): Promise<boolean> {
   const limit = 10;
   const windowSeconds = 3600;
   try {
-    const count = await redis.incrWithExpiry(`dao-create-lookups:${founderId}`, windowSeconds);
-    return count > limit;
+    return (await redis.incrWithExpiry(`dao-create-lookups:${founderId}`, windowSeconds)) > limit;
   } catch {
     const now = Date.now();
-    const existing = localAttempts.get(founderId);
-    if (!existing || existing.resetAt <= now) {
+    const entry = localAttempts.get(founderId);
+    if (!entry || entry.resetAt < now) {
       localAttempts.set(founderId, { count: 1, resetAt: now + windowSeconds * 1000 });
       return false;
     }
-    existing.count += 1;
-    return existing.count > limit;
+    entry.count += 1;
+    return entry.count > limit;
   }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function calculateNextRotation(
+  from: Date,
+  frequency: 'weekly' | 'monthly' | 'quarterly'
+): Date {
+  const next = new Date(from);
+  if (frequency === 'weekly') next.setDate(next.getDate() + 7);
+  else if (frequency === 'monthly') next.setMonth(next.getMonth() + 1);
+  else next.setMonth(next.getMonth() + 3);
+  return next;
+}
+
+function getDaoCapabilities(daoType: CanonicalDaoType) {
+  return {
+    supportsRotation: daoType === 'merryGoRound',
+    supportsTimeBoundedCampaign: daoType === 'harambee' || daoType === 'shortTerm',
+    supportsYieldStrategies: daoType === 'savings' || daoType === 'investment',
+    supportsMultisigTreasury: true,
+  };
 }
