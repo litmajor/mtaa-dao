@@ -1,4 +1,5 @@
-import React, { createContext, useContext } from 'react';
+import React, { createContext, useContext, useMemo, useState } from 'react';
+import { useAuth, isAdminUser as checkSessionAdmin } from '@/hooks/useAuth';
 
 /**
  * Navigation Context for RBAC (Role-Based Access Control)
@@ -116,16 +117,34 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode; initialUs
   children,
   initialUser,
 }) => {
-  const [currentUser, setCurrentUser] = React.useState<User | null>(
-    initialUser || {
-      id: '1',
-      name: 'John Doe',
-      email: 'john@example.com',
-      username: 'johndoe',
-      role: 'admin',
-      permissions: DEFAULT_PERMISSIONS.admin,
-    }
-  );
+  const { user: authUser } = useAuth();
+  const [userOverride, setUserOverride] = useState<User | null | undefined>(undefined);
+
+  const sessionUser = useMemo<User | null>(() => {
+    if (initialUser) return initialUser;
+    if (!authUser) return null;
+    const role: UserRole = checkSessionAdmin(authUser)
+      ? 'admin'
+      : authUser.role === 'manager' || authUser.role === 'viewer'
+        ? authUser.role
+        : 'user';
+    const fullName =
+      authUser.name ||
+      [authUser.firstName, authUser.lastName].filter(Boolean).join(' ') ||
+      authUser.username ||
+      'User';
+    return {
+      id: authUser.id,
+      name: fullName,
+      email: authUser.email || '',
+      username: authUser.username || '',
+      role,
+      permissions: DEFAULT_PERMISSIONS[role],
+    };
+  }, [initialUser, authUser]);
+
+  const currentUser = userOverride !== undefined ? userOverride : sessionUser;
+  const setCurrentUser = (user: User | null) => setUserOverride(user);
 
   /**
    * Filter navigation items based on user role

@@ -53,7 +53,8 @@ export function PersonalizedDashboard() {
     try {
       setLoading(true);
       const response = await apiRequest("GET", `/api/dashboard/${currentPersona}`);
-      setDashboardData(response);
+      const payload = await response.json();
+      setDashboardData(payload?.data ?? payload);
     } catch (error) {
       console.error("Failed to load dashboard data:", error);
     } finally {
@@ -190,7 +191,7 @@ export function PersonalizedDashboard() {
           <OkediDashboard />
         )}
         {currentPersona === "amara" && (
-          <AmaraDashboard data={dashboardData} />
+          <AmaraDashboard data={dashboardData ?? {}} />
         )}
         {currentPersona === "yuki" && (
           <YukiDashboard />

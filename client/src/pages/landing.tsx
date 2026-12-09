@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { ArrowRight, Wallet, Vote, TrendingUp, ShieldCheck, Smartphone, Users } from "lucide-react";
+import { ArrowRight, Vote, TrendingUp, ShieldCheck, Smartphone, Users, Lock, CheckCircle2 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { Logo } from "@/components/ui/logo";
 import { Link } from "react-router-dom";
@@ -12,12 +12,13 @@ function AnimatedBackground({ scrollY }: { scrollY: number }) {
     <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden="true">
       <div
         style={{ transform: `translateY(${(scrollY || 0) * 0.02}px)` }}
-        className="absolute -top-20 -left-20 w-96 h-96 bg-gradient-to-br from-purple-500/20 to-pink-500/20 rounded-full blur-3xl"
+        className="absolute -top-24 -left-24 w-[28rem] h-[28rem] bg-gradient-to-br from-[#FF7F3F]/20 via-amber-500/15 to-transparent rounded-full blur-3xl motion-reduce:transform-none"
       />
       <div
         style={{ transform: `translateY(${(scrollY || 0) * -0.015}px)` }}
-        className="absolute top-1/3 -right-32 w-[28rem] h-[28rem] bg-gradient-to-br from-indigo-500/10 to-purple-500/10 rounded-full blur-3xl"
+        className="absolute top-1/4 -right-32 w-[30rem] h-[30rem] bg-gradient-to-br from-amber-500/12 via-orange-600/10 to-transparent rounded-full blur-3xl motion-reduce:transform-none"
       />
+      <div className="absolute inset-x-0 top-0 h-[520px] bg-[radial-gradient(ellipse_at_top,rgba(255,127,63,0.14),transparent_70%)]" />
     </div>
   );
 }
@@ -26,10 +27,12 @@ function SectionHeading({ eyebrow, title, sub }: { eyebrow?: string; title: stri
   return (
     <div className="max-w-2xl mx-auto text-center mb-12">
       {eyebrow && (
-        <div className="text-xs uppercase tracking-widest text-purple-300 font-semibold mb-3">{eyebrow}</div>
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-500/10 border border-orange-500/25 text-xs uppercase tracking-widest text-orange-300 font-semibold mb-4">
+          {eyebrow}
+        </div>
       )}
-      <h2 className="text-3xl md:text-4xl font-black text-white mb-3">{title}</h2>
-      {sub && <p className="text-gray-300 text-lg">{sub}</p>}
+      <h2 className="text-3xl md:text-4xl font-black text-white tracking-tight mb-3">{title}</h2>
+      {sub && <p className="text-slate-300 text-lg">{sub}</p>}
     </div>
   );
 }
@@ -38,13 +41,15 @@ function WhyWeExistSection() {
   return (
     <section className="py-20 px-6 border-t border-white/10">
       <div className="max-w-3xl mx-auto">
-        <div className="text-xs uppercase tracking-widest text-purple-300 font-semibold mb-3 text-center">
-          Why MtaaDAO
+        <div className="text-center mb-4">
+          <span className="inline-flex items-center px-3 py-1 rounded-full bg-orange-500/10 border border-orange-500/25 text-xs uppercase tracking-widest text-orange-300 font-semibold">
+            Why MtaaDAO
+          </span>
         </div>
-        <h2 className="text-3xl md:text-4xl font-black text-white mb-6 text-center">
+        <h2 className="text-3xl md:text-4xl font-black text-white tracking-tight mb-6 text-center">
           Chamas run on trust. We think trust should be verifiable, not assumed.
         </h2>
-        <div className="text-gray-300 text-lg leading-relaxed space-y-4">
+        <div className="text-slate-300 text-lg leading-relaxed space-y-4">
           <p>
             Millions of people across East Africa pool money through chamas — informal savings
             and investment groups built on relationships. That model works because people show
@@ -105,18 +110,23 @@ function WhatYouGetSection() {
   ];
 
   return (
-    <section className="py-20 px-6 bg-gradient-to-b from-slate-900 to-slate-950">
+    <section className="py-20 px-6 bg-slate-900/60 border-y border-white/10">
       <SectionHeading
         eyebrow="What's inside"
         title="One platform for how your group actually saves and grows money"
       />
       <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {items.map(({ icon: Icon, title, body, alt }) => (
-          <Card key={title} className="bg-white/5 border-white/10">
+          <Card
+            key={title}
+            className="bg-slate-900/90 border border-white/10 hover:border-orange-500/40 transition-colors shadow-lg"
+          >
             <CardContent className="p-6">
-              <Icon className="w-8 h-8 text-purple-300 mb-4" aria-label={alt || title} role="img" />
+              <div className="w-11 h-11 rounded-xl bg-orange-500/15 border border-orange-500/25 flex items-center justify-center mb-4">
+                <Icon className="w-5 h-5 text-orange-400" aria-label={alt || title} role="img" />
+              </div>
               <h3 className="text-white font-bold text-lg mb-2">{title}</h3>
-              <p className="text-gray-300 text-sm leading-relaxed">{body}</p>
+              <p className="text-slate-300 text-sm leading-relaxed">{body}</p>
             </CardContent>
           </Card>
         ))}
@@ -137,15 +147,19 @@ function HowItWorksSection() {
   return (
     <section className="py-20 px-6">
       <SectionHeading eyebrow="How it works" title="Five steps, no exceptions" />
-      <div className="max-w-5xl mx-auto">
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
+      <div className="max-w-5xl mx-auto relative">
+        <div
+          className="hidden md:block absolute top-5 left-[10%] right-[10%] h-px bg-gradient-to-r from-orange-500/10 via-orange-500/40 to-orange-500/10"
+          aria-hidden="true"
+        />
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-6 relative">
           {steps.map((step, i) => (
             <div key={step.label} className="text-center">
-              <div className="w-10 h-10 mx-auto mb-4 rounded-full bg-purple-500/20 border border-purple-400/30 flex items-center justify-center text-purple-200 font-bold">
+              <div className="w-10 h-10 mx-auto mb-4 rounded-full bg-slate-950 border border-orange-500/50 shadow-[0_0_20px_rgba(255,127,63,0.2)] flex items-center justify-center text-orange-300 font-bold tabular-nums">
                 {i + 1}
               </div>
               <div className="text-white font-semibold mb-2">{step.label}</div>
-              <div className="text-gray-400 text-sm leading-relaxed">{step.detail}</div>
+              <div className="text-slate-400 text-sm leading-relaxed">{step.detail}</div>
             </div>
           ))}
         </div>
@@ -183,13 +197,13 @@ function FAQSection() {
   ];
 
   return (
-    <section className="py-20 px-6 bg-gradient-to-b from-slate-950 to-slate-900">
+    <section className="py-20 px-6 bg-slate-900/60 border-y border-white/10">
       <SectionHeading eyebrow="Before you ask" title="Frequently asked questions" />
       <div className="max-w-3xl mx-auto space-y-6">
         {faqs.map((item) => (
-          <div key={item.q} className="border-b border-white/10 pb-6">
+          <div key={item.q} className="border-b border-white/10 pb-6 last:border-b-0">
             <div className="text-white font-semibold text-lg mb-2">{item.q}</div>
-            <div className="text-gray-300 leading-relaxed">{item.a}</div>
+            <div className="text-slate-300 leading-relaxed">{item.a}</div>
           </div>
         ))}
       </div>
@@ -210,6 +224,7 @@ export default function MtaaDAOLanding() {
     <>
       <Helmet>
         <title>MtaaDAO - Chama Treasury Management Made Simple | From Mtaa, For Mtaa</title>
+        <meta name="theme-color" content="#FF7F3F" />
         <meta name="description" content="MtaaDAO brings chama groups onto blockchain. Contribute via M-Pesa, vote on spending, track finances transparently. Non-custodial treasury for East African communities." />
         <meta property="og:title" content="MtaaDAO - Secure Chama Treasury Management" />
         <meta property="og:description" content="Contribute via M-Pesa. Vote on spending. Track every shilling on-chain. No single person controls your group's money." />
@@ -223,101 +238,167 @@ export default function MtaaDAOLanding() {
         <meta name="keywords" content="chama, DAO, treasury management, M-Pesa, blockchain, East Africa, Kenya, group savings" />
         <link rel="canonical" href="https://mtaadao.com" />
       </Helmet>
-      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 overflow-hidden relative flex flex-col">
-      <AnimatedBackground scrollY={scrollY} />
 
-      <header className="w-full py-4 px-6 flex items-center justify-between bg-gradient-to-r from-purple-900/80 to-slate-900/80 backdrop-blur-md border-b border-white/10 z-40 sticky top-0">
-        <div className="flex items-center space-x-3">
-          <Logo variant="icon" size="sm" forceTheme="dark" />
-          <span className="font-black text-xl text-white">Mtaa DAO</span>
-        </div>
-        <div className="flex items-center gap-4">
-          <Link to="/register">
-            <Button variant="primary">Start free</Button>
-          </Link>
-          <Link to="/demo">
-            <Button variant="ghost">Watch the demo</Button>
-          </Link>
-        </div>
-      </header>
+      <div className="min-h-screen bg-slate-950 text-slate-100 overflow-x-hidden relative flex flex-col">
+        <AnimatedBackground scrollY={scrollY} />
 
-      <main className="flex-1">
-        <section className="relative py-28 px-6">
-          <div className="max-w-6xl mx-auto text-center">
-            <DaoOfTheWeekBanner />
-            <h1 className="text-5xl md:text-6xl font-black text-white mb-6 leading-tight">
-              Chama money shouldn't depend on one person's honesty.
-            </h1>
-            <p className="text-xl text-purple-200 max-w-2xl mx-auto mb-10">
-              MtaaDAO holds your group's contributions in a shared treasury that only moves
-              when your group votes. Contribute with M-Pesa. Track every shilling on-chain.
-              Grow into DeFi when you're ready.
-            </p>
-            <div className="flex justify-center gap-4 mb-4">
+        <header className="w-full py-4 px-4 sm:px-6 flex items-center justify-between bg-slate-950/85 backdrop-blur-md border-b border-white/10 z-40 sticky top-0">
+          <Link to="/" className="flex items-center space-x-3">
+            <Logo variant="icon" size="sm" forceTheme="dark" />
+            <span className="font-black text-xl text-white tracking-tight">Mtaa DAO</span>
+          </Link>
+          <div className="flex items-center gap-2 sm:gap-3">
+            <Link to="/login">
+              <Button variant="ghost" className="text-slate-200 hover:text-white hover:bg-white/10">
+                Log in
+              </Button>
+            </Link>
+            <Link to="/demo" className="hidden sm:inline-flex">
+              <Button variant="ghost" className="text-slate-200 hover:text-white hover:bg-white/10">
+                Watch demo
+              </Button>
+            </Link>
+            <Link to="/register">
+              <Button className="bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950 font-semibold shadow-sm">
+                Start free
+              </Button>
+            </Link>
+          </div>
+        </header>
+
+        <main className="flex-1 relative z-10">
+          <section className="relative py-20 sm:py-28 px-6">
+            <div className="max-w-6xl mx-auto text-center">
+              <DaoOfTheWeekBanner />
+
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-orange-500/10 border border-orange-500/25 text-orange-300 text-xs font-semibold uppercase tracking-wider mb-6">
+                <span className="w-2 h-2 rounded-full bg-[#FF7F3F] motion-safe:animate-pulse" aria-hidden="true" />
+                From Mtaa, For Mtaa
+              </div>
+
+              <h1 className="text-4xl sm:text-5xl md:text-6xl font-black text-white tracking-tight mb-6 leading-[1.08] max-w-4xl mx-auto">
+                Chama money shouldn't depend on{" "}
+                <span className="bg-gradient-to-r from-[#FF7F3F] via-amber-400 to-orange-300 bg-clip-text text-transparent">
+                  one person's honesty.
+                </span>
+              </h1>
+
+              <p className="text-lg sm:text-xl text-slate-300 max-w-2xl mx-auto mb-10 leading-relaxed">
+                MtaaDAO holds your group's contributions in a shared treasury that only moves
+                when your group votes. Contribute with M-Pesa. Track every shilling on-chain.
+                Grow into DeFi when you're ready.
+              </p>
+
+              <div className="flex flex-col sm:flex-row justify-center items-center gap-4 mb-5">
+                <Link to="/register" className="w-full sm:w-auto">
+                  <Button
+                    size="lg"
+                    className="w-full sm:w-auto px-8 bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950 font-bold shadow-[0_10px_30px_rgba(255,127,63,0.28)]"
+                  >
+                    Create your group
+                    <ArrowRight className="w-4 h-4 ml-2" />
+                  </Button>
+                </Link>
+                <Link to="/demo" className="w-full sm:w-auto">
+                  <Button
+                    size="lg"
+                    variant="outline"
+                    className="w-full sm:w-auto px-8 border-white/20 bg-white/5 text-white hover:bg-white/10 hover:border-orange-400/50"
+                  >
+                    Watch the demo
+                  </Button>
+                </Link>
+              </div>
+              <p className="text-sm text-slate-400">No crypto experience needed to get started.</p>
+
+              {/* Architecture trust strip (grounded in real platform mechanics) */}
+              <div className="max-w-4xl mx-auto mt-14 grid grid-cols-1 sm:grid-cols-3 gap-4 text-left">
+                <div className="rounded-xl border border-white/10 bg-slate-900/70 p-4 flex items-start gap-3">
+                  <Smartphone className="w-5 h-5 text-orange-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-sm font-semibold text-white">M-Pesa to Shared Vault</div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Local STK contributions settle into transparent stablecoin ledgers.
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-900/70 p-4 flex items-start gap-3">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-sm font-semibold text-white">Multi-Signer Approvals</div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Payouts wait for member quorum and multisig confirmation on-chain.
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-900/70 p-4 flex items-start gap-3">
+                  <Lock className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-sm font-semibold text-white">Non-Custodial Keys</div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Keys stay encrypted in your browser with your group's passphrase.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <WhyWeExistSection />
+          <WhatYouGetSection />
+          <HowItWorksSection />
+          <FAQSection />
+
+          <section className="py-20 px-6 relative overflow-hidden">
+            <div
+              className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(255,127,63,0.12),transparent_65%)] pointer-events-none"
+              aria-hidden="true"
+            />
+            <div className="max-w-3xl mx-auto text-center relative">
+              <h2 className="text-3xl sm:text-4xl font-black text-white tracking-tight mb-4">
+                Your group's money, your group's rules.
+              </h2>
+              <p className="text-slate-300 mb-8 text-lg">
+                Set up a treasury your members can see and vote on — today.
+              </p>
               <Link to="/register">
-                <Button size="lg" className="px-10">
+                <Button
+                  size="lg"
+                  className="px-10 bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950 font-bold shadow-[0_10px_30px_rgba(255,127,63,0.28)]"
+                >
                   Create your group
                   <ArrowRight className="w-4 h-4 ml-2" />
                 </Button>
               </Link>
-              <Link to="/demo">
-                <Button size="lg" variant="outline">
-                  Watch the demo
-                </Button>
-              </Link>
             </div>
-            <p className="text-sm text-gray-400">No crypto experience needed to get started.</p>
-          </div>
-        </section>
+          </section>
+        </main>
 
-        <WhyWeExistSection />
-        <WhatYouGetSection />
-        <HowItWorksSection />
-        <FAQSection />
-
-        <section className="py-20 px-6">
-          <div className="max-w-3xl mx-auto text-center">
-            <h2 className="text-4xl font-black text-white mb-4">
-              Your group's money, your group's rules.
-            </h2>
-            <p className="text-purple-200 mb-8 text-lg">
-              Set up a treasury your members can see and vote on — today.
+        <footer className="w-full py-10 px-6 bg-slate-950 border-t border-white/10 text-slate-300 relative z-10">
+          <div className="max-w-6xl mx-auto">
+            <div className="flex flex-col md:flex-row items-center justify-between gap-4 mb-5">
+              <div className="flex items-center gap-2">
+                <Logo variant="icon" size="sm" forceTheme="dark" />
+                <span className="font-bold text-white">© 2026 Mtaa DAO</span>
+              </div>
+              <nav className="flex flex-wrap gap-6 text-sm justify-center md:justify-end" aria-label="Footer navigation">
+                <Link to="/success-stories" className="hover:text-orange-300 transition-colors">Success Stories</Link>
+                <Link to="/pricing" className="hover:text-orange-300 transition-colors">Pricing</Link>
+                <a href="/whitepaper.html" target="_blank" rel="noopener noreferrer" className="hover:text-orange-300 transition-colors">
+                  Whitepaper
+                </a>
+                <Link to="/blog" className="hover:text-orange-300 transition-colors">Blog</Link>
+                <Link to="/terms" className="hover:text-orange-300 transition-colors">Terms</Link>
+                <Link to="/privacy" className="hover:text-orange-300 transition-colors">Privacy</Link>
+              </nav>
+            </div>
+            <p className="text-xs text-slate-400 text-center md:text-left leading-relaxed">
+              MtaaDAO is a non-custodial technology platform for group treasury management and on-chain finance.
+              It is not a bank and is not FDIC-insured or equivalent. Please review the whitepaper
+              and terms before contributing funds.
             </p>
-            <Link to="/register">
-              <Button size="lg" className="px-10">
-                Create your group
-                <ArrowRight className="w-4 h-4 ml-2" />
-              </Button>
-            </Link>
           </div>
-        </section>
-      </main>
-
-      <footer className="w-full py-8 px-6 bg-gradient-to-r from-slate-900 via-purple-900 to-slate-900 border-t border-white/10 text-purple-200">
-        <div className="max-w-6xl mx-auto">
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 mb-4">
-            <div className="flex items-center gap-2">
-              <Logo variant="icon" size="sm" forceTheme="dark" />
-              <span className="font-bold">© 2026 Mtaa DAO</span>
-            </div>
-            <nav className="flex flex-wrap gap-6 text-sm justify-center md:justify-end" aria-label="Footer navigation">
-              <Link to="/success-stories" className="hover:text-white transition">Success Stories</Link>
-              <Link to="/pricing" className="hover:text-white transition">Pricing</Link>
-              <a href="/whitepaper.html" target="_blank" rel="noopener noreferrer" className="hover:text-white transition">
-                Whitepaper
-              </a>
-              <Link to="/blog" className="hover:text-white transition">Blog</Link>
-              <Link to="/terms" className="hover:text-white transition">Terms</Link>
-              <Link to="/privacy" className="hover:text-white transition">Privacy</Link>
-            </nav>
-          </div>
-          <p className="text-xs text-purple-300/70 text-center md:text-left">
-            MtaaDAO is a non-custodial technology platform for group treasury management and on-chain finance.
-            It is not a bank and is not FDIC-insured or equivalent. Please review the whitepaper
-            and terms before contributing funds.
-          </p>
-        </div>
-      </footer>
+        </footer>
       </div>
     </>
   );

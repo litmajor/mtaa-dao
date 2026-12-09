@@ -3,8 +3,9 @@ import { getMultisigInfo } from '../api/walletApi';
 import { useTreasurySystem } from '@/contexts/treasurySystem';
 import type { MultisigWallet } from '@/contexts/treasurySystem';
 import CreateMultisigModal from '@/components/modals/CreateMultisigModal';
+import { ServiceFeatureGate } from '@/components/ServiceFeatureGate';
 
-export default function Multisig() {
+function MultisigContent() {
   const [multisigAddress, setMultisigAddress] = useState('');
   const [info, setInfo] = useState<any>(null);
   const [destination, setDestination] = useState('');
@@ -262,5 +263,19 @@ export default function Multisig() {
           setShowCreateModal(false);
           setActiveTab('list');
         } } /></>
+  );
+}
+
+export default function Multisig() {
+  return (
+    <ServiceFeatureGate
+      featureKey="wallet.multisig"
+      title="Standalone Multisig Wallet"
+      missingReason="Personal /api/v1/wallets/multisig/* endpoints are disabled because they do not persist transactions. Real multi-signer treasury approvals operate per-DAO under DAO Treasury."
+      fallbackHref="/daos"
+      fallbackLabel="Open DAO Treasury"
+    >
+      <MultisigContent />
+    </ServiceFeatureGate>
   );
 }

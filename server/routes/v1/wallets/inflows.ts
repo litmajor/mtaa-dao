@@ -18,6 +18,8 @@
 
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { isAuthenticated } from '../../../auth';
+import { exchangeRateService } from '../../../services/exchangeRateService';
+import { priceOracle } from '../../../services/priceOracle';
 
 const router = express.Router({ mergeParams: true });
 
@@ -86,73 +88,47 @@ router.get(
 
 /**
  * GET /inflows/rates
- * Get current exchange rates for stable assets
- * 
- * Returns real-time USD conversion rates from CoinGecko API
- * Caches results for 60 seconds to reduce API calls
+ * Oracle-backed FX & asset rates:
+ * - KES/USD via ExchangeRateService (Celo Mento SortedOracles -> Chainlink KES/USD -> exchangerate-api)
+ * - CELO/USD & cUSD/USD via priceOracle.getValuationPrice (Chainlink + quorum + liquidity floor + circuit breaker)
+ * - EUR/GBP/ZAR via exchangerate-api.com (no silent hardcoded fiat fallbacks)
  */
 
-// Simple in-memory cache for rates
-let ratesCache = {
-  rates: {} as Record<string, number>,
-  timestamp: 0,
-};
+interface FiatRatesCache {
+  rates: Partial<Record<'EUR' | 'GBP' | 'ZAR', number>>;
+  timestamp: number;
+}
 
-async function fetchRatesFromAPI(): Promise<Record<string, number>> {
+const FIAT_CACHE_TTL_MS = 30 * 60 * 1000;
+let fiatRatesCache: FiatRatesCache | null = null;
+
+async function fetchSecondaryFiatRates(): Promise<Partial<Record<'EUR' | 'GBP' | 'ZAR', number>>> {
+  if (fiatRatesCache && Date.now() - fiatRatesCache.timestamp < FIAT_CACHE_TTL_MS) {
+    return fiatRatesCache.rates;
+  }
+
   try {
-    // Check cache (valid for 60 seconds)
-    if (Date.now() - ratesCache.timestamp < 60000) {
-      return ratesCache.rates;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const response = await fetch('https://api.exchangerate-api.com/v4/latest/USD', {
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!response.ok) return fiatRatesCache?.rates ?? {};
+
+    const payload = await response.json();
+    const next: Partial<Record<'EUR' | 'GBP' | 'ZAR', number>> = {};
+    for (const code of ['EUR', 'GBP', 'ZAR'] as const) {
+      const parsed = Number(payload?.rates?.[code]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        next[code] = Math.round(parsed * 10_000) / 10_000;
+      }
     }
-
-    // Fetch from CoinGecko API (free, no auth required)
-    const response = await fetch(
-      'https://api.coingecko.com/api/v3/simple/price?ids=usd-coin,tether,dai,binance-usd,celo&vs_currencies=usd,eur,gbp&include_market_cap=false&include_24hr_vol=false'
-    );
-
-    if (!response.ok) {
-      throw new Error(`CoinGecko API error: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-
-    // Transform CoinGecko response to our format
-    const rates: Record<string, number> = {
-      // Crypto assets (relative to USD)
-      USDC: data['usd-coin']?.usd || 1.0,
-      USDT: data['tether']?.usd || 1.0,
-      DAI: data['dai']?.usd || 1.0,
-      BUSD: data['binance-usd']?.usd || 1.0,
-      CUSD: data['celo']?.usd || 1.0,
-
-      // Fiat currencies (we'll use a separate API or hardcode safe values)
-      EUR: 0.92,
-      GBP: 0.79,
-      KES: 130.5,
-      ZAR: 18.5,
-    };
-
-    // Update cache
-    ratesCache = {
-      rates,
-      timestamp: Date.now(),
-    };
-
-    return rates;
+    fiatRatesCache = { rates: next, timestamp: Date.now() };
+    return next;
   } catch (error) {
-    console.error('Error fetching rates from CoinGecko:', error);
-    // Return last known rates or defaults
-    return ratesCache.rates || {
-      USDC: 1.0,
-      USDT: 1.0,
-      DAI: 1.0,
-      BUSD: 1.0,
-      CUSD: 1.0,
-      EUR: 0.92,
-      GBP: 0.79,
-      KES: 130.5,
-      ZAR: 18.5,
-    };
+    console.warn('[InflowsRates] Failed to fetch secondary fiat rates:', error);
+    return fiatRatesCache?.rates ?? {};
   }
 }
 
@@ -161,19 +137,113 @@ router.get(
   isAuthenticated,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      // Get source currency from query (default: USD)
-      const baseCurrency = (req.query.base as string) || 'USD';
+      const baseCurrency = ((req.query.base as string) || 'USD').toUpperCase();
 
-      // Fetch real-time rates
-      const rates = await fetchRatesFromAPI();
+      const [kesResult, celoValuation, cusdValuation, fiatRates] = await Promise.all([
+        exchangeRateService
+          .getUSDtoKESRate()
+          .then((rate) => ({ rate, error: null as string | null }))
+          .catch((err) => ({ rate: null as number | null, error: err instanceof Error ? err.message : String(err) })),
+        priceOracle.getValuationPrice('CELO').catch(() => null),
+        priceOracle.getValuationPrice('cUSD').catch(() => null),
+        fetchSecondaryFiatRates(),
+      ]);
+
+      const celoCircuit = priceOracle.getValuationCircuitStatus('CELO');
+      const kesCache = exchangeRateService.getCacheInfo();
+
+      const cusdPrice = cusdValuation ? cusdValuation.priceUsd : 1.0;
+      const rates: Record<string, number | null> = {
+        USDC: 1.0,
+        USDT: 1.0,
+        DAI: 1.0,
+        BUSD: 1.0,
+        cUSD: cusdPrice,
+        CUSD: cusdPrice,
+        CELO: celoValuation ? celoValuation.priceUsd : null,
+        KES: kesResult.rate,
+        EUR: fiatRates.EUR ?? null,
+        GBP: fiatRates.GBP ?? null,
+        ZAR: fiatRates.ZAR ?? null,
+      };
+
+      const sources: Record<
+        string,
+        {
+          rate: number | null;
+          kind: 'stable_peg' | 'fiat_per_usd' | 'usd_per_token';
+          source: string;
+          confidence?: string;
+          frozen?: boolean;
+          chainlink?: unknown;
+          asOf?: string;
+        }
+      > = {
+        USDC: { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'high' },
+        USDT: { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'high' },
+        DAI: { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'high' },
+        cUSD: cusdValuation
+          ? {
+              rate: cusdValuation.priceUsd,
+              kind: 'usd_per_token',
+              source: cusdValuation.sourcesUsed.map((s) => s.source).join('+') || 'oracle',
+              confidence: cusdValuation.confidence,
+              chainlink: cusdValuation.chainlink,
+              asOf: cusdValuation.asOf.toISOString(),
+            }
+          : { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'medium' },
+        CELO: celoValuation
+          ? {
+              rate: celoValuation.priceUsd,
+              kind: 'usd_per_token',
+              source:
+                celoValuation.chainlink && celoValuation.chainlink.status !== 'unavailable'
+                  ? `chainlink+${celoValuation.sourcesUsed.map((s) => s.source).join('+')}`
+                  : celoValuation.sourcesUsed.map((s) => s.source).join('+') || 'price_oracle',
+              confidence: celoValuation.confidence,
+              frozen: celoCircuit.frozen,
+              chainlink: celoValuation.chainlink,
+              asOf: celoValuation.asOf.toISOString(),
+            }
+          : {
+              rate: null,
+              kind: 'usd_per_token',
+              source: celoCircuit.frozen ? 'circuit_breaker_frozen' : 'unavailable',
+              confidence: 'none',
+              frozen: celoCircuit.frozen,
+            },
+        KES: {
+          rate: kesResult.rate,
+          kind: 'fiat_per_usd',
+          source: kesCache.source || (kesResult.rate ? 'exchange_rate_service' : 'unavailable'),
+          confidence: kesResult.rate ? 'high' : 'none',
+        },
+        EUR: {
+          rate: fiatRates.EUR ?? null,
+          kind: 'fiat_per_usd',
+          source: fiatRates.EUR ? 'exchangerate_api' : 'unavailable',
+        },
+        GBP: {
+          rate: fiatRates.GBP ?? null,
+          kind: 'fiat_per_usd',
+          source: fiatRates.GBP ? 'exchangerate_api' : 'unavailable',
+        },
+        ZAR: {
+          rate: fiatRates.ZAR ?? null,
+          kind: 'fiat_per_usd',
+          source: fiatRates.ZAR ? 'exchangerate_api' : 'unavailable',
+        },
+      };
 
       res.json({
         success: true,
         data: {
           base: baseCurrency,
           rates,
-          cached: ratesCache.timestamp > 0,
-          cacheAge: Date.now() - ratesCache.timestamp,
+          sources,
+          kesError: kesResult.error,
+          cached: Boolean(kesCache.ageSeconds !== null || fiatRatesCache),
+          cacheAge: kesCache.ageSeconds !== null ? kesCache.ageSeconds * 1000 : 0,
           timestamp: new Date().toISOString(),
         },
       });

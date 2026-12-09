@@ -12,7 +12,8 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/hooks/useAuth';
 
 export default function EscrowDetailPage() {
-  const { escrowId } = useParams<{ escrowId: string }>();
+  const { id: routeId, escrowId: legacyEscrowId } = useParams<{ id?: string; escrowId?: string }>();
+  const escrowId = routeId || legacyEscrowId;
   const navigate = useNavigate();
   const { user } = useAuth();
   const { toast } = useToast();
@@ -23,10 +24,40 @@ export default function EscrowDetailPage() {
   const [disputeReason, setDisputeReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [analyticsSent, setAnalyticsSent] = useState(false);
+  const [guardianInput, setGuardianInput] = useState('');
+  const [addingGuardian, setAddingGuardian] = useState(false);
+  const [removingGuardian, setRemovingGuardian] = useState<string | null>(null);
+  const [recoveryStatus, setRecoveryStatus] = useState<any>({ approvals: [], recovered: false });
 
   useEffect(() => {
+    if (!escrowId) {
+      setLoading(false);
+      return;
+    }
     loadEscrow();
   }, [escrowId]);
+
+  useEffect(() => {
+    if (escrow?.metadata?.recoveryApprovals !== undefined || escrow?.metadata?.recovered !== undefined) {
+      setRecoveryStatus({
+        approvals: escrow.metadata?.recoveryApprovals || [],
+        recovered: Boolean(escrow.metadata?.recovered),
+      });
+    } else if (escrow) {
+      setRecoveryStatus({ approvals: [], recovered: false });
+    }
+  }, [escrow]);
+
+  // Analytics event for viewing escrow detail (kept above early returns)
+  useEffect(() => {
+    if (escrow && !analyticsSent) {
+      const analytics = (window as any)?.analytics;
+      if (analytics) {
+        analytics.track('Escrow Detail Viewed', { escrowId });
+      }
+      setAnalyticsSent(true);
+    }
+  }, [escrow, analyticsSent, escrowId]);
 
   const loadEscrow = async () => {
     try {
@@ -89,17 +120,6 @@ export default function EscrowDetailPage() {
     );
   }
 
-  // Analytics event for viewing escrow detail
-  useEffect(() => {
-    if (escrow && !analyticsSent) {
-      const analytics = (window as any)?.analytics;
-      if (analytics) {
-        analytics.track('Escrow Detail Viewed', { escrowId });
-      }
-      setAnalyticsSent(true);
-    }
-  }, [escrow, analyticsSent, escrowId]);
-
   if (!escrow) {
     return (
       <div className="container mx-auto p-6">
@@ -138,15 +158,8 @@ export default function EscrowDetailPage() {
   // Governance voting UI (placeholder)
   const showGovernanceVote = disputes.some((d: any) => d.status === 'open' || d.status === 'under_review');
 
-  // Social recovery UI (placeholder)
+  // Social recovery state synced cleanly above early returns
   const guardians = escrow.guardians || [];
-  const [guardianInput, setGuardianInput] = useState('');
-  const [addingGuardian, setAddingGuardian] = useState(false);
-  const [removingGuardian, setRemovingGuardian] = useState<string | null>(null);
-  const [recoveryStatus, setRecoveryStatus] = useState<any>(escrow.metadata?.recoveryApprovals ? {
-    approvals: escrow.metadata.recoveryApprovals,
-    recovered: escrow.metadata.recovered
-  } : { approvals: [], recovered: false });
   const isGuardian = guardians.includes(user?.id);
   const canManageGuardians = isPayer || isPayee;
 
@@ -326,8 +339,13 @@ export default function EscrowDetailPage() {
             <CardDescription>This dispute requires a DAO vote for resolution.</CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="text-sm mb-2">Voting UI coming soon. Please check DAO governance page to participate.</div>
-            <Button variant="secondary" onClick={() => window.open('/governance', '_blank')}>Go to Governance</Button>
+            <div className="text-sm mb-2">Check DAO proposals and governance to participate in dispute resolution.</div>
+            <Button
+              variant="secondary"
+              onClick={() => navigate(escrow.daoId ? `/dao/${escrow.daoId}/governance` : '/proposals')}
+            >
+              Go to Governance
+            </Button>
           </CardContent>
         </Card>
       )}

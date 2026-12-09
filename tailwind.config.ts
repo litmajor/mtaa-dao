@@ -5,11 +5,6 @@ export default {
   content: ["./client/index.html", "./client/src/**/*.{js,jsx,ts,tsx}"],
   theme: {
     extend: {
-      borderRadius: {
-        lg: "var(--radius)",
-        md: "calc(var(--radius) - 2px)",
-        sm: "calc(var(--radius) - 4px)",
-      },
       colors: {
         // Design system color palette
         orange: {
@@ -111,6 +106,9 @@ export default {
         primary: {
           DEFAULT: "var(--semantic-primary)",
           foreground: "var(--semantic-primary-foreground)",
+          light: "var(--color-orange-light)",
+          base: "var(--semantic-primary)",
+          dark: "var(--color-orange-dark)",
         },
         secondary: {
           DEFAULT: "var(--semantic-secondary)",

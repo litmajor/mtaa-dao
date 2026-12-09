@@ -96,17 +96,9 @@ export default function DaoSettings({ daoName = "Your DAO" }) {
           updates: governanceUpdates,
         });
 
-        // If multisig is enabled, call v1 treasury multisig config endpoint
-        if (draft.enableMultisig) {
-          await authClient.post(`/v1/daos/${daoId}/treasury/multisig/config`, {
-            requiredApprovals: Number(draft.multisigRequiredSignatures || 2),
-            totalSigners: (draft.multisigSigners || []).length || 0,
-            withdrawalThreshold: null,
-          });
-        }
-
-        // Save offrampWhoPays locally for now (platform fees are constants)
-        console.log('Saved settings to server', { governanceUpdates, multisig: draft.enableMultisig });
+        // Note: on-chain ChamaTreasury multisig config cannot be written DB-only
+        // (server rejects POST .../multisig/config with 409). Multisig signers &
+        // thresholds are managed in `/dao/${daoId}/treasury`.
         setSaveSuccess(true);
       } catch (err: any) {
         console.error('Failed to save DAO settings', err);

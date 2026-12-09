@@ -44,7 +44,8 @@ import {
   type MultisigConfig,
   type MultisigSigner,
 } from '../../api/multisigTreasuryAPI';
-import { useFeature, LockedFeatureCard } from '@/hooks/useFeature';
+import { useFeatures } from '@/contexts/features-context';
+import { useAccount, useSwitchChain } from 'wagmi';
 
 // ────────────────────────────────────────────────────────────────────────────────
 // COMPONENT STATE & TYPES
@@ -78,9 +79,13 @@ interface ProposeFormState {
 // MAIN COMPONENT
 // ────────────────────────────────────────────────────────────────────────────────
 
-export default function UnifiedMultisigTreasuryFlow() {
-  const { id: daoId } = useParams<{ id: string }>();
+export default function UnifiedMultisigTreasuryFlow({ daoId: daoIdProp }: { daoId?: string } = {}) {
+  const { id: paramDaoId } = useParams<{ id: string }>();
+  const daoId = daoIdProp || paramDaoId;
   const { toast } = useToast();
+  const { isFeatureEnabled, loading: featuresLoading } = useFeatures();
+  const { isConnected: walletConnected, chainId: walletChainId } = useAccount();
+  const { switchChain, isPending: switchingChain } = useSwitchChain();
 
   // ─── Main state ───
   const [state, setState] = useState<MultisigState>({
@@ -114,17 +119,18 @@ export default function UnifiedMultisigTreasuryFlow() {
   const [signingApprovalId, setSigningApprovalId] = useState<string | null>(null);
   const [cancellingApprovalId, setCancellingApprovalId] = useState<string | null>(null);
 
-  // Feature gating for multisig (frontend presentation)
-  const { accessible: multisigAccessible, presentation: multisigPresentation, unlock: multisigUnlock } = useFeature('treasury.multisig');
+  // Feature gating backed by active FeaturesProvider (/api/features)
+  const multisigAccessible = featuresLoading || isFeatureEnabled('defi.multisig') || isFeatureEnabled('dao.treasury');
+
+  // ─── Load initial data (always before early return to obey Rules of Hooks) ───
+  useEffect(() => {
+    if (!daoId) return;
+    loadData();
+  }, [daoId]);
 
   if (!daoId) {
     return <div className="p-4 text-red-600">Invalid DAO ID</div>;
   }
-
-  // ─── Load initial data ───
-  useEffect(() => {
-    loadData();
-  }, [daoId]);
 
   async function loadData() {
     try {
@@ -476,6 +482,25 @@ export default function UnifiedMultisigTreasuryFlow() {
     <div className="space-y-6 p-6">
       <h2 className="text-2xl font-bold">Treasury Multisig Management</h2>
 
+      {state.config?.chainId && walletConnected && walletChainId !== state.config.chainId && (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Connected wallet is on chain <strong>{walletChainId}</strong>, but this DAO treasury is deployed on chain{' '}
+              <strong>{state.config.chainId}</strong> ({state.config.chainId === 42220 ? 'Celo Mainnet' : state.config.chainId === 44787 ? 'Celo Alfajores' : `Chain ${state.config.chainId}`}).
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={switchingChain}
+              onClick={() => switchChain?.({ chainId: state.config!.chainId! })}
+            >
+              {switchingChain ? 'Switching...' : 'Switch Network'}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {state.error && (
         <Alert variant="destructive">
           <AlertDescription>{state.error}</AlertDescription>
@@ -561,9 +586,11 @@ export default function UnifiedMultisigTreasuryFlow() {
                               Propose Transfer
                             </Button>
                           </>
-                        ) : multisigPresentation === 'locked' ? (
-                          <LockedFeatureCard label="Treasury Multisig" unlock={multisigUnlock} compact />
-                        ) : null}
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            Treasury multisig actions are disabled by feature configuration (`defi.multisig`).
+                          </p>
+                        )}
                       </>
                     )}
                   </div>

@@ -195,6 +195,22 @@ const CreateDAOFlowContent: React.FC = () => {
     getSummary: getTreasurySummary
   } = useTreasury();
 
+  // Hoisted from renderTreasury() so React hook order never changes between wizard steps
+  const { intelligence, treasuryCharacter, healthStatus, analyze } = useTreasuryIntelligence();
+
+  useEffect(() => {
+    if (currentStep === 4 && treasury) {
+      const referencePrices: Record<string, number> = {
+        'CELO-CELO': 0.75,
+        'cUSD-CELO': 1.0,
+        'USDC-ETH': 1.0,
+        'DAI-ETH': 1.0,
+        'USDC-BSC': 1.0,
+      };
+      analyze(treasury, referencePrices);
+    }
+  }, [currentStep, treasury, analyze]);
+
   const initialDaoData: DaoData = useMemo(() => ({
     name: '',
     description: '',
@@ -1361,24 +1377,6 @@ const CreateDAOFlowContent: React.FC = () => {
 
   // Step 5 - Treasury
   const renderTreasury = () => {
-    // Get treasury intelligence
-    const { intelligence, treasuryCharacter, healthStatus, analyze } = useTreasuryIntelligence();
-
-    // Analyze treasury when it becomes available
-    useEffect(() => {
-      if (treasury) {
-        // Use mock price data for now - in production this would come from an oracle
-        const mockPriceData: Record<string, number> = {
-          'CELO-CELO': 0.75,
-          'cUSD-CELO': 1.0,
-          'USDC-ETH': 1.0,
-          'DAI-ETH': 1.0,
-          'USDC-BSC': 1.0
-        };
-        analyze(treasury, mockPriceData);
-      }
-    }, [treasury, analyze]);
-
     const selectedTypeConfig = getDaoTypeConfig(daoData.daoType);
     const deploymentContracts = selectedTypeConfig?.contracts?.spawnsOnCreate || [];
 

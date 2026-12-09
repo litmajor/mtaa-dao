@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { authClient } from '@/utils/authClient';
 import { Settings, Activity, Users, Shield, DollarSign, TrendingUp, AlertCircle, Wallet } from 'lucide-react';
 import TreasuryManagement from '@/components/TreasuryManagement';
+import UnifiedMultisigTreasuryFlow from '@/components/treasury/UnifiedMultisigFlow';
 import styles from './settings.module.css';
 
 interface DAOSettings {
@@ -644,7 +645,8 @@ export default function DAOSettingsPage() {
         </TabsContent>
 
         {/* Treasury Management - PHASE 2 */}
-        <TabsContent value="treasury" className="space-y-4">
+        <TabsContent value="treasury" className="space-y-6">
+          {daoId && <UnifiedMultisigTreasuryFlow daoId={daoId} />}
           <TreasuryManagement daoId={daoId!} userRole={userRole} />
         </TabsContent>
       </Tabs>

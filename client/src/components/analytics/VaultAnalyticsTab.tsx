@@ -75,72 +75,6 @@ interface VaultAnalyticsData {
 }
 
 // ============================================================================
-// MOCK DATA
-// ============================================================================
-
-const generateMockVaultData = (): VaultAnalyticsData => {
-  const now = new Date();
-  const tvlHistory = Array.from({ length: 90 }, (_, i) => {
-    const date = new Date(now);
-    date.setDate(date.getDate() - (90 - i));
-    const baseValue = 150000;
-    const variance = Math.sin(i / 10) * 20000;
-    const noise = Math.random() * 5000;
-    return {
-      date: date.toISOString().split('T')[0],
-      value: baseValue + variance + noise,
-    };
-  });
-
-  const apyHistory = Array.from({ length: 90 }, (_, i) => {
-    const date = new Date(now);
-    date.setDate(date.getDate() - (90 - i));
-    return {
-      date: date.toISOString().split('T')[0],
-      apy: 7 + Math.sin(i / 15) * 2 + Math.random() * 0.5,
-      benchmark: 6.5,
-    };
-  });
-
-  const withdrawals = Array.from({ length: 30 }, (_, i) => {
-    const date = new Date(now);
-    date.setDate(date.getDate() - (30 - i));
-    return {
-      date: date.toISOString().split('T')[0],
-      amount: Math.random() * 10000 + 1000,
-    };
-  });
-
-  return {
-    vaultId: 'vault-001',
-    currentTVL: tvlHistory[tvlHistory.length - 1].value,
-    tvlHistory,
-    currentAPY: 8.5,
-    apyHistory,
-    assets: [
-      { symbol: 'cUSD', amount: 85000, value: 85000, percentage: 56.7 },
-      { symbol: 'CELO', amount: 50000, value: 47500, percentage: 31.7 },
-      { symbol: 'ETH', amount: 10, value: 17500, percentage: 11.7 },
-    ],
-    withdrawals,
-    totalWithdrawn: withdrawals.reduce((sum, w) => sum + w.amount, 0),
-    withdrawalCount: withdrawals.length,
-    performance: {
-      dayChange: 2.5,
-      weekChange: 5.2,
-      monthChange: 12.8,
-      yearChange: 45.3,
-    },
-    risk: {
-      liquidityRatio: 0.85,
-      concentrationRisk: 0.42,
-      volatility: 0.18,
-      riskScore: 35,
-    },
-  };
-};
-
-// ============================================================================
 // METRIC CARD COMPONENT
 // ============================================================================
 
@@ -179,8 +113,8 @@ const MetricCard: React.FC<MetricCardProps> = ({
           <div className="flex-1">
             <p className="text-sm text-gray-600">{title}</p>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-2xl font-bold">{value}</span>
-              {unit && <span className="text-sm text-gray-500">{unit}</span>}
+              <span className="text-2xl font-bold tabular-nums">{value}</span>
+              {unit && <span className="text-sm text-gray-500 tabular-nums">{unit}</span>}
             </div>
             {subtext && <p className="mt-1 text-xs text-gray-500">{subtext}</p>}
             {change !== undefined && (
@@ -225,7 +159,7 @@ export const VaultAnalyticsTab: React.FC<VaultAnalyticsTabProps> = ({
   const [selectedTimeRange, setSelectedTimeRange] = useState(timeRange);
   const channel = `vault:${vaultId}:metrics`;
 
-  // Use real-time metrics or fallback to mock data
+  // Live real-time metrics (never falls back to fabricated random series)
   const { data, isLoading, error, isConnected, refresh } = useRealtimeMetrics<VaultAnalyticsData>(
     channel,
     {
@@ -234,29 +168,33 @@ export const VaultAnalyticsTab: React.FC<VaultAnalyticsTabProps> = ({
     }
   );
 
-  // Fallback to mock data for demonstration
-  const analyticsData = data || generateMockVaultData();
-
   const handleTimeRangeChange = (range: '7d' | '30d' | '90d' | '1y' | 'all') => {
     setSelectedTimeRange(range);
     onTimeRangeChange?.(range);
   };
 
-  // Calculate additional metrics
+  // Calculate additional metrics when live data is loaded
   const stats = useMemo(() => {
-    const { currentTVL, tvlHistory, apyHistory, assets, performance } = analyticsData;
+    if (!data) {
+      return null;
+    }
 
-    const tvlChange = tvlHistory.length >= 2
-      ? ((tvlHistory[tvlHistory.length - 1].value - tvlHistory[0].value) / tvlHistory[0].value) * 100
-      : 0;
+    const { tvlHistory, apyHistory, assets, performance } = data;
 
-    const avgAPY = apyHistory.length > 0
-      ? apyHistory.reduce((sum, item) => sum + item.apy, 0) / apyHistory.length
-      : 0;
+    const tvlChange =
+      tvlHistory.length >= 2 && tvlHistory[0].value > 0
+        ? ((tvlHistory[tvlHistory.length - 1].value - tvlHistory[0].value) / tvlHistory[0].value) * 100
+        : 0;
 
-    const topAsset = assets.reduce((prev, current) =>
-      current.value > prev.value ? current : prev
-    );
+    const avgAPY =
+      apyHistory.length > 0
+        ? apyHistory.reduce((sum, item) => sum + item.apy, 0) / apyHistory.length
+        : 0;
+
+    const topAsset =
+      assets.length > 0
+        ? assets.reduce((prev, current) => (current.value > prev.value ? current : prev))
+        : null;
 
     return {
       tvlChange,
@@ -264,18 +202,57 @@ export const VaultAnalyticsTab: React.FC<VaultAnalyticsTabProps> = ({
       topAsset,
       performance,
     };
-  }, [analyticsData]);
+  }, [data]);
 
   if (error) {
     return (
       <Alert variant="destructive">
         <AlertTriangle className="h-4 w-4" />
-        <AlertDescription>
-          Failed to load vault analytics: {error.message}
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>Failed to load vault analytics: {error.message}</span>
+          <Button variant="outline" size="sm" onClick={() => refresh()}>
+            Retry
+          </Button>
         </AlertDescription>
       </Alert>
     );
   }
+
+  if (isLoading && !data) {
+    return (
+      <Card>
+        <CardContent className="p-6 space-y-4">
+          <div className="h-5 w-48 rounded bg-muted animate-pulse" />
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[...Array(4)].map((_, i) => (
+              <div key={i} className="h-24 rounded-lg bg-muted animate-pulse" />
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!data || !stats) {
+    return (
+      <Card>
+        <CardContent className="p-6 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-medium text-foreground">No live vault analytics available yet</p>
+            <p className="text-sm text-muted-foreground">
+              Live TVL, APY, and withdrawal metrics will appear once vault telemetry is reported.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => refresh()}>
+            <RefreshCw className="w-4 h-4 mr-2" />
+            Refresh
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const analyticsData = data;
 
   return (
     <div className="space-y-6">

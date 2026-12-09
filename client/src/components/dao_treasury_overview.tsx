@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import { useToast } from '@/hooks/use-toast';
-import { useLocation } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
@@ -222,7 +222,7 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
               <CardTitle>Treasury Security</CardTitle>
             </CardHeader>
             <CardContent>
-              <SecurityPanel summary={signerSummary} />
+              <SecurityPanel summary={signerSummary} daoId={daoId} />
             </CardContent>
           </Card>
 
@@ -267,8 +267,17 @@ function TreasuryContextBar({ treasury, signerSummary, pendingCount, loading }: 
   );
 }
 
-function SecurityPanel({ summary }: any) {
+function SecurityPanel({ summary, daoId }: { summary: any; daoId: string }) {
+  const navigate = useNavigate();
   const severity = summary.score >= 75 ? 'healthy' : summary.score >= 50 ? 'warning' : 'danger';
+  const handleManageSecurity = () => {
+    const multisigEl = document.getElementById('multisig');
+    if (multisigEl) {
+      multisigEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    navigate(daoId && daoId !== 'root-dao' ? `/dao/${daoId}/settings` : '/daos');
+  };
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -278,15 +287,21 @@ function SecurityPanel({ summary }: any) {
         </div>
         <div className="text-right">
           <div className="text-xs text-gray-400">Security Score</div>
-          <div className="font-semibold">{summary.score ?? '—'}/100</div>
+          <div className="font-semibold tabular-nums">{summary.score ?? '—'}/100</div>
         </div>
       </div>
 
-      <div className="text-sm text-gray-300">Signers: {summary.total} • Active: {summary.active} • Offline: {summary.offline}</div>
-      <div className="text-sm text-gray-400">Threshold: {summary.threshold}</div>
+      <div className="text-sm text-gray-300 tabular-nums">Signers: {summary.total} • Active: {summary.active} • Offline: {summary.offline}</div>
+      <div className="text-sm text-gray-400 tabular-nums">Threshold: {summary.threshold}</div>
 
       <div className="pt-2">
-        <button className="px-3 py-2 bg-mtaa-purple text-white rounded">Manage Security</button>
+        <button
+          type="button"
+          onClick={handleManageSecurity}
+          className="px-3 py-2 bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950 font-semibold rounded transition-colors"
+        >
+          Manage Security
+        </button>
       </div>
     </div>
   );

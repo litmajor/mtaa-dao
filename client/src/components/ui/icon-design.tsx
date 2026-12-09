@@ -1,6 +1,18 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
-import * as LucideIcons from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Info,
+  X,
+  XCircle,
+} from 'lucide-react';
 
 export interface IconProps extends Omit<React.SVGAttributes<SVGElement>, 'children'> {
   name: string;
@@ -19,6 +31,20 @@ const sizeMap = {
   xl: 48,
 };
 
+const ICON_MAP: Record<string, React.ComponentType<any>> = {
+  'alert-circle': AlertCircle,
+  'alert-triangle': AlertTriangle,
+  check: Check,
+  'check-circle': CheckCircle2,
+  'chevron-down': ChevronDown,
+  'chevron-left': ChevronLeft,
+  'chevron-right': ChevronRight,
+  'chevron-up': ChevronUp,
+  info: Info,
+  x: X,
+  'x-circle': XCircle,
+};
+
 const Icon = React.forwardRef<SVGSVGElement, IconProps>(
   (
     {
@@ -34,22 +60,16 @@ const Icon = React.forwardRef<SVGSVGElement, IconProps>(
     ref
   ) => {
     const sizeValue = typeof size === 'number' ? size : sizeMap[size];
+    const key = name.trim().toLowerCase();
+    const LucideIconComponent = ICON_MAP[key];
 
-    // Convert kebab-case to PascalCase for lucide icon names
-    const iconName = name
-      .split('-')
-      .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-      .join('');
-
-    const LucideIcon = (LucideIcons as Record<string, React.ComponentType<any>>)[iconName];
-
-    if (!LucideIcon) {
-      console.warn(`Icon "${name}" not found in lucide-react`);
+    if (!LucideIconComponent) {
+      console.warn(`Icon "${name}" not found in icon map`);
       return null;
     }
 
     return (
-      <LucideIcon
+      <LucideIconComponent
         ref={ref}
         size={sizeValue}
         strokeWidth={strokeWidth}

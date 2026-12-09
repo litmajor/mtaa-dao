@@ -121,7 +121,7 @@ export function HeroLogo({
 }: LogoProps) {
   return (
     <div className="relative group">
-      <div className="absolute inset-0 bg-gradient-to-r from-orange-500/30 to-pink-600/30 rounded-3xl blur-xl opacity-60 group-hover:opacity-80 transition-all duration-300 animate-pulse"></div>
+      <div className="absolute inset-0 bg-gradient-to-r from-orange-500/30 to-amber-500/30 rounded-3xl blur-xl opacity-60 group-hover:opacity-80 transition-all duration-300 motion-safe:animate-pulse"></div>
       <Logo
         size={size}
         variant={variant}

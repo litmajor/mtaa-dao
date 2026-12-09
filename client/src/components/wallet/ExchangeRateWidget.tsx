@@ -3,7 +3,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui
 import { Input } from '../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Button } from '../ui/button';
-import { ArrowUpDown, TrendingUp, TrendingDown, RefreshCw, Info } from 'lucide-react';
+import { ArrowUpDown, RefreshCw, Info } from 'lucide-react';
 import { Badge } from '../ui/badge';
 import { Skeleton } from '../ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
@@ -12,97 +12,186 @@ import { useQuery } from '@tanstack/react-query';
 import { formatUnits } from 'viem';
 import { useAccount, useBalance } from 'wagmi';
 
-interface ExchangeRate {
-  pair: string;
-  rate: number;
-  change24h: number;
-  lastUpdated: string;
+interface OracleSourceMeta {
+  rate: number | null;
+  kind?: 'stable_peg' | 'fiat_per_usd' | 'usd_per_token';
+  source?: string;
+  confidence?: string;
+  frozen?: boolean;
+  asOf?: string;
+}
+
+interface NormalizedRatesPayload {
+  /** Units of currency per 1 USD (e.g. KES: 130.5, CELO: 1 / priceUsd), or null when unpriced */
+  unitsPerUsd: Record<string, number | null>;
+  /** Original USD value per unit where applicable (display convenience for crypto) */
+  metaByCode: Record<string, OracleSourceMeta>;
+  timestamp?: string;
+  cached?: boolean;
 }
 
 interface ExchangeRateWidgetProps {
+  walletId?: string;
   onConvert?: (fromAmount: number, fromCurrency: string, toCurrency: string, toAmount: number) => void;
 }
 
 const SUPPORTED_CURRENCIES = [
-  { code: 'CELO', name: 'Celo', symbol: 'CELO' },
   { code: 'cUSD', name: 'Celo Dollar', symbol: 'cUSD' },
-  { code: 'cEUR', name: 'Celo Euro', symbol: 'cEUR' },
-  { code: 'cREAL', name: 'Celo Real', symbol: 'cREAL' }, // 2025 addition
   { code: 'USDC', name: 'USD Coin (Native)', symbol: 'USDC' },
   { code: 'USDT', name: 'Tether (Native)', symbol: 'USDT' },
-  { code: 'VEUR', name: 'VNX Euro', symbol: 'VEUR' },
+  { code: 'DAI', name: 'DAI Stablecoin', symbol: 'DAI' },
   { code: 'USD', name: 'US Dollar', symbol: '$' },
-  { code: 'EUR', name: 'Euro', symbol: '€' },
   { code: 'KES', name: 'Kenyan Shilling', symbol: 'KSh' },
-  { code: 'GHS', name: 'Ghanaian Cedi', symbol: '₵' },
-  { code: 'NGN', name: 'Nigerian Naira', symbol: '₦' }
+  { code: 'EUR', name: 'Euro', symbol: '€' },
+  { code: 'GBP', name: 'British Pound', symbol: '£' },
+  { code: 'ZAR', name: 'South African Rand', symbol: 'R' },
+  { code: 'CELO', name: 'Celo', symbol: 'CELO' },
 ];
 
-export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProps) {
+const USD_PEGGED_CODES = new Set(['USD', 'cUSD', 'CUSD', 'USDC', 'USDT', 'DAI', 'BUSD']);
+
+function resolveUnitsPerUsd(
+  rawRates: Record<string, number | null | { rate?: number }>,
+  sources: Record<string, OracleSourceMeta>,
+  code: string
+): number | null {
+  const sourceMeta = sources[code] ?? sources[code.toUpperCase()];
+  if (USD_PEGGED_CODES.has(code)) {
+    const raw = rawRates[code] ?? rawRates[code.toUpperCase()];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return code === 'CUSD' || code === 'cUSD' ? 1.0 : raw;
+    }
+    if (raw && typeof raw === 'object' && typeof raw.rate === 'number' && raw.rate > 0) {
+      return raw.rate;
+    }
+    return 1.0;
+  }
+
+  const candidate = rawRates[code] ?? rawRates[code.toUpperCase()];
+  if (candidate === null || candidate === undefined) return null;
+  const num =
+    typeof candidate === 'number'
+      ? candidate
+      : typeof candidate === 'object' && typeof candidate.rate === 'number'
+        ? candidate.rate
+        : NaN;
+  if (!Number.isFinite(num) || num <= 0) return null;
+
+  // usd_per_token quotes (like CELO = $0.65 USD) invert to unitsPerUsd (1 / 0.65 CELO per $1)
+  if (sourceMeta?.kind === 'usd_per_token' || code === 'CELO') {
+    return 1 / num;
+  }
+  return num;
+}
+
+export default function ExchangeRateWidget({ walletId, onConvert }: ExchangeRateWidgetProps) {
   const [fromAmount, setFromAmount] = useState('1');
-  const [fromCurrency, setFromCurrency] = useState('CELO');
-  const [toCurrency, setToCurrency] = useState('cUSD');
+  const [fromCurrency, setFromCurrency] = useState('cUSD');
+  const [toCurrency, setToCurrency] = useState('KES');
   const [toAmount, setToAmount] = useState('0');
+  const [conversionUnavailableReason, setConversionUnavailableReason] = useState<string | null>(null);
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
   const { address } = useAccount();
   const { data: balance } = useBalance({
     address: fromCurrency === 'CELO' ? address : undefined,
   });
 
-  const { data: rates = {}, isLoading, error, refetch } = useQuery<Record<string, ExchangeRate>>({
-    queryKey: ['exchange-rates'],
+  const { data: ratePayload, isLoading, error, refetch } = useQuery<NormalizedRatesPayload>({
+    queryKey: ['exchange-rates', walletId ?? 'inflows'],
     queryFn: async () => {
-      const response = await fetch('/api/v1/wallets/balance/exchange-rates');
-      if (!response.ok) throw new Error('Failed to fetch rates');
-      const data = await response.json();
+      const endpoint = walletId
+        ? `/api/v1/wallets/${encodeURIComponent(walletId)}/balance/exchange-rates`
+        : '/api/v1/wallets/inflows/rates';
+      const response = await fetch(endpoint, { credentials: 'include' });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch rates (${response.status})`);
+      }
+      const payload = await response.json();
+      const rawRates = (payload?.data?.rates ?? {}) as Record<string, number | null | { rate?: number }>;
+      const rawSources = (payload?.data?.sources ?? {}) as Record<string, OracleSourceMeta>;
+
+      const unitsPerUsd: Record<string, number | null> = {
+        USD: 1.0,
+        cUSD: resolveUnitsPerUsd(rawRates, rawSources, 'cUSD'),
+        USDC: resolveUnitsPerUsd(rawRates, rawSources, 'USDC'),
+        USDT: resolveUnitsPerUsd(rawRates, rawSources, 'USDT'),
+        DAI: resolveUnitsPerUsd(rawRates, rawSources, 'DAI'),
+        KES: resolveUnitsPerUsd(rawRates, rawSources, 'KES'),
+        EUR: resolveUnitsPerUsd(rawRates, rawSources, 'EUR'),
+        GBP: resolveUnitsPerUsd(rawRates, rawSources, 'GBP'),
+        ZAR: resolveUnitsPerUsd(rawRates, rawSources, 'ZAR'),
+        CELO: resolveUnitsPerUsd(rawRates, rawSources, 'CELO'),
+      };
+
+      const metaByCode: Record<string, OracleSourceMeta> = {};
+      for (const code of Object.keys(unitsPerUsd)) {
+        if (code === 'USD') continue;
+        metaByCode[code] = rawSources[code] ?? {
+          rate: typeof rawRates[code] === 'number' ? (rawRates[code] as number) : unitsPerUsd[code],
+          source: unitsPerUsd[code] === null ? 'unavailable' : 'reference',
+        };
+      }
+
       setLastRefresh(new Date());
-      return data.data?.rates || {};
+      return {
+        unitsPerUsd,
+        metaByCode,
+        timestamp: payload?.data?.timestamp,
+        cached: payload?.data?.cached,
+      };
     },
-    staleTime: 30000, // 30s cache
-    retry: 3,
+    staleTime: 30000,
+    retry: 2,
   });
 
-  useEffect(() => {
-    calculateConversion();
-  }, [fromAmount, fromCurrency, toCurrency, rates]);
+  const unitsPerUsd = ratePayload?.unitsPerUsd ?? {};
 
-  const calculateConversion = () => {
-    const amount = parseFloat(fromAmount) || 0;
-    if (amount === 0) {
-      setToAmount('0');
+  useEffect(() => {
+    const amount = parseFloat(fromAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setToAmount(amount === 0 ? '0' : '');
+      setConversionUnavailableReason(null);
       return;
     }
 
-    let convertedAmount = amount;
-
     if (fromCurrency === toCurrency) {
-      convertedAmount = amount;
-    } else {
-      const rateKey = `${fromCurrency}-${toCurrency}`;
-      const reverseRateKey = `${toCurrency}-${fromCurrency}`;
-      
-      if (rates[rateKey]) {
-        convertedAmount = amount * rates[rateKey].rate;
-      } else if (rates[reverseRateKey]) {
-        convertedAmount = amount / rates[reverseRateKey].rate;
-      } else {
-        const fromToUSD = rates[`${fromCurrency}-USD`]?.rate || 1;
-        const usdToTarget = rates[`USD-${toCurrency}`]?.rate || 1;
-        convertedAmount = amount * fromToUSD * usdToTarget;
-      }
+      setToAmount(amount.toFixed(6).replace(/\.?0+$/, ''));
+      setConversionUnavailableReason(null);
+      return;
     }
 
-    setToAmount(convertedAmount.toFixed(6).replace(/\.?0+$/, '')); // Trim trailing zeros
-  };
+    const fromRate = unitsPerUsd[fromCurrency];
+    const toRate = unitsPerUsd[toCurrency];
+    if (fromRate === null || fromRate === undefined || toRate === null || toRate === undefined) {
+      setToAmount('');
+      const missing = [
+        fromRate == null ? fromCurrency : null,
+        toRate == null ? toCurrency : null,
+      ]
+        .filter(Boolean)
+        .join(' / ');
+      setConversionUnavailableReason(
+        `Live price unavailable for ${missing}. Conversion disabled until an oracle rate is provided.`
+      );
+      return;
+    }
+
+    const usdValue = amount / fromRate;
+    const converted = usdValue * toRate;
+    setConversionUnavailableReason(null);
+    setToAmount(converted.toFixed(6).replace(/\.?0+$/, ''));
+  }, [fromAmount, fromCurrency, toCurrency, unitsPerUsd]);
 
   const swapCurrencies = () => {
     setFromCurrency(toCurrency);
     setToCurrency(fromCurrency);
-    setFromAmount(toAmount);
+    if (toAmount) {
+      setFromAmount(toAmount);
+    }
   };
 
   const handleConvert = () => {
-    if (onConvert) {
+    if (onConvert && !conversionUnavailableReason && toAmount) {
       onConvert(
         parseFloat(fromAmount),
         fromCurrency,
@@ -110,19 +199,6 @@ export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProp
         parseFloat(toAmount)
       );
     }
-  };
-
-  const getRateChange = (pair: string) => {
-    const rate = rates[pair];
-    if (!rate) return null;
-    
-    const isPositive = rate.change24h >= 0;
-    return (
-      <div className={`flex items-center space-x-1 ${isPositive ? 'text-green-600' : 'text-red-600'}`}>
-        {isPositive ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
-        <span className="text-xs">{Math.abs(rate.change24h).toFixed(2)}%</span>
-      </div>
-    );
   };
 
   const formatCurrency = (amount: string, currency: string) => {
@@ -224,10 +300,10 @@ export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProp
                 <Input
                   type="number"
                   step="0.000001"
-                  placeholder="0.00"
                   value={toAmount}
                   readOnly
-                  className="bg-gray-50 dark:bg-gray-700"
+                  placeholder={conversionUnavailableReason ? 'Unavailable' : '0.00'}
+                  className="bg-gray-50 dark:bg-gray-700 tabular-nums"
                 />
                 <Select value={toCurrency} onValueChange={setToCurrency}>
                   <SelectTrigger aria-label="Select to currency">
@@ -245,17 +321,23 @@ export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProp
             </div>
           </div>
 
+          {conversionUnavailableReason && (
+            <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200">
+              <AlertDescription>{conversionUnavailableReason}</AlertDescription>
+            </Alert>
+          )}
+
           {onConvert && (
-            <Button 
-              className="w-full bg-gradient-to-r from-blue-600 to-purple-600" 
+            <Button
+              className="w-full bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950 font-semibold"
               onClick={handleConvert}
-              disabled={!fromAmount || parseFloat(fromAmount) <= 0 || isLoading}
+              disabled={!fromAmount || parseFloat(fromAmount) <= 0 || isLoading || Boolean(conversionUnavailableReason) || !toAmount}
             >
               Convert {formatCurrency(fromAmount, fromCurrency)} to {toCurrency}
             </Button>
           )}
 
-          <div className="text-xs text-gray-500 dark:text-gray-400 text-center flex items-center justify-center gap-1">
+          <div className="text-xs text-gray-500 dark:text-gray-400 text-center flex items-center justify-center gap-1 tabular-nums">
             Rates last updated: {lastRefresh.toLocaleTimeString()} <Tooltip><TooltipTrigger><Info className="h-3 w-3" /></TooltipTrigger><TooltipContent>Auto-refreshes every 30s</TooltipContent></Tooltip>
           </div>
         </CardContent>
@@ -265,7 +347,7 @@ export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProp
       <Card className="dark:bg-gray-800">
         <CardHeader>
           <CardTitle>Live Exchange Rates</CardTitle>
-          <CardDescription>Market rates with 24h change (Celo L2 optimized)</CardDescription>
+          <CardDescription>USD-quoted oracle &amp; market reference rates (unpriced assets marked explicitly)</CardDescription>
         </CardHeader>
         <CardContent>
           {isLoading ? (
@@ -274,21 +356,43 @@ export default function ExchangeRateWidget({ onConvert }: ExchangeRateWidgetProp
                 <Skeleton key={i} className="h-20 w-full rounded" />
               ))}
             </div>
-          ) : Object.keys(rates).length === 0 ? (
+          ) : Object.keys(unitsPerUsd).length === 0 ? (
             <Alert><AlertDescription>No rates available. Try refreshing.</AlertDescription></Alert>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {Object.entries(rates).map(([pair, rate]) => (
-                <div key={pair} className="border rounded-lg p-3 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors dark:border-gray-700">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <div className="font-medium text-sm">{pair}</div>
-                      <div className="text-lg font-bold">{rate.rate.toFixed(6)}</div>
+              {Object.entries(unitsPerUsd)
+                .filter(([code]) => code !== 'USD')
+                .map(([code, rate]) => {
+                  const meta = ratePayload?.metaByCode?.[code];
+                  const isUsdPerToken = meta?.kind === 'usd_per_token';
+                  const displayRate = isUsdPerToken ? meta?.rate ?? null : rate;
+                  const sourceLabel = meta?.frozen
+                    ? 'Frozen'
+                    : meta?.source && meta.source !== 'unavailable'
+                      ? meta.source
+                      : rate !== null
+                        ? 'Live'
+                        : 'No Oracle';
+                  return (
+                    <div key={code} className="border rounded-lg p-3 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors dark:border-gray-700">
+                      <div className="flex justify-between items-start gap-2">
+                        <div>
+                          <div className="font-medium text-sm">
+                            {isUsdPerToken ? `${code} / USD` : `USD / ${code}`}
+                          </div>
+                          <div className="text-lg font-bold tabular-nums">
+                            {displayRate !== null
+                              ? `${isUsdPerToken ? '$' : ''}${displayRate.toFixed(code === 'KES' || code === 'ZAR' ? 2 : 4)}`
+                              : 'Unpriced'}
+                          </div>
+                        </div>
+                        <Badge variant={meta?.frozen ? 'destructive' : displayRate !== null ? 'secondary' : 'outline'}>
+                          {sourceLabel}
+                        </Badge>
+                      </div>
                     </div>
-                    {getRateChange(pair)}
-                  </div>
-                </div>
-              ))}
+                  );
+                })}
             </div>
           )}
         </CardContent>

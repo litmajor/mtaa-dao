@@ -13,10 +13,6 @@ import { useToast } from '@/hooks/use-toast';
 export default function DaoGovernancePage() {
   const { id: daoId } = useParams<{ id: string }>();
 
-  if (!daoId) {
-    return <div className="p-4">Invalid DAO ID</div>;
-  }
-
   const { data: proposals = [], isLoading, error } = useQuery({
     queryKey: [`/api/governance/proposals?daoId=${daoId}`],
     queryFn: () => apiGet(`/api/governance/proposals?daoId=${daoId}`).catch(() => []),
@@ -40,11 +36,25 @@ export default function DaoGovernancePage() {
   const user = useAuthUser();
   const role = useUserRole();
   const { toast } = useToast();
+  const [showMultisig, setShowMultisig] = useState(false);
+  const [wizardInitial, setWizardInitial] = useState<string[]>([]);
+  const [wizardProposal, setWizardProposal] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmProposal, setConfirmProposal] = useState<any | null>(null);
+
+  if (!daoId) {
+    return <div className="p-4">Invalid DAO ID</div>;
+  }
 
   async function queueForExecution(proposalId: string) {
     // Only admins may queue execution directly
     if (!user || role !== 'admin') {
-      toast({ title: 'Permission', description: 'Only DAO admins may queue execution. Request elevated permissions.' }, 'error');
+      toast({
+        title: 'Permission Required',
+        description: 'Only DAO admins may queue execution. Request elevated permissions.',
+        variant: 'destructive',
+      });
       return;
     }
 
@@ -62,21 +72,15 @@ export default function DaoGovernancePage() {
         setWizardProposal(proposalId);
         setWizardInitial(suggested);
         setShowMultisig(true);
-        toast({ title: 'Multisig Required', description: 'This action requires multisig setup. Opening Multisig Wizard.', variant: 'warning' });
+        toast({ title: 'Multisig Required', description: 'This action requires multisig setup. Opening Multisig Wizard.' });
         return;
       }
 
-      toast({ title: 'Queued', description: `Proposal queued for execution (job ${payload.jobId || 'n/a'})`, variant: 'success' });
+      toast({ title: 'Queued', description: `Proposal queued for execution (job ${payload.jobId || 'n/a'})` });
     } catch (e: any) {
       toast({ title: 'Error', description: 'Failed to queue execution: ' + (e?.message || e), variant: 'destructive' });
     }
   }
-  const [showMultisig, setShowMultisig] = useState(false);
-  const [wizardInitial, setWizardInitial] = useState<string[]>([]);
-  const [wizardProposal, setWizardProposal] = useState<string | null>(null);
-  const navigate = useNavigate();
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [confirmProposal, setConfirmProposal] = useState<any | null>(null);
 
   const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
@@ -95,14 +99,14 @@ export default function DaoGovernancePage() {
 
   return (
     <div className="space-y-6 p-6">
-      <div className="grid grid-cols-12 gap-4 items-center">
-        <div className="col-span-8">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start md:items-center">
+        <div className="md:col-span-8">
           <div>
             <h1 className="text-3xl font-bold">Governance</h1>
             <p className="text-gray-600 dark:text-gray-400 mt-1">Create and vote on DAO proposals</p>
           </div>
         </div>
-        <div className="col-span-4 text-right">
+        <div className="md:col-span-4 md:text-right">
           <div className="inline-flex items-center gap-3">
             <div className="text-sm text-gray-500">Proposals: <span className="font-semibold">{operational.total}</span></div>
             <div className="text-sm text-yellow-400">Near quorum: <span className="font-semibold">{operational.nearQuorum}</span></div>
@@ -134,7 +138,7 @@ export default function DaoGovernancePage() {
         <div>
           
         </div>
-        <Button className="gap-2">
+        <Button className="gap-2" onClick={() => navigate(`/proposals?daoId=${daoId}`)}>
           <Plus className="w-4 h-4" />
           Create Proposal
         </Button>
@@ -202,7 +206,9 @@ export default function DaoGovernancePage() {
                     {proposal.status === 'passed' && !proposal.executionQueued && (
                       <Button variant="outline" size="sm" onClick={() => { setConfirmProposal(proposal); setConfirmOpen(true); }}>Queue for Execution</Button>
                     )}
-                    <Button variant="outline" size="sm">View Details</Button>
+                    <Button variant="outline" size="sm" onClick={() => navigate(`/proposals/${proposal.id}`)}>
+                      View Details
+                    </Button>
                   </div>
                 </div>
               </CardContent>
@@ -215,7 +221,7 @@ export default function DaoGovernancePage() {
               <p className="text-gray-600 dark:text-gray-400 mb-4">
                 No proposals yet. Be the first to create one!
               </p>
-              <Button>
+              <Button onClick={() => navigate(`/proposals?daoId=${daoId}`)}>
                 <Plus className="w-4 h-4 mr-2" />
                 Create First Proposal
               </Button>
@@ -231,7 +237,7 @@ export default function DaoGovernancePage() {
               onClose={() => setShowMultisig(false)}
               onCreated={(m) => {
                 setShowMultisig(false);
-                toast({ title: 'Multisig', description: 'Multisig created/queued: ' + (m?.id || m?.address || 'ok'), variant: 'success' });
+                toast({ title: 'Multisig', description: 'Multisig created/queued: ' + (m?.id || m?.address || 'ok') });
               }}
             />
           </div>

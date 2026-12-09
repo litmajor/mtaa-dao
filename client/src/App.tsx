@@ -14,6 +14,7 @@ import { PersonaProvider } from './contexts/persona-context';
 import { DaoProvider } from './contexts/dao-context';
 import MorioFloatingChat from './components/MorioFloatingChat';
 import { AlertToastManager } from './components/notifications/AlertToastManager';
+import { ServiceFeatureGate } from './components/ServiceFeatureGate';
 import { Toaster } from 'sonner';
 // Register workspace panels (core + Yuki/Amara) on app startup
 import '../../core/workspace/registerPanels';
@@ -130,6 +131,7 @@ const PricingPageLazy = lazy(() => import('./pages/pricing'));
 const SubscriptionPageLazy = lazy(() => import('./pages/subscription'));
 const TransactionLimitsPageLazy = lazy(() => import('./pages/transaction-limits'));
 const AdminBillingDashboardLazy = lazy(() => import('./pages/AdminBillingDashboard'));
+const AdminValuationAssetsLazy = lazy(() => import('./pages/admin/ValuationAssetsPage'));
 const ReputationLeaderboardLazy = lazy(() => import('./pages/ReputationLeaderboard'));
 const ReputationDashboardLazy = lazy(() => import('./pages/ReputationDashboard'));
 const DaoSettingsLazy = lazy(() => import('./pages/DaoSettings'));
@@ -338,7 +340,7 @@ function App() {
                     {/* WEEK 1 UPDATE: Use new GlobalNav */}
                     {isAuthenticated && <Suspense fallback={null}><GlobalNav /></Suspense>}
 
-                    <main id="main-content" className={isAuthenticated ? "pt-4 pb-32 lg:pb-0" : "w-full"} role="main">
+                    <main id="main-content" className={isAuthenticated ? "pt-16 pb-24 lg:pt-4 lg:pb-0" : "w-full"} role="main">
                       <Routes>
                         {/* Public routes - Authentication & Info Pages */}
                         <Route path="/" element={isAuthenticated ? <Navigate to="/dashboard" /> : <Landing />} />
@@ -406,18 +408,173 @@ function App() {
                         <Route path="/daos" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><DAOsLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/referrals" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><ReferralsLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/settings" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SettingsLazy /></Suspense></ProtectedRoute>} />
-                        {/* New feature pages (code-split stubs) */}
-                        <Route path="/developer/api-keys" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><ApiKeysLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/developer/console" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><DeveloperConsoleLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/wallet/integrations" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><WalletIntegrationsLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/onboarding" element={<Suspense fallback={<PageLoading />}><OnboardingWizardLazy /></Suspense>} />
-                        <Route path="/account/security" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><AccountSecurityLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/notifications" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><NotificationsSettingsLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/status" element={<Suspense fallback={<PageLoading />}><SystemStatusLazy /></Suspense>} />
-                        <Route path="/charts" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><ChartsHubLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/strategies/gallery" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><StrategyGalleryLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/docs/api" element={<Suspense fallback={<PageLoading />}><ApiDocsLazy /></Suspense>} />
-                        <Route path="/billing" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><BillingLazy /></Suspense></ProtectedRoute>} />
+                        {/* Staged / placeholder feature routes (gated behind FEATURE_* flags until backed by live APIs) */}
+                        <Route
+                          path="/developer/api-keys"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="developer.api_keys"
+                                title="Developer API Keys"
+                                missingReason="API key issuance, scoping, and revocation endpoints are not yet wired."
+                              >
+                                <Suspense fallback={<PageLoading />}><ApiKeysLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/developer/console"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="developer.console"
+                                title="Developer Console"
+                                missingReason="Webhook testing and API sandbox tooling are still under development."
+                              >
+                                <Suspense fallback={<PageLoading />}><DeveloperConsoleLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/wallet/integrations"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="wallet.integrations"
+                                title="Wallet Integrations"
+                                missingReason="External wallet provider diagnostics and integration controls are not yet wired here."
+                                fallbackHref="/wallet"
+                                fallbackLabel="Open Wallet"
+                              >
+                                <Suspense fallback={<PageLoading />}><WalletIntegrationsLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/onboarding"
+                          element={
+                            <ServiceFeatureGate
+                              featureKey="page.onboarding"
+                              title="Guided Onboarding Wizard"
+                              missingReason="The standalone multi-step onboarding wizard is still a placeholder. New accounts can sign up directly or browse DAOs."
+                              fallbackHref="/daos"
+                              fallbackLabel="Browse DAOs"
+                            >
+                              <Suspense fallback={<PageLoading />}><OnboardingWizardLazy /></Suspense>
+                            </ServiceFeatureGate>
+                          }
+                        />
+                        <Route
+                          path="/account/security"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="account.security_center"
+                                title="Account Security Center"
+                                missingReason="The standalone security center screen is not yet wired. Active session controls and security settings live in Session Settings."
+                                fallbackHref="/session-settings"
+                                fallbackLabel="Open Session Settings"
+                              >
+                                <Suspense fallback={<PageLoading />}><AccountSecurityLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/notifications"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="profile.notifications_center"
+                                title="Notifications & Preferences"
+                                missingReason="The dedicated notifications center route is a placeholder. Notification preferences are managed inside Account Settings."
+                                fallbackHref="/settings"
+                                fallbackLabel="Open Settings"
+                              >
+                                <Suspense fallback={<PageLoading />}><NotificationsSettingsLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/status"
+                          element={
+                            <ServiceFeatureGate
+                              featureKey="page.system_status"
+                              title="System Status"
+                              missingReason="Public service health and incident feed is not yet wired to telemetry."
+                              fallbackHref="/help"
+                              fallbackLabel="Help & Support"
+                            >
+                              <Suspense fallback={<PageLoading />}><SystemStatusLazy /></Suspense>
+                            </ServiceFeatureGate>
+                          }
+                        />
+                        <Route
+                          path="/charts"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="analytics.charts_hub"
+                                title="Charts & Visualizations"
+                                missingReason="The standalone Charts Hub is not yet wired. Live platform and vault analytics are available in Analytics Dashboard."
+                                fallbackHref="/analytics-dashboard"
+                                fallbackLabel="Open Analytics"
+                              >
+                                <Suspense fallback={<PageLoading />}><ChartsHubLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/strategies/gallery"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="trading.strategy_gallery"
+                                title="Strategy Gallery"
+                                missingReason="The strategy template gallery is not yet wired. You can author and test strategies directly in the Visual Strategy Builder."
+                                fallbackHref="/builder"
+                                fallbackLabel="Open Strategy Builder"
+                              >
+                                <Suspense fallback={<PageLoading />}><StrategyGalleryLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/docs/api"
+                          element={
+                            <ServiceFeatureGate
+                              featureKey="developer.api_docs"
+                              title="API Documentation"
+                              missingReason="Public API documentation portal is still under construction."
+                              fallbackHref="/help"
+                              fallbackLabel="Help & Support"
+                            >
+                              <Suspense fallback={<PageLoading />}><ApiDocsLazy /></Suspense>
+                            </ServiceFeatureGate>
+                          }
+                        />
+                        <Route
+                          path="/billing"
+                          element={
+                            <ProtectedRoute>
+                              <ServiceFeatureGate
+                                featureKey="payment.billing_portal"
+                                title="Billing & Subscription"
+                                missingReason="The standalone billing invoice portal is not yet wired. DAO plan billing is handled under Subscription."
+                                fallbackHref="/subscription"
+                                fallbackLabel="Manage Subscription"
+                              >
+                                <Suspense fallback={<PageLoading />}><BillingLazy /></Suspense>
+                              </ServiceFeatureGate>
+                            </ProtectedRoute>
+                          }
+                        />
                         <Route path="/session-settings" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SessionSettingsLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/subscription" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SubscriptionPageLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/subscription/:daoId" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SubscriptionManagementLazy /></Suspense></ProtectedRoute>} />
@@ -511,6 +668,7 @@ function App() {
                           <Route path="dao-analytics" element={<Suspense fallback={<PageLoading />}><AdminDAOAnalyticsLazy /></Suspense>} />
                           <Route path="billing" element={<Suspense fallback={<PageLoading />}><AdminBillingDashboardLazy /></Suspense>} />
                           <Route path="payments" element={<Suspense fallback={<PageLoading />}><PaymentReconciliationLazy /></Suspense>} />
+                          <Route path="valuation-assets" element={<Suspense fallback={<PageLoading />}><AdminValuationAssetsLazy /></Suspense>} />
                         </Route>
                         {/* Legacy Admin routes */}
                         <Route path="/superuser" element={<SuperuserRoute><Suspense fallback={<PageLoading />}><SuperUserDashboardLazy /></Suspense></SuperuserRoute>} />

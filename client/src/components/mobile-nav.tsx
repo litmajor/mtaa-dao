@@ -220,12 +220,20 @@ export function MobileNav() {
 
       {/* More Menu Overlay */}
       {showMore && (
-        <div className="fixed inset-0 z-40 lg:hidden">
+        <div
+          className="fixed inset-0 z-[60] lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="More navigation options"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowMore(false);
+          }}
+        >
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
             onClick={() => setShowMore(false)}
           />
-          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-gray-800 rounded-t-3xl shadow-2xl max-h-[80vh] overflow-y-auto">
+          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-gray-800 rounded-t-3xl shadow-2xl max-h-[85vh] overflow-y-auto pb-safe">
             {/* Header */}
             <div className="sticky top-0 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-6 py-4 flex items-center justify-between">
               <h3 className="text-lg font-bold text-gray-900 dark:text-white">More Options</h3>
@@ -233,6 +241,7 @@ export function MobileNav() {
                 variant="ghost"
                 size="sm"
                 onClick={() => setShowMore(false)}
+                aria-label="Close more options"
                 className="text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
               >
                 ✕

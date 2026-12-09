@@ -36,6 +36,7 @@ import { db } from '../../../storage';
 import { accounts, accountTransactions } from '../../../../shared/accountSchema';
 import { eq, and, gte, lte, desc } from 'drizzle-orm';
 import { exchangeRateService } from '../../../services/exchangeRateService';
+import { priceOracle } from '../../../services/priceOracle';
 import type { AggregatedBalanceRequest, AggregatedBalanceResponse, ProviderBalance } from '@shared/types/wallet';
 
 const router = express.Router({ mergeParams: true });
@@ -173,17 +174,19 @@ router.get('/:walletId/balance/cusd', isAuthenticated, recordOwnershipGuard('acc
 
 /**
  * GET /v1/wallets/:walletId/balance/exchange-rates
- * Only the KES rate has a real source (exchangeRateService, Mento oracle-backed).
- * cUSD/USDC/USDT are pegged 1:1 to USD by design, which is a reasonable static
- * assumption. CELO itself is NOT stable and has no price source wired here — I'm
- * returning null rather than a fabricated number. If a CELO price is needed,
- * `priceOracle` (imported in accountBalanceService.ts elsewhere in this codebase)
- * looks like the right existing source — wire it here rather than duplicating it.
+ * KES/USD backed by ExchangeRateService (Mento SortedOracles -> Chainlink KES/USD -> exchangerate-api).
+ * CELO/USD backed by fail-closed priceOracle.getValuationPrice('CELO') (null if quorum/Chainlink fails or frozen).
  */
 router.get('/:walletId/balance/exchange-rates', isAuthenticated, recordOwnershipGuard('account'), async (req: Request, res: Response) => {
   try {
     const { walletId } = req.params;
-    const kesRate = await exchangeRateService.getUSDtoKESRate();
+    const [kesRate, celoValuation, cusdValuation] = await Promise.all([
+      exchangeRateService.getUSDtoKESRate(),
+      priceOracle.getValuationPrice('CELO').catch(() => null),
+      priceOracle.getValuationPrice('cUSD').catch(() => null),
+    ]);
+    const celoCircuit = priceOracle.getValuationCircuitStatus('CELO');
+    const kesCache = exchangeRateService.getCacheInfo();
 
     res.json({
       success: true,
@@ -191,11 +194,36 @@ router.get('/:walletId/balance/exchange-rates', isAuthenticated, recordOwnership
         walletId,
         baseCurrency: 'USD',
         rates: {
-          cUSD: 1.0,
+          cUSD: cusdValuation ? cusdValuation.priceUsd : 1.0,
           USDC: 1.0,
           USDT: 1.0,
           KES: kesRate,
-          CELO: null, // TODO: wire priceOracle — no source for a volatile-asset price here
+          CELO: celoValuation ? celoValuation.priceUsd : null,
+        },
+        sources: {
+          KES: {
+            rate: kesRate,
+            kind: 'fiat_per_usd',
+            source: kesCache.source || 'exchange_rate_service',
+            confidence: 'high',
+          },
+          CELO: celoValuation
+            ? {
+                rate: celoValuation.priceUsd,
+                kind: 'usd_per_token',
+                source: celoValuation.sourcesUsed.map((s) => s.source).join('+') || 'price_oracle',
+                confidence: celoValuation.confidence,
+                frozen: celoCircuit.frozen,
+                chainlink: celoValuation.chainlink,
+                asOf: celoValuation.asOf.toISOString(),
+              }
+            : {
+                rate: null,
+                kind: 'usd_per_token',
+                source: celoCircuit.frozen ? 'circuit_breaker_frozen' : 'unavailable',
+                confidence: 'none',
+                frozen: celoCircuit.frozen,
+              },
         },
         timestamp: new Date().toISOString(),
       },

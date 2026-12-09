@@ -24,8 +24,9 @@ import { Lock, Zap, RefreshCw, Eye, EyeOff, TrendingDown } from 'lucide-react';
 import { useBalanceAggregator } from '@/hooks/useBalanceAggregator';
 import { useQuery } from '@tanstack/react-query';
 import { PriceBadge } from './PriceDisplay';
+import { ServiceFeatureGate } from '@/components/ServiceFeatureGate';
 
-const BalanceAggregatorWidget: React.FC = () => {
+const BalanceAggregatorWidgetContent: React.FC = () => {
   const [balanceVisible, setBalanceVisible] = useState(true);
   const [currencyPreferences, setCurrencyPreferences] = useState({
     primary: 'cUSD',
@@ -718,6 +719,19 @@ const StatCard: React.FC<StatCardProps> = ({ label, value, subtext }) => (
     <p className="text-2xl font-bold mb-1">{value}</p>
     <p className="text-xs text-gray-500 dark:text-gray-500">{subtext}</p>
   </div>
+);
+
+const BalanceAggregatorWidget: React.FC = () => (
+  <ServiceFeatureGate
+    featureKey="wallet.balance_aggregator"
+    title="External Balance Aggregator"
+    missingReason="Cross-provider wallet aggregation (MetaMask, Valora, MiniPay) is disabled until /api/v1/wallets/balance/aggregated is wired to live portfolio balances instead of the zero-balance stub."
+    fallbackHref="/wallet/dashboard"
+    fallbackLabel="Open Wallet Dashboard"
+    inline
+  >
+    <BalanceAggregatorWidgetContent />
+  </ServiceFeatureGate>
 );
 
 export default BalanceAggregatorWidget;

@@ -132,7 +132,7 @@ export default function GlobalNav() {
   ];
 
   return (
-    <nav className="sticky top-14 mt-14 lg:top-0 lg:mt-0 z-40 border-b border-border bg-background/95 dark:bg-slate-900/95 backdrop-blur-sm transition-colors">
+    <nav className="hidden lg:block sticky top-0 z-40 border-b border-border bg-background/95 dark:bg-slate-900/95 backdrop-blur-sm transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16">
           {/* Logo */}
@@ -156,7 +156,7 @@ export default function GlobalNav() {
                       <Button
                         variant={active ? "primary" : "ghost"}
                         size="sm"
-                        className={active ? "gap-2" : "gap-2 text-slate-300 hover:text-white hover:bg-slate-800"}
+                        className={active ? "gap-2" : "gap-2 text-muted-foreground hover:text-foreground hover:bg-muted"}
                       >
                         <IconComponent className="h-4 w-4" />
                         <span>{item.label}</span>
@@ -205,7 +205,7 @@ export default function GlobalNav() {
             {user && <DaoContextSelector />}
 
             {/* Profile Switcher Buttons (ENHANCED - Visible quick access) */}
-            <div className="hidden sm:flex gap-1 items-center px-2 py-1 bg-slate-800/50 rounded-lg border border-slate-700">
+            <div className="hidden sm:flex gap-1 items-center px-2 py-1 bg-muted/60 rounded-lg border border-border">
               {profileOptions.map((profile) => (
                 <Tooltip key={profile.id}>
                   <TooltipTrigger asChild>

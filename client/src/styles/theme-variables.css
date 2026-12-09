@@ -89,7 +89,7 @@
   --semantic-popover-foreground: #0F172A;
   --semantic-primary: #FF7F3F;
   --semantic-primary-foreground: #0F172A;
-  --semantic-secondary: #8B5FBF;
+  --semantic-secondary: #1E293B;
   --semantic-secondary-foreground: #FFFFFF;
   --semantic-muted: #F3F4F6;
   --semantic-muted-foreground: #6B7280;
@@ -97,8 +97,8 @@
   --semantic-accent-foreground: #FFFFFF;
   --semantic-destructive: #EF4444;
   --semantic-destructive-foreground: #FFFFFF;
-  --semantic-border: #F3F4F6;
-  --semantic-input: #F3F4F6;
+  --semantic-border: #E2E8F0;
+  --semantic-input: #CBD5E1;
   --semantic-ring: #FF7F3F;
 
   /* Typography */
@@ -224,8 +224,8 @@
   --semantic-popover-foreground: #E2E8F0;
   --semantic-primary: #FF7F3F;
   --semantic-primary-foreground: #0F172A;
-  --semantic-secondary: #8B5FBF;
-  --semantic-secondary-foreground: #FFFFFF;
+  --semantic-secondary: #334155;
+  --semantic-secondary-foreground: #F8FAFC;
   --semantic-muted: #334155;
   --semantic-muted-foreground: #94A3B8;
   --semantic-accent: #14B8A6;
@@ -233,7 +233,7 @@
   --semantic-destructive: #EF4444;
   --semantic-destructive-foreground: #FFFFFF;
   --semantic-border: #334155;
-  --semantic-input: #334155;
+  --semantic-input: #475569;
   --semantic-ring: #FF7F3F;
 }
 

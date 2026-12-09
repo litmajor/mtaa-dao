@@ -8,7 +8,7 @@
  * 
  * Features:
  * - Auto-refresh on interval
- * - Error handling with fallback to mock data
+ * - Explicit error state (never returns fabricated balances on failure)
  * - Loading state management
  * - Hooks into daoId from React Router
  */
@@ -55,76 +55,28 @@ interface UseTreasuryDataResult {
 }
 
 /**
- * Mock data generator (used as fallback)
- */
-function generateMockTreasuryData(daoId: string): TreasuryData {
-  return {
-    totalAssets: 48500000,
-    tokenHoldings: [
-      {
-        symbol: 'ETH',
-        name: 'Ethereum',
-        amount: 15000,
-        value: 36750000,
-        allocation: 75.8,
-        decimals: 18,
-        address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
-      },
-      {
-        symbol: 'USDC',
-        name: 'USD Coin',
-        amount: 8000000,
-        value: 8000000,
-        allocation: 16.5,
-        decimals: 6,
-        address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      },
-      {
-        symbol: 'DAO',
-        name: 'MTAA DAO Token',
-        amount: 300000,
-        value: 3750000,
-        allocation: 7.7,
-        decimals: 18,
-        address: '0x0000000000000000000000000000000000000000',
-      },
-    ],
-    governanceWeight: 42.3,
-    monthlyBudget: 500000,
-    spentThisMonth: 287500,
-    lastUpdated: new Date().toISOString(),
-    daoId,
-  };
-}
-
-/**
  * Fetch treasury data from backend API
  */
 async function fetchTreasuryData(daoId: string): Promise<TreasuryData> {
-  try {
-    const response = await fetch(`/api/treasury/data/${daoId}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
+  const response = await fetch(`/api/treasury/data/${daoId}`, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    credentials: 'include',
+  });
 
-    if (!response.ok) {
-      throw new Error(`Failed to fetch treasury data: ${response.statusText}`);
-    }
-
-    const result = await response.json();
-
-    if (!result.success || !result.data) {
-      throw new Error('Invalid treasury data response');
-    }
-
-    return result.data;
-  } catch (error) {
-    console.error('[Treasury Hook] Error fetching data:', error);
-    // Return mock data as fallback
-    return generateMockTreasuryData(daoId);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch treasury data (${response.status}): ${response.statusText}`);
   }
+
+  const result = await response.json();
+
+  if (!result.success || !result.data) {
+    throw new Error(result?.error || 'Invalid treasury data response');
+  }
+
+  return result.data;
 }
 
 /**
@@ -201,8 +153,7 @@ export function useTreasuryData(options: UseTreasuryDataOptions = {}): UseTreasu
     } catch (err) {
       const error = err instanceof Error ? err : new Error('Failed to fetch treasury data');
       setError(error);
-      // Use mock data on error
-      setData(generateMockTreasuryData(daoId));
+      setData(null);
     } finally {
       setLoading(false);
     }

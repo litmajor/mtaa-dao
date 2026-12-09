@@ -9,6 +9,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy } from 'react';
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import {
   ArrowUpRight,
   Send,
@@ -207,21 +208,6 @@ const Badge = ({ children, className = '' }: { children: ReactNode; className?: 
     <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold transition-colors ${className}`}>
       {children}
     </span>
-  );
-};
-
-const Link = ({ to, children, className = '', onClick }: { to: string; children: ReactNode; className?: string; onClick?: () => void }) => {
-  return (
-    <a 
-      href={to} 
-      className={className} 
-      onClick={(e) => {
-        e.preventDefault();
-        onClick?.();
-      }}
-    >
-      {children}
-    </a>
   );
 };
 
@@ -541,7 +527,7 @@ const QuickActions = React.memo(({ actions, onActionClick }: QuickActionsProps) 
           );
         })}
         
-        <Link to="/features" className="flex-shrink-0 w-28 lg:w-auto" onClick={undefined}>
+        <Link to="/settings" className="flex-shrink-0 w-28 lg:w-auto">
           <div className="h-full bg-slate-700 hover:bg-slate-600 rounded-lg p-3 md:p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-all transform hover:scale-105 active:scale-95 hover:shadow-sm">
             <div className="bg-slate-500 p-2 md:p-3 rounded-lg text-white">
               <MoreHorizontal className="h-5 w-5" />
@@ -720,7 +706,7 @@ const ProposalCard = React.memo(({ proposal }: ProposalCardProps) => {
   }, [proposal?.currentVotes, proposal?.votesRequired]);
 
   return (
-    <Link to={`/proposal/${proposal?.id}`} onClick={undefined}>
+    <Link to={`/proposals/${proposal?.id}`}>
       <div className="bg-slate-700 rounded-lg p-4 hover:bg-slate-600 transition-colors cursor-pointer">
         <div className="flex items-start justify-between mb-2 gap-2">
           <h4 className="text-white font-medium flex-1 line-clamp-2">{proposal?.title}</h4>
@@ -1688,13 +1674,13 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                     📌 My DAOs
                   </h3>
                   <div className="flex gap-2">
-                    <Link to="/daos/discover">
-                      <Button size="sm" variant="ghost" className="text-purple-400 hover:text-purple-300 text-xs">
+                    <Link to="/daos#available">
+                      <Button size="sm" variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs">
                         🔍 Discover
                       </Button>
                     </Link>
-                    <Link to="/daos/create">
-                      <Button size="sm" variant="ghost" className="text-purple-400 hover:text-purple-300 text-xs">
+                    <Link to="/create-dao">
+                      <Button size="sm" variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs">
                         ➕ Create
                       </Button>
                     </Link>
@@ -1856,8 +1842,8 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                 ))}
               </div>
               {data.activeProposals.length > PREVIEW_LIMITS.PROPOSALS && (
-                <Link to="/governance" className="mt-4 block">
-                  <Button variant="ghost" className="text-purple-400 hover:text-purple-300 text-xs w-full">
+                <Link to="/proposals" className="mt-4 block">
+                  <Button variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs w-full">
                     View All Proposals ({data.activeProposals.length}) →
                   </Button>
                 </Link>
@@ -1908,8 +1894,8 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                   ))}
                 </div>
                 {data.activeEscrows.length > PREVIEW_LIMITS.ESCROWS && (
-                  <Link to="/escrows" className="mt-4 block">
-                    <Button variant="ghost" className="text-purple-400 hover:text-purple-300 text-xs w-full">
+                  <Link to="/escrow" className="mt-4 block">
+                    <Button variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs w-full">
                       View All Escrows ({data.activeEscrows.length}) →
                     </Button>
                   </Link>
@@ -1930,8 +1916,8 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                 ))}
               </div>
               {data?.recentTransactions?.length > PREVIEW_LIMITS.TRANSACTIONS && (
-                <Link to="/transactions" className="mt-4 block">
-                  <Button variant="ghost" className="text-purple-400 hover:text-purple-300 text-xs w-full">
+                <Link to="/wallet" className="mt-4 block">
+                  <Button variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs w-full">
                     View All Transactions ({data.recentTransactions.length}) →
                   </Button>
                 </Link>
@@ -2045,8 +2031,8 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                   Send
                 </Button>
               </div>
-              <Link to="/dao-chat" className="mt-3 block">
-                <Button variant="ghost" className="text-purple-400 hover:text-purple-300 text-xs w-full">
+              <Link to="/daos" className="mt-3 block">
+                <Button variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs w-full">
                   View All Messages →
                 </Button>
               </Link>

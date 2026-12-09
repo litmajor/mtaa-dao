@@ -109,24 +109,24 @@ export function AmaraDashboard({ data }: { data: DashboardData }) {
       <div className="bg-slate-800 rounded-xl p-6 border border-slate-700">
         <h3 className="text-lg font-bold text-white mb-4">Power Tools</h3>
         <div className="grid grid-cols-2 gap-3">
-          <Link to="/trading/dex">
+          <Link to="/defi-dex">
             <Button variant="outline" className="w-full justify-start">
               🔄 DEX Trading
             </Button>
           </Link>
-          <Link to="/trading/farm">
+          <Link to="/staking">
             <Button variant="outline" className="w-full justify-start">
-              🌾 Yield Farming
+              🌾 Yield Staking
             </Button>
           </Link>
-          <Link to="/trading/bridge">
+          <Link to="/cross-chain/bridge">
             <Button variant="outline" className="w-full justify-start">
               🌉 Cross-Chain Bridge
             </Button>
           </Link>
-          <Link to="/advanced">
+          <Link to="/settings">
             <Button variant="outline" className="w-full justify-start">
-              ⚙️ Advanced Settings
+              ⚙️ Account Settings
             </Button>
           </Link>
         </div>

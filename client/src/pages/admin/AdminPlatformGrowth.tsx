@@ -11,6 +11,7 @@ import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { authClient } from '@/utils/authClient';
 
 interface GrowthMetric {
@@ -37,12 +38,14 @@ export default function AdminPlatformGrowth() {
   const [growthData, setGrowthData] = useState<GrowthMetric[]>([]);
   const [segments, setSegments] = useState<UserSegment[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState('overview');
   const [dateRange, setDateRange] = useState('30d');
 
   const fetchGrowthData = async () => {
     try {
       setLoading(true);
+      setError(null);
 
       const [growthData, segmentsData] = await Promise.all([
         authClient.get(`/api/admin/growth/metrics?range=${dateRange}`),
@@ -51,8 +54,9 @@ export default function AdminPlatformGrowth() {
 
       setGrowthData(growthData.metrics || []);
       setSegments(segmentsData.segments || []);
-    } catch (error) {
-      console.error('Failed to fetch growth data:', error);
+    } catch (err: any) {
+      console.error('Failed to fetch growth data:', err);
+      setError(err?.message || 'Failed to fetch platform growth metrics');
     } finally {
       setLoading(false);
     }
@@ -92,6 +96,18 @@ export default function AdminPlatformGrowth() {
             Refresh
           </Button>
         </div>
+
+        {/* Error Banner */}
+        {error && (
+          <Alert variant="destructive" className="mb-6">
+            <AlertDescription className="flex items-center justify-between gap-2">
+              <span>{error}</span>
+              <Button variant="outline" size="sm" onClick={fetchGrowthData}>
+                Retry
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
 
         {/* Key Metrics */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">

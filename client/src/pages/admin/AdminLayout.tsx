@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Outlet, useLocation, Link } from 'react-router-dom';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth, isAdminUser } from '@/hooks/useAuth';
 import { Navigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -9,6 +9,7 @@ import {
   Lock,
   Activity,
   Zap,
+  ShieldAlert,
   Menu,
   X,
   LogOut,
@@ -27,13 +28,9 @@ export function AdminLayout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  // Check if user is super_admin
-  const isSuperAdmin = useMemo(
-    () => user?.role === 'super_admin',
-    [user]
-  );
+  const hasAdminAccess = useMemo(() => isAdminUser(user), [user]);
 
-  if (!isSuperAdmin) {
+  if (!hasAdminAccess) {
     return <Navigate to="/dashboard" replace />;
   }
 
@@ -67,6 +64,11 @@ export function AdminLayout() {
       icon: <Activity className="w-5 h-5" />,
       label: 'Health Monitor',
       path: '/admin/health',
+    },
+    {
+      icon: <ShieldAlert className="w-5 h-5" />,
+      label: 'Valuation Assets',
+      path: '/admin/valuation-assets',
     },
   ];
 

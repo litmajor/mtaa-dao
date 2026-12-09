@@ -14,6 +14,7 @@ import {
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { authClient } from '@/utils/authClient';
 import { useWebSocket } from '@/hooks/useWebSocket';
@@ -71,13 +72,15 @@ export default function AdminDashboardOverview() {
   const [chainHealth, setChainHealth] = useState<ChainHealth[]>([]);
   const [agentStatus, setAgentStatus] = useState<AgentStatus[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState('overview');
   const [wsConnected, setWsConnected] = useState(false);
 
-  // Fetch metrics
+  // Fetch metrics independently of WebSocket state
   const fetchMetrics = async () => {
     try {
       setLoading(true);
+      setError(null);
 
       const [metricsData, chainsData, agentsData] = await Promise.all([
         authClient.get('/api/admin/platform-metrics'),
@@ -88,12 +91,17 @@ export default function AdminDashboardOverview() {
       setMetrics(metricsData);
       setChainHealth(chainsData.chains || []);
       setAgentStatus(agentsData.agents || []);
-    } catch (error) {
-      console.error('Failed to fetch admin metrics:', error);
+    } catch (err: any) {
+      console.error('Failed to fetch admin metrics:', err);
+      setError(err?.message || 'Failed to load platform metrics');
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    void fetchMetrics();
+  }, []);
 
   // WebSocket event listeners for real-time updates
   useEffect(() => {
@@ -194,27 +202,15 @@ export default function AdminDashboardOverview() {
     },
   ];
 
-  // Volume chart data
-  const volumeData = [
-    { time: '12 AM', volume: 2400 },
-    { time: '4 AM', volume: 1398 },
-    { time: '8 AM', volume: 9800 },
-    { time: '12 PM', volume: 3908 },
-    { time: '4 PM', volume: 4800 },
-    { time: '8 PM', volume: 3800 },
-    { time: '12 AM', volume: 4300 },
-  ];
+  // Volume & distribution series must come from API telemetry (never fabricated static arrays)
+  const volumeData = Array.isArray((metrics as any)?.volumeHistory)
+    ? ((metrics as any).volumeHistory as Array<{ time: string; volume: number }>)
+    : [];
+  const txDistribution = Array.isArray((metrics as any)?.txDistribution)
+    ? ((metrics as any).txDistribution as Array<{ name: string; value: number }>)
+    : [];
 
-  // Transaction distribution
-  const txDistribution = [
-    { name: 'Swaps', value: 35 },
-    { name: 'Transfers', value: 25 },
-    { name: 'Vault Deposits', value: 20 },
-    { name: 'Governance', value: 12 },
-    { name: 'Other', value: 8 },
-  ];
-
-  const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444'];
+  const COLORS = ['#FF7F3F', '#10b981', '#f59e0b', '#3b82f6', '#ef4444'];
 
   return (
     <div className="min-h-screen bg-slate-950 p-6">
@@ -249,6 +245,18 @@ export default function AdminDashboardOverview() {
           </Button>
         </div>
 
+        {/* Error Alert */}
+        {error && (
+          <Alert variant="destructive" className="mb-6">
+            <AlertDescription className="flex items-center justify-between gap-2">
+              <span>{error}</span>
+              <Button variant="outline" size="sm" onClick={fetchMetrics}>
+                Retry
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+
         {/* Platform Health Status */}
         <div className="bg-gradient-to-r from-slate-800 to-slate-900 rounded-lg border border-slate-700 p-6 mb-6">
           <div className="flex items-center justify-between">
@@ -267,7 +275,7 @@ export default function AdminDashboardOverview() {
         </div>
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="grid w-full grid-cols-5 bg-slate-800">
+          <TabsList className="flex flex-wrap sm:grid w-full sm:grid-cols-5 h-auto bg-slate-800">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="chains">Chains</TabsTrigger>
             <TabsTrigger value="agents">Agents</TabsTrigger>
@@ -301,25 +309,37 @@ export default function AdminDashboardOverview() {
               {/* Volume Chart */}
               <Card className="bg-slate-800 border-slate-700 p-6">
                 <h3 className="text-lg font-semibold text-white mb-4">Trading Volume (24h)</h3>
-                <div style={{ height: 300 }}>
-                  <Chart
-                    type="line"
-                    data={{ labels: volumeData.map(v => v.time), datasets: [{ label: 'Volume', data: volumeData.map(v => v.volume), borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.06)', tension: 0.2 }] }}
-                    options={{ responsive: true, maintainAspectRatio: false, plugins: { tooltip: { enabled: true } } }}
-                  />
-                </div>
+                {volumeData.length > 0 ? (
+                  <div style={{ height: 300 }}>
+                    <Chart
+                      type="line"
+                      data={{ labels: volumeData.map(v => v.time), datasets: [{ label: 'Volume', data: volumeData.map(v => v.volume), borderColor: '#FF7F3F', backgroundColor: 'rgba(255,127,63,0.1)', tension: 0.2 }] }}
+                      options={{ responsive: true, maintainAspectRatio: false, plugins: { tooltip: { enabled: true } } }}
+                    />
+                  </div>
+                ) : (
+                  <div className="h-[300px] flex items-center justify-center text-sm text-slate-400">
+                    No live 24h volume series reported from `/api/admin/platform-metrics`.
+                  </div>
+                )}
               </Card>
 
               {/* Transaction Distribution */}
               <Card className="bg-slate-800 border-slate-700 p-6">
                 <h3 className="text-lg font-semibold text-white mb-4">Transaction Distribution</h3>
-                <div style={{ height: 300 }}>
-                  <Chart
-                    type="doughnut"
-                    data={{ labels: txDistribution.map(t => t.name), datasets: [{ data: txDistribution.map(t => t.value), backgroundColor: COLORS }] }}
-                    options={{ responsive: true, maintainAspectRatio: false, plugins: { tooltip: { enabled: true } } }}
-                  />
-                </div>
+                {txDistribution.length > 0 ? (
+                  <div style={{ height: 300 }}>
+                    <Chart
+                      type="doughnut"
+                      data={{ labels: txDistribution.map(t => t.name), datasets: [{ data: txDistribution.map(t => t.value), backgroundColor: COLORS }] }}
+                      options={{ responsive: true, maintainAspectRatio: false, plugins: { tooltip: { enabled: true } } }}
+                    />
+                  </div>
+                ) : (
+                  <div className="h-[300px] flex items-center justify-center text-sm text-slate-400">
+                    No live transaction distribution reported from `/api/admin/platform-metrics`.
+                  </div>
+                )}
               </Card>
             </div>
 

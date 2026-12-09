@@ -28,35 +28,35 @@ export default function DaoOfTheWeekBanner() {
   const dao = data.data;
 
   return (
-    <Card className="bg-gradient-to-r from-yellow-50 to-orange-50 border-2 border-yellow-400 mb-8">
+    <Card className="bg-gradient-to-r from-orange-500/15 via-amber-500/10 to-slate-900 border border-orange-500/35 mb-8 text-left shadow-lg">
       <CardContent className="p-6">
         <div className="flex items-center justify-between flex-wrap gap-4">
           <div className="flex items-center gap-4">
-            <div className="bg-yellow-400 rounded-full p-3">
-              <Award className="w-8 h-8 text-yellow-900" />
+            <div className="bg-[#FF7F3F] rounded-full p-3 flex-shrink-0">
+              <Award className="w-7 h-7 text-slate-950" />
             </div>
             <div>
-              <Badge className="bg-yellow-500 text-yellow-900 mb-2">
-                DAO OF THE WEEK 🏆
+              <Badge className="bg-[#FF7F3F] text-slate-950 font-semibold mb-2">
+                DAO OF THE WEEK
               </Badge>
-              <h3 className="text-2xl font-bold text-gray-900">{dao.name}</h3>
-              <p className="text-gray-600 text-sm">{dao.description}</p>
+              <h3 className="text-2xl font-bold text-white">{dao.name}</h3>
+              <p className="text-slate-300 text-sm">{dao.description}</p>
             </div>
           </div>
           <div className="flex gap-6">
             <div className="text-center">
-              <div className="flex items-center gap-1 text-gray-900">
-                <Users className="w-4 h-4" />
-                <span className="font-bold">{dao.member_count}</span>
+              <div className="flex items-center gap-1 text-white">
+                <Users className="w-4 h-4 text-orange-400" />
+                <span className="font-bold tabular-nums">{dao.member_count}</span>
               </div>
-              <p className="text-xs text-gray-600">Members</p>
+              <p className="text-xs text-slate-400">Members</p>
             </div>
             <div className="text-center">
-              <div className="flex items-center gap-1 text-gray-900">
-                <TrendingUp className="w-4 h-4" />
-                <span className="font-bold">{dao.proposal_count}</span>
+              <div className="flex items-center gap-1 text-white">
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                <span className="font-bold tabular-nums">{dao.proposal_count}</span>
               </div>
-              <p className="text-xs text-gray-600">Proposals</p>
+              <p className="text-xs text-slate-400">Proposals</p>
             </div>
           </div>
         </div>
