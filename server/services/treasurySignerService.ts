@@ -219,7 +219,23 @@ export async function prepareSignerTx(
     throw new SignerFlowError(400, `Unsupported action. Use one of: ${SIGNER_ACTIONS.join(', ')}`, 'BAD_ACTION');
   }
   const ctx = await loadContext(input.daoId, input.userId, chain);
-  const data = encode(input.action as SignerAction, input.params || {});
+  let params = input.params || {};
+  if (input.action === 'proposeWithdrawal') {
+    // App-level policy: a withdrawal proposal is built only from an approved instruction. The
+    // recipient, amount and reason come from that record, never from the request. (The contract
+    // itself lets any signer propose; this keeps the platform's own flow tied to DAO decisions.)
+    if (!params.withdrawalId) {
+      throw new SignerFlowError(400, 'withdrawalId is required: propose from an approved withdrawal.', 'BAD_PARAMS');
+    }
+    const { paramsForProposal, WithdrawalError } = await import('./treasuryWithdrawalService');
+    try {
+      params = await paramsForProposal(String(params.withdrawalId), input.daoId);
+    } catch (err) {
+      if (err instanceof WithdrawalError) throw new SignerFlowError(err.status, err.message, err.code);
+      throw err;
+    }
+  }
+  const data = encode(input.action as SignerAction, params);
   const sim = await chain.simulate(ctx.wallet, ctx.treasury, data);
   if (!sim.ok) {
     throw new SignerFlowError(409, `The treasury would reject this: ${sim.reason}`, 'WOULD_REVERT');
@@ -344,7 +360,18 @@ export async function recordSignerTx(
       .limit(1);
     return again;
   }
+  void syncWithdrawals(ctx.daoId);
   return row;
+}
+
+/** Let the withdrawal records catch up with a newly recorded signer action. Failures are retried by the worker. */
+async function syncWithdrawals(daoId: string): Promise<void> {
+  try {
+    const { refreshOpenWithdrawals } = await import('./treasuryWithdrawalService');
+    await refreshOpenWithdrawals({ daoId });
+  } catch {
+    /* the worker repeats this */
+  }
 }
 
 /** Move a recorded action forward from what the chain says now. A reverted or missing tx is never "confirmed". */

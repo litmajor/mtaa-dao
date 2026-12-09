@@ -20,6 +20,7 @@ import intelligenceRouter from './intelligence';
 import multisigRouter from './multisig-unified';
 import vaultsRouter from './vaults';
 import onchainRouter from './onchain';
+import settlementsRouter from './settlements';
 
 const router = express.Router({ mergeParams: true });
 
@@ -48,6 +49,7 @@ router.use('/intelligence', intelligenceRouter);
 router.use('/multisig', multisigRouter);
 router.use('/vaults', vaultsRouter);
 router.use('/onchain', onchainRouter);
+router.use('/settlements', settlementsRouter);
 
 /**
  * Health check endpoint (unprotected within DAO context)

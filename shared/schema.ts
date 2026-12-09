@@ -5559,3 +5559,42 @@ export const treasuryOnchainActions = pgTable("treasury_onchain_actions", {
   txUnique: uniqueIndex("treasury_onchain_actions_tx_uq").on(table.chainId, table.txHash),
   daoProposalIdx: index("treasury_onchain_actions_dao_idx").on(table.daoId, table.proposalId),
 }));
+
+
+// One record per approved withdrawal instruction: internal proposal, chain proposal, transactions and
+// settlement state. settlement_mode ('ledger' | 'onchain') is fixed at creation.
+export type TreasuryWithdrawalState =
+  | 'authorized' | 'awaiting_chain' | 'proposed' | 'execution_submitted' | 'execution_included'
+  | 'confirmed' | 'reconciled' | 'settled' | 'failed' | 'cancelled' | 'expired' | 'reconciliation_required';
+export const treasuryWithdrawals = pgTable("treasury_withdrawals", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  daoId: uuid("dao_id").notNull().references(() => daos.id, { onDelete: "cascade" }),
+  proposalId: uuid("proposal_id").notNull().references(() => proposals.id),
+  executionId: uuid("execution_id"),
+  operationId: uuid("operation_id"),
+  settlementMode: text("settlement_mode").$type<'ledger' | 'onchain'>().notNull(),
+  state: text("state").$type<TreasuryWithdrawalState>().notNull(),
+  recipient: text("recipient").notNull(),
+  amount: numeric("amount", { precision: 78, scale: 18 }).notNull(),
+  currency: text("currency").notNull(),
+  treasuryAddress: text("treasury_address"),
+  chainId: integer("chain_id"),
+  onchainProposalId: text("onchain_proposal_id"),
+  proposalTxHash: text("proposal_tx_hash"),
+  proposalBlock: bigint("proposal_block", { mode: "number" }),
+  executionTxHash: text("execution_tx_hash"),
+  executionBlock: bigint("execution_block", { mode: "number" }),
+  confirmations: integer("confirmations").notNull().default(0),
+  evidenceType: text("evidence_type"),
+  evidenceReference: text("evidence_reference"),
+  settledBy: text("settled_by"),
+  attempt: integer("attempt").notNull().default(1),
+  history: jsonb("history").$type<Array<Record<string, unknown>>>().notNull().default([]),
+  createdBy: text("created_by").notNull(),
+  failureReason: text("failure_reason"),
+  settledAt: timestamp("settled_at"),
+  reconciledAt: timestamp("reconciled_at"),
+  accountedAt: timestamp("accounted_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
