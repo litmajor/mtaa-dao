@@ -105,6 +105,7 @@ import { migrateWalletCanonicalModel } from './067-wallet-canonical-model';
 import { migrateTreasuryDeploymentJobs } from './068-treasury-deployment-jobs';
 import { migrateTreasuryOnchainActions } from './069-treasury-onchain-actions';
 import { migrateWalletVerificationAndFounderAdmin } from './069-wallet-verification-and-founder-admin';
+import { migrateTreasuryWithdrawals } from './070-treasury-withdrawals';
 
 export interface MigrationResult {
   success: boolean;
@@ -509,6 +510,13 @@ export async function runAllMigrations(): Promise<MigrationResult> {
       await migrateWalletVerificationAndFounderAdmin();
     } catch (err: any) {
       errors.push(`Wallet verification and founder admin migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateTreasuryWithdrawals();
+    } catch (err: any) {
+      errors.push(`Treasury withdrawals migration failed: ${err.message}`);
       throw err;
     }
 

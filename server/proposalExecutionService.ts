@@ -197,6 +197,17 @@ export class ProposalExecutionService {
             .set({ status: 'passed', updatedAt: new Date() })
             .where(and(eq(proposals.id, proposalId), eq(proposals.status, 'executing')));
         });
+        // Create the withdrawal record that carries this payout through settlement. If it cannot be
+        // created now (chain unreachable), the proposal stays settlement_pending and this runs again.
+        try {
+          const { createFromExecution } = await import('./services/treasuryWithdrawalService');
+          await createFromExecution(
+            { id: executionId, proposalId, daoId, executionData },
+            String(actualExecutor || executorUserId || 'system')
+          );
+        } catch (err) {
+          console.error(`Could not create withdrawal record for proposal ${proposalId}:`, err);
+        }
         return { executionId, proposalId, status: 'settlement_pending', result };
       }
 
