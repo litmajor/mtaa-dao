@@ -75,9 +75,14 @@ export function ThemeProvider({
     if (theme === "system") {
       const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
       const handleChange = () => {
-        setActualTheme(getSystemTheme());
+        const systemTheme = getSystemTheme();
+        setActualTheme(systemTheme);
+        const root = document.documentElement;
+        root.classList.remove("light", "dark");
+        root.classList.add(systemTheme);
+        root.style.colorScheme = systemTheme;
       };
-      
+
       mediaQuery.addEventListener("change", handleChange);
       return () => mediaQuery.removeEventListener("change", handleChange);
     }

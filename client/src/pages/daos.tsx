@@ -206,9 +206,9 @@ export default function EnhancedDAOs() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 via-blue-50 to-purple-50 dark:from-gray-900 dark:via-gray-800 dark:to-purple-900 flex items-center justify-center">
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 via-orange-50/40 to-amber-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-orange-950/20 flex items-center justify-center">
         <div className="text-center">
-          <Loader2 className="w-12 h-12 text-purple-600 animate-spin mx-auto mb-4" />
+          <Loader2 className="w-12 h-12 text-[#FF7F3F] animate-spin mx-auto mb-4" />
           <p className="text-lg text-gray-600 dark:text-gray-400">Loading DAOs...</p>
         </div>
       </div>
@@ -217,12 +217,12 @@ export default function EnhancedDAOs() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 via-blue-50 to-purple-50 dark:from-gray-900 dark:via-gray-800 dark:to-purple-900 flex items-center justify-center">
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 via-orange-50/40 to-amber-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-orange-950/20 flex items-center justify-center">
         <div className="text-center">
           <p className="text-lg text-red-600 mb-4">Failed to load DAOs</p>
           <button 
             onClick={() => window.location.reload()} 
-            className="px-6 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors"
+            className="px-6 py-2 bg-[#FF7F3F] text-slate-950 font-semibold rounded-lg hover:bg-[#E56D2E] transition-colors"
           >
             Retry
           </button>
@@ -245,7 +245,7 @@ export default function EnhancedDAOs() {
       {/* Trending indicator */}
       {dao.trending && (
         <div className="absolute top-3 right-3 z-10">
-          <div className="flex items-center gap-1 px-2 py-1 bg-gradient-to-r from-orange-400 to-pink-500 text-white text-xs font-semibold rounded-full shadow-lg animate-pulse">
+          <div className="flex items-center gap-1 px-2 py-1 bg-gradient-to-r from-[#FF7F3F] to-amber-500 text-slate-950 text-xs font-semibold rounded-full shadow-lg motion-safe:animate-pulse">
             <TrendingUp className="w-3 h-3" />
             Hot
           </div>
@@ -260,7 +260,7 @@ export default function EnhancedDAOs() {
               {dao.avatar}
             </div>
             <div>
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-1 group-hover:text-transparent group-hover:bg-gradient-to-r group-hover:from-purple-600 group-hover:to-pink-600 group-hover:bg-clip-text transition-all duration-300">
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-1 group-hover:text-[#FF7F3F] transition-all duration-300">
                 {dao.name}
               </h3>
               {getRoleBadge(
@@ -543,13 +543,13 @@ export default function EnhancedDAOs() {
         {(currentView === "joined" ? joinedDAOs : availableDAOs).length === 0 && (
           <div className="text-center py-16">
             <div className="relative mb-8">
-              <div className="w-24 h-24 bg-gradient-to-br from-purple-500 to-pink-500 rounded-full flex items-center justify-center mx-auto mb-6 shadow-2xl">
-                <Plus className="h-12 w-12 text-white" />
+              <div className="w-24 h-24 bg-gradient-to-br from-[#FF7F3F] to-amber-500 rounded-full flex items-center justify-center mx-auto mb-6 shadow-2xl">
+                <Plus className="h-12 w-12 text-slate-950" />
               </div>
-              <div className="absolute inset-0 bg-gradient-to-br from-purple-500 to-pink-500 rounded-full opacity-20 animate-ping"></div>
+              <div className="absolute inset-0 bg-gradient-to-br from-[#FF7F3F] to-amber-500 rounded-full opacity-20 motion-safe:animate-ping"></div>
             </div>
 
-            <h3 className="text-2xl font-bold bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent mb-3">
+            <h3 className="text-2xl font-bold bg-gradient-to-r from-[#FF7F3F] to-amber-500 bg-clip-text text-transparent mb-3">
               {currentView === "joined" ? "No DAOs joined yet" : "No DAOs available"}
             </h3>
             
@@ -564,7 +564,7 @@ export default function EnhancedDAOs() {
                 <p className="text-gray-600 dark:text-gray-400 mb-6 max-w-md mx-auto">Start your journey by discovering groups to join.</p>
                 <Button
                   onClick={() => { setActiveTab('available'); navigate(`${window.location.pathname}#available`); }}
-                  className="px-8 py-4 rounded-2xl font-semibold shadow-xl hover:shadow-2xl transform hover:scale-105 transition-all duration-300 bg-gradient-to-r from-purple-600 to-pink-500 text-white"
+                  className="px-8 py-4 rounded-2xl font-semibold shadow-xl hover:shadow-2xl transform hover:scale-105 transition-all duration-300 bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950"
                 >
                   Discover DAOs
                 </Button>
@@ -574,7 +574,7 @@ export default function EnhancedDAOs() {
                 <p className="text-gray-600 dark:text-gray-400 mb-6 max-w-md mx-auto">No groups available in this category yet. Be the first to create one!</p>
                 <Button
                   onClick={() => navigate('/create-dao')}
-                  className="px-8 py-4 rounded-2xl font-semibold shadow-xl hover:shadow-2xl transform hover:scale-105 transition-all duration-300 bg-gradient-to-r from-orange-500 to-pink-600 text-white"
+                  className="px-8 py-4 rounded-2xl font-semibold shadow-xl hover:shadow-2xl transform hover:scale-105 transition-all duration-300 bg-gradient-to-r from-[#FF7F3F] to-amber-500 text-slate-950"
                 >
                   Create DAO
                 </Button>

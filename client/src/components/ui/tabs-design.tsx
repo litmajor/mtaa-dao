@@ -74,11 +74,9 @@ export const Tabs = React.forwardRef<HTMLDivElement, TabsProps>(
       <TabsContext.Provider value={contextValue}>
         <div
           ref={ref}
-          className={`flex ${orientation === 'vertical' ? 'flex-col' : 'flex-row'} ${className || ''}`}
+          className={`flex ${orientation === 'vertical' ? 'flex-row' : 'flex-col'} ${className || ''}`}
           data-orientation={orientation}
         >
-          <div className={triggerClassName} />
-          <div className={contentClassName} />
           {React.Children.map(children, child => {
             if (!React.isValidElement(child)) return null;
             return React.cloneElement(child as React.ReactElement<any>, {
@@ -105,7 +103,7 @@ export const TabsList = React.forwardRef<HTMLDivElement, TabsListProps>(
       <div
         ref={ref}
         role="tablist"
-        className={`flex border-b border-neutral-200 ${className || ''}`}
+        className={`flex border-b border-border ${className || ''}`}
       >
         {children}
       </div>
@@ -129,9 +127,9 @@ export const TabsTrigger = React.forwardRef<HTMLButtonElement, TabsTriggerProps>
     const isActive = activeValue === value;
 
     const variantClasses = {
-      underline: isActive ? 'border-b-2 border-primary-base text-primary-base' : 'border-b-2 border-transparent text-neutral-600 hover:text-neutral-900',
-      pill: isActive ? 'bg-primary-base text-white rounded-full' : 'bg-neutral-100 text-neutral-600 rounded-full hover:bg-neutral-200',
-      card: isActive ? 'bg-white border border-neutral-200 border-b-0 rounded-t-lg' : 'bg-neutral-50 border border-neutral-200 border-b-0 rounded-t-lg hover:bg-neutral-100',
+      underline: isActive ? 'border-b-2 border-primary-base text-primary-base' : 'border-b-2 border-transparent text-muted-foreground hover:text-foreground',
+      pill: isActive ? 'bg-primary-base text-slate-950 rounded-full font-semibold' : 'bg-muted text-muted-foreground rounded-full hover:bg-muted/80',
+      card: isActive ? 'bg-card text-foreground border border-border border-b-0 rounded-t-lg' : 'bg-muted/50 text-muted-foreground border border-border border-b-0 rounded-t-lg hover:bg-muted',
     };
 
     return (

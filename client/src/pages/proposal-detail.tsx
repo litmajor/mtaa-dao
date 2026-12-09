@@ -21,6 +21,7 @@ import {
   ExternalLink 
 } from "lucide-react";
 import { useState } from "react";
+import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNow } from "date-fns/formatDistanceToNow";
 import ProposalComments from "../components/proposal-comments";
 import ProposalLikeButton from "../components/proposal-like-button";
@@ -29,6 +30,7 @@ import VotingModal from "../components/voting-modal";
 export default function ProposalDetail() {
   const { id: proposalId } = useParams();
   const navigate = useNavigate();
+  const { toast } = useToast();
   const [showVotingModal, setShowVotingModal] = useState(false);
   
   // Fetch proposal details
@@ -100,14 +102,14 @@ export default function ProposalDetail() {
     const baseClasses = "px-3 py-1 rounded-full text-sm font-semibold";
     switch (status) {
       case "active":
-        return <Badge className={`${baseClasses} bg-gradient-to-r from-mtaa-emerald to-green-500 text-white`}>
+        return <Badge className={`${baseClasses} bg-gradient-to-r from-emerald-600 to-green-500 text-white`}>
           <div className="flex items-center space-x-1">
-            <div className="w-2 h-2 bg-white rounded-full animate-ping"></div>
+            <div className="w-2 h-2 bg-white rounded-full motion-safe:animate-ping"></div>
             <span>Active</span>
           </div>
         </Badge>;
       case "resolved":
-        return <Badge className={`${baseClasses} bg-gradient-to-r from-mtaa-purple to-purple-600 text-white`}>
+        return <Badge className={`${baseClasses} bg-[#FF7F3F] text-slate-950 font-bold`}>
           <Sparkles className="w-3 h-3 mr-1" />
           Resolved
         </Badge>;
@@ -137,11 +139,44 @@ export default function ProposalDetail() {
           Back to Proposals
         </Button>
         <div className="flex items-center space-x-3">
-          <Button variant="outline" size="sm" className="flex items-center space-x-1">
+          <Button
+            variant="outline"
+            size="sm"
+            className="flex items-center space-x-1"
+            onClick={async () => {
+              const url = window.location.href;
+              try {
+                if (navigator.share) {
+                  await navigator.share({ title, url });
+                } else {
+                  await navigator.clipboard.writeText(url);
+                  toast({ title: "Link copied", description: "Proposal link copied to clipboard." });
+                }
+              } catch {
+                // ignore share cancel
+              }
+            }}
+          >
             <Share2 className="w-4 h-4" />
             <span>Share</span>
           </Button>
-          <Button variant="outline" size="sm" className="flex items-center space-x-1">
+          <Button
+            variant="outline"
+            size="sm"
+            className="flex items-center space-x-1"
+            onClick={() => {
+              const txHash = (proposal as any)?.transactionHash || (proposal as any)?.txHash;
+              const chainUrl = (proposal as any)?.explorerUrl || (txHash ? `https://celoscan.io/tx/${txHash}` : null);
+              if (chainUrl) {
+                window.open(chainUrl, "_blank", "noopener,noreferrer");
+              } else {
+                toast({
+                  title: "Off-chain Proposal",
+                  description: "No on-chain transaction hash recorded for this proposal yet.",
+                });
+              }
+            }}
+          >
             <ExternalLink className="w-4 h-4" />
             <span>View on Chain</span>
           </Button>
@@ -244,8 +279,8 @@ export default function ProposalDetail() {
           {/* Quorum Progress */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-medium text-gray-700">Quorum Progress</span>
-              <span className="text-sm font-bold text-gray-900">{Math.round(quorumProgress)}%</span>
+              <span className="text-sm font-medium text-foreground">Quorum Progress</span>
+              <span className="text-sm font-bold text-foreground tabular-nums">{Math.round(quorumProgress)}%</span>
             </div>
             <Progress 
               value={quorumProgress} 

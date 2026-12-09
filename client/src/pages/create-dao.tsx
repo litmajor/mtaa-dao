@@ -197,19 +197,35 @@ const CreateDAOFlowContent: React.FC = () => {
 
   // Hoisted from renderTreasury() so React hook order never changes between wizard steps
   const { intelligence, treasuryCharacter, healthStatus, analyze } = useTreasuryIntelligence();
+  const { data: liveRatesData } = useQuery<Record<string, number | null>>({
+    queryKey: ['inflows-rates-wizard'],
+    queryFn: async () => {
+      const res = await fetch('/api/v1/wallets/inflows/rates', { credentials: 'include' });
+      if (!res.ok) return {};
+      const payload = await res.json();
+      return (payload?.data?.rates ?? {}) as Record<string, number | null>;
+    },
+    enabled: currentStep === 4,
+    staleTime: 60_000,
+    retry: false,
+  });
 
   useEffect(() => {
     if (currentStep === 4 && treasury) {
-      const referencePrices: Record<string, number> = {
-        'CELO-CELO': 0.75,
-        'cUSD-CELO': 1.0,
-        'USDC-ETH': 1.0,
-        'DAI-ETH': 1.0,
-        'USDC-BSC': 1.0,
+      const celoUsd = typeof liveRatesData?.CELO === 'number' && liveRatesData.CELO > 0 ? liveRatesData.CELO : 0;
+      const cusdUsd = typeof liveRatesData?.cUSD === 'number' && liveRatesData.cUSD > 0 ? liveRatesData.cUSD : 1.0;
+      const usdcUsd = typeof liveRatesData?.USDC === 'number' && liveRatesData.USDC > 0 ? liveRatesData.USDC : 1.0;
+      const daiUsd = typeof liveRatesData?.DAI === 'number' && liveRatesData.DAI > 0 ? liveRatesData.DAI : 1.0;
+      const livePrices: Record<string, number> = {
+        ...(celoUsd > 0 ? { 'CELO-CELO': celoUsd } : {}),
+        'cUSD-CELO': cusdUsd,
+        'USDC-ETH': usdcUsd,
+        'DAI-ETH': daiUsd,
+        'USDC-BSC': usdcUsd,
       };
-      analyze(treasury, referencePrices);
+      analyze(treasury, livePrices);
     }
-  }, [currentStep, treasury, analyze]);
+  }, [currentStep, treasury, liveRatesData, analyze]);
 
   const initialDaoData: DaoData = useMemo(() => ({
     name: '',

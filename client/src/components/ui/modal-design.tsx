@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { Card } from './card';
 import { Button } from './button';
@@ -129,6 +129,9 @@ export const Modal = React.forwardRef<HTMLDivElement, ModalProps>(
     const contentRef = useFocusTrap(trapFocus && open);
     useScrollLock(open);
     const [mounted, setMounted] = useState(false);
+    const uid = useId();
+    const titleId = `modal-title-${uid}`;
+    const descId = `modal-description-${uid}`;
 
     useEffect(() => {
       setMounted(true);
@@ -147,19 +150,19 @@ export const Modal = React.forwardRef<HTMLDivElement, ModalProps>(
       return () => document.removeEventListener('keydown', handleEscape);
     }, [open, closeOnEscape, onOpenChange]);
 
-    if (!mounted) return null;
+    if (!mounted || !open) return null;
 
     const content = (
       <div
-        className={`fixed inset-0 z-50 flex items-center justify-center ${open ? 'opacity-100' : 'opacity-0 pointer-events-none'} transition-opacity ${overlayClassName || ''}`}
+        className={`fixed inset-0 z-50 flex items-center justify-center opacity-100 transition-opacity ${overlayClassName || ''}`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={title ? 'modal-title' : undefined}
-        aria-describedby={description ? 'modal-description' : undefined}
+        aria-labelledby={title ? titleId : undefined}
+        aria-describedby={description ? descId : undefined}
       >
         {/* Backdrop */}
         <div
-          className={`absolute inset-0 bg-black/50 transition-opacity ${open ? 'opacity-100' : 'opacity-0'}`}
+          className="absolute inset-0 bg-black/50 transition-opacity opacity-100"
           onClick={() => closeOnBackdropClick && onOpenChange(false)}
           aria-hidden="true"
         />
@@ -167,18 +170,18 @@ export const Modal = React.forwardRef<HTMLDivElement, ModalProps>(
         {/* Modal Content */}
         <div
           ref={contentRef || ref}
-          className={`relative bg-white rounded-lg shadow-2xl ${sizeClasses[size]} mx-4 ${open ? 'scale-100' : 'scale-95'} transition-transform ${className || ''}`}
+          className={`relative bg-card text-card-foreground border border-border rounded-lg shadow-2xl ${sizeClasses[size]} mx-4 scale-100 transition-transform ${className || ''}`}
         >
           {/* Header */}
           {title && (
-            <div className="border-b border-neutral-200 p-6">
+            <div className="border-b border-border p-6">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h2 id="modal-title" className="text-lg font-semibold text-neutral-900">
+                  <h2 id={titleId} className="text-lg font-semibold text-foreground">
                     {title}
                   </h2>
                   {description && (
-                    <p id="modal-description" className="text-sm text-neutral-500 mt-1">
+                    <p id={descId} className="text-sm text-muted-foreground mt-1">
                       {description}
                     </p>
                   )}

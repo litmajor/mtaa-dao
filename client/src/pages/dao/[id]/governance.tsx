@@ -48,38 +48,21 @@ export default function DaoGovernancePage() {
   }
 
   async function queueForExecution(proposalId: string) {
-    // Only admins may queue execution directly
     if (!user || role !== 'admin') {
       toast({
         title: 'Permission Required',
-        description: 'Only DAO admins may queue execution. Request elevated permissions.',
+        description: 'Only DAO admins may queue treasury execution.',
         variant: 'destructive',
       });
       return;
     }
 
-    try {
-      const res = await fetch(`/api/treasury/queue-execution`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ daoId, proposalId })
-      });
-      const payload = await res.json();
-      if (!res.ok) throw new Error(payload?.error || JSON.stringify(payload));
-
-      // If backend indicates multisig required for onchain steps, open Multisig flow
-      if (payload?.requiresMultisig) {
-        const suggested = payload?.suggestedSigners || [];
-        setWizardProposal(proposalId);
-        setWizardInitial(suggested);
-        setShowMultisig(true);
-        toast({ title: 'Multisig Required', description: 'This action requires multisig setup. Opening Multisig Wizard.' });
-        return;
-      }
-
-      toast({ title: 'Queued', description: `Proposal queued for execution (job ${payload.jobId || 'n/a'})` });
-    } catch (e: any) {
-      toast({ title: 'Error', description: 'Failed to queue execution: ' + (e?.message || e), variant: 'destructive' });
-    }
+    // Execution of passed treasury payouts runs through DAO Treasury Multisig / Settlements
+    toast({
+      title: 'Treasury Multisig Required',
+      description: 'Submit and confirm the on-chain payout inside DAO Treasury Multisig.',
+    });
+    navigate(`/dao/${daoId}/treasury#multisig`);
   }
 
   const getStatusColor = (status: string) => {
@@ -125,7 +108,7 @@ export default function DaoGovernancePage() {
           </div>
           <div>
             <button
-              className="px-3 py-2 bg-mtaa-purple text-white rounded"
+              className="px-3 py-2 bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950 font-semibold rounded transition-colors"
               onClick={() => navigate(`/dao/${daoId}/treasury?open=execution-queue`)}
             >
               Open Treasury Execution Queue

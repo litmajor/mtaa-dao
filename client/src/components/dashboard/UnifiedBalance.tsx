@@ -49,15 +49,29 @@ const groupBalances = (balances: BalanceSource[]) => {
 
 const groupOrder = ['Primary Wallet (Okedi)', 'My Subprofiles', 'My DAOs', 'Linked Accounts', 'Escrow Holds', 'Other'];
 
+const CURRENCY_PREFIX: Record<string, string> = {
+  USD: '$',
+  KES: 'KSh ',
+  EUR: '€',
+  GBP: '£',
+  ZAR: 'R',
+};
+
+function formatCurrencyValue(amount: number, currencyCode: string, maximumFractionDigits = 2): string {
+  const prefix = CURRENCY_PREFIX[currencyCode?.toUpperCase()] ?? '';
+  const formatted = amount.toLocaleString(undefined, {
+    minimumFractionDigits: maximumFractionDigits,
+    maximumFractionDigits,
+  });
+  return `${prefix}${formatted}`;
+}
+
 export default function UnifiedBalance({ totalBalance, currency, balances = [] }: Props) {
   const [expanded, setExpanded] = useState(false);
 
   const formattedTotal = useMemo(() => {
-    return totalBalance.toLocaleString(undefined, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-  }, [totalBalance]);
+    return formatCurrencyValue(totalBalance, currency, 2);
+  }, [totalBalance, currency]);
 
   const groupedBalances = useMemo(() => {
     const groups = groupBalances(balances);
@@ -74,16 +88,16 @@ export default function UnifiedBalance({ totalBalance, currency, balances = [] }
   );
 
   return (
-    <div className="bg-gradient-to-r from-blue-600 to-purple-600 rounded-xl p-6 md:p-8 text-white shadow-lg">
+    <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-orange-950/70 border border-[#FF7F3F]/30 rounded-xl p-6 md:p-8 text-white shadow-lg">
       {/* UNIFIED BALANCE HEADER */}
       <div className="flex items-start justify-between mb-6">
         <div className="flex-1">
-          <p className="text-blue-100 text-sm mb-2">💼 Unified Balance</p>
+          <p className="text-orange-200/80 text-sm mb-2">💼 Unified Balance</p>
           <div className="flex items-baseline gap-2">
-            <h2 className="text-4xl md:text-5xl font-bold">${formattedTotal}</h2>
-            <span className="text-blue-100">{currency}</span>
+            <h2 className="text-4xl md:text-5xl font-bold tabular-nums">{formattedTotal}</h2>
+            <span className="text-orange-300 font-medium">{currency}</span>
           </div>
-          <p className="text-blue-100 text-xs mt-2">
+          <p className="text-slate-300 text-xs mt-2">
             {balances.length} {balances.length === 1 ? 'account' : 'accounts'} • 
             {allNonCustodial 
               ? ' All self-custody (you hold keys)' 
@@ -92,7 +106,7 @@ export default function UnifiedBalance({ totalBalance, currency, balances = [] }
         </div>
         <button
           onClick={() => setExpanded(!expanded)}
-          className="flex-shrink-0 p-2 hover:bg-blue-700/50 rounded-lg transition-colors"
+          className="flex-shrink-0 p-2 hover:bg-white/10 rounded-lg transition-colors"
           aria-label="Toggle balance details"
         >
           {expanded ? (
@@ -105,26 +119,26 @@ export default function UnifiedBalance({ totalBalance, currency, balances = [] }
 
       {/* EXPANDABLE BREAKDOWN */}
       {expanded && balances.length > 0 && (
-        <div className="border-t border-blue-500/30 pt-4 space-y-4">
+        <div className="border-t border-white/10 pt-4 space-y-4">
           {groupedBalances.map((group) => (
             <div key={group.key} className="space-y-2">
               <div className="flex items-center justify-between px-1 mb-2">
-                <h4 className="text-sm font-semibold text-blue-100">{group.key}</h4>
-                <span className="text-xs text-blue-200">
-                  ${group.total.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                <h4 className="text-sm font-semibold text-orange-200">{group.key}</h4>
+                <span className="text-xs text-slate-300 tabular-nums">
+                  {formatCurrencyValue(group.total, group.balances[0]?.currency || currency, 0)}
                 </span>
               </div>
               {group.balances.map((balance) => (
                 <div
                   key={`${balance.source}-${balance.label}-${balance.currency}`}
-                  className="bg-blue-700/30 rounded-lg p-3 flex items-center justify-between hover:bg-blue-700/50 transition-colors"
+                  className="bg-slate-800/70 border border-slate-700/60 rounded-lg p-3 flex items-center justify-between hover:bg-slate-800 transition-colors"
                 >
                   <div className="flex items-center gap-3 flex-1">
                     <span className="text-lg">{balance.icon || sourceIcons[balance.source] || '📌'}</span>
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-white truncate">{balance.label}</p>
                       {balance.description && (
-                        <p className="text-xs text-blue-200 truncate">{balance.description}</p>
+                        <p className="text-xs text-slate-300 truncate">{balance.description}</p>
                       )}
                       <div className="flex items-center gap-2 mt-1 flex-wrap">
                         <span
@@ -139,17 +153,17 @@ export default function UnifiedBalance({ totalBalance, currency, balances = [] }
                             {balance.status === 'verified' ? '✓' : balance.status === 'pending' ? '⏱' : '⚠'} {balance.status}
                           </span>
                         )}
-                        <span className="text-xs text-blue-200 ml-auto">
+                        <span className="text-xs text-slate-400 ml-auto tabular-nums">
                           {new Date(balance.updatedAt).toLocaleDateString()}
                         </span>
                       </div>
                     </div>
                   </div>
                   <div className="text-right flex-shrink-0 ml-2">
-                    <p className="text-sm font-semibold">
-                      ${balance.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <p className="text-sm font-semibold tabular-nums">
+                      {formatCurrencyValue(balance.amount, balance.currency, 2)}
                     </p>
-                    <p className="text-xs text-blue-200">{balance.currency}</p>
+                    <p className="text-xs text-slate-300">{balance.currency}</p>
                   </div>
                 </div>
               ))}
@@ -160,11 +174,11 @@ export default function UnifiedBalance({ totalBalance, currency, balances = [] }
 
       {/* QUICK INFO WHEN COLLAPSED */}
       {!expanded && balances.length > 0 && (
-        <div className="flex items-center gap-2 text-xs text-blue-100 flex-wrap">
+        <div className="flex items-center gap-2 text-xs text-slate-300 flex-wrap">
           {groupedBalances.slice(0, 2).map((group) => (
-            <span key={group.key} className="flex items-center gap-1">
+            <span key={group.key} className="flex items-center gap-1 tabular-nums">
               {group.balances[0]?.icon || sourceIcons[group.balances[0]?.source] || '📌'} 
-              {group.key}: ${group.total.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              {group.key}: {formatCurrencyValue(group.total, group.balances[0]?.currency || currency, 0)}
             </span>
           ))}
           {groupedBalances.length > 2 && <span>+ {groupedBalances.length - 2} more</span>}

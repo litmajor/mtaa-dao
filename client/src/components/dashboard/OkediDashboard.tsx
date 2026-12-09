@@ -10,6 +10,8 @@
 import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import {
   ArrowUpRight,
   Send,
@@ -170,46 +172,10 @@ const RecurringPaymentModal = lazy(() =>
 const RecordPaymentModal = lazy(() => import('@/components/modals/RecordPaymentModal').then((mod:any)=>({ default: mod.default || mod.RecordPaymentModal })));
 
 /* ============================================================================
- * SIMPLIFIED UI COMPONENTS (For Artifact)
+ * CANONICAL UI COMPONENTS
  * ============================================================================
- * NOTE: In production, use your actual shadcn/ui components
+ * Button and Badge are imported from @/components/ui/{button,badge}.
  */
-
-const Button = ({ children, variant = 'default', size = 'default', className = '', onClick, disabled, ...props }: { children: ReactNode; variant?: string; size?: string; className?: string; onClick?: (e?: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean; [key: string]: any }) => {
-  const baseStyles = 'inline-flex items-center justify-center rounded-md font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 active:scale-95';
-  
-  const variants: Record<string, string> = {
-    default: 'bg-blue-600 text-white hover:bg-blue-700 focus-visible:ring-blue-500',
-    outline: 'bg-transparent hover:bg-slate-700 text-white focus-visible:ring-slate-500',
-    ghost: 'hover:bg-slate-700 text-white focus-visible:ring-slate-500',
-  };
-  
-  const sizes: Record<string, string> = {
-    default: 'h-10 px-4 py-2 text-sm',
-    sm: 'h-8 rounded-md px-3 text-xs',
-    xs: 'h-11 rounded px-4 text-xs',
-    lg: 'h-12 px-6 text-base',
-  };
-  
-  return (
-    <button
-      className={`${baseStyles} ${variants[variant]} ${sizes[size]} ${className}`}
-      onClick={onClick}
-      disabled={disabled}
-      {...props}
-    >
-      {children}
-    </button>
-  );
-};
-
-const Badge = ({ children, className = '' }: { children: ReactNode; className?: string }) => {
-  return (
-    <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold transition-colors ${className}`}>
-      {children}
-    </span>
-  );
-};
 
 /* ============================================================================
  * CUSTOM SVG ICON COMPONENTS
@@ -1513,7 +1479,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                   </div>
                 </div>
                 <div>
-                  <Button size="sm" onClick={() => markStep('inviteSent')}>Share link</Button>
+                  <Button variant="primary" size="sm" onClick={() => markStep('inviteSent')}>Share link</Button>
                 </div>
               </li>
 
@@ -1526,7 +1492,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                   </div>
                 </div>
                 <div>
-                  <Button size="sm" onClick={() => markStep('firstContribution')}>Add payment</Button>
+                  <Button variant="primary" size="sm" onClick={() => markStep('firstContribution')}>Add payment</Button>
                 </div>
               </li>
 
@@ -1539,7 +1505,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                   </div>
                 </div>
                 <div>
-                  <Button size="sm" onClick={() => markStep('firstVote')}>Create vote</Button>
+                  <Button variant="primary" size="sm" onClick={() => markStep('firstVote')}>Create vote</Button>
                 </div>
               </li>
 
@@ -1552,7 +1518,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                   </div>
                 </div>
                 <div>
-                  <Button size="sm" onClick={() => markStep('walletConfigured')}>Configure treasury</Button>
+                  <Button variant="primary" size="sm" onClick={() => markStep('walletConfigured')}>Configure treasury</Button>
                 </div>
               </li>
             </ul>

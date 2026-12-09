@@ -102,21 +102,37 @@ export const Select = React.forwardRef<HTMLDivElement, SelectProps>(
       useSelect({ options, ...props });
 
     const selectedOption = options.find(opt => opt.value === value);
-    const handleClickOutside = (e: MouseEvent) => {
-      if (ref && typeof ref !== 'function' && !ref.current?.contains(e.target as Node)) {
-        handleOpenChange(false);
-      }
-    };
+    const localContainerRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
-      if (isOpen) {
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-      }
-    }, [isOpen]);
+      if (!isOpen) return;
+      const handleClickOutside = (e: MouseEvent) => {
+        if (localContainerRef.current && !localContainerRef.current.contains(e.target as Node)) {
+          handleOpenChange(false);
+        }
+      };
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          handleOpenChange(false);
+        }
+      };
+      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleKeyDown);
+      return () => {
+        document.removeEventListener('mousedown', handleClickOutside);
+        document.removeEventListener('keydown', handleKeyDown);
+      };
+    }, [isOpen, handleOpenChange]);
 
     return (
-      <div ref={ref} className={`relative ${className || ''}`}>
+      <div
+        ref={(node) => {
+          localContainerRef.current = node;
+          if (typeof ref === 'function') ref(node);
+          else if (ref) (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
+        }}
+        className={`relative ${className || ''}`}
+      >
         {/* Trigger Button */}
         <Button
           onClick={() => handleOpenChange(!isOpen)}
@@ -132,12 +148,12 @@ export const Select = React.forwardRef<HTMLDivElement, SelectProps>(
         {isOpen && (
           <div
             ref={contentRef}
-            className="absolute top-full left-0 right-0 mt-1 bg-white border border-neutral-200 rounded-md shadow-lg z-50"
+            className="absolute top-full left-0 right-0 mt-1 bg-popover text-popover-foreground border border-border rounded-md shadow-lg z-50"
             role="listbox"
           >
             {/* Search Input */}
             {searchable && (
-              <div className="p-2 border-b border-neutral-200">
+              <div className="p-2 border-b border-border">
                 <Input
                   placeholder="Search..."
                   value={searchQuery}
