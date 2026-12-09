@@ -22,7 +22,7 @@ const treasuryFor = (daoId: string) => ethers.getAddress(`0x${daoId.replace(/-/g
 
 interface FakeState {
   registered: Record<string, string>;
-  config: { mode: number; signers: string[]; requiredSignatures: number };
+  config: { version: number; mode: number; signers: string[]; requiredSignatures: number };
   code: string;
   chainId: number;
   tx: TxState;
@@ -35,7 +35,7 @@ interface FakeState {
 function fakeChain(over: Partial<FakeState> = {}) {
   const state: FakeState = {
     registered: {},
-    config: { mode: 0, signers: [A, B, C], requiredSignatures: 2 },
+    config: { version: 2, mode: 0, signers: [A, B, C], requiredSignatures: 2 },
     code: '0x6080',
     chainId: CHAIN_ID,
     tx: { state: 'success', blockNumber: 100, confirmations: 10 },
@@ -101,10 +101,11 @@ describe('verifyTreasuryReadBack', () => {
   });
 
   test.each([
-    ['a different signer', { config: { mode: 0, signers: [A, B, '0x4444444444444444444444444444444444444444'], requiredSignatures: 2 } }],
-    ['a missing signer', { config: { mode: 0, signers: [A, B], requiredSignatures: 2 } }],
-    ['a different threshold', { config: { mode: 0, signers: [A, B, C], requiredSignatures: 3 } }],
-    ['live mode at birth', { config: { mode: 1, signers: [A, B, C], requiredSignatures: 2 } }],
+    ['a different signer', { config: { version: 2, mode: 0, signers: [A, B, '0x4444444444444444444444444444444444444444'], requiredSignatures: 2 } }],
+    ['a missing signer', { config: { version: 2, mode: 0, signers: [A, B], requiredSignatures: 2 } }],
+    ['a different threshold', { config: { version: 2, mode: 0, signers: [A, B, C], requiredSignatures: 3 } }],
+    ['an unsupported contract version', { config: { version: 1, mode: 0, signers: [A, B, C], requiredSignatures: 2 } }],
+    ['live mode at birth', { config: { version: 2, mode: 1, signers: [A, B, C], requiredSignatures: 2 } }],
     ['no code at the address', { code: '0x' }],
     ['the wrong chain', { chainId: 1 }],
   ])('rejects %s', async (_name, over) => {
@@ -139,7 +140,7 @@ describe('runDeployment', () => {
 
   test('a contract whose signers do not match is never marked deployed', async () => {
     const daoId = await seedDao();
-    const { chain } = fakeChain({ config: { mode: 0, signers: [A, B, '0x4444444444444444444444444444444444444444'], requiredSignatures: 2 } });
+    const { chain } = fakeChain({ config: { version: 2, mode: 0, signers: [A, B, '0x4444444444444444444444444444444444444444'], requiredSignatures: 2 } });
     const out = await runDeployment(daoId, chain);
     expect(out.status).toBe('failed');
     const row = await rowOf(daoId);
@@ -153,7 +154,7 @@ describe('runDeployment', () => {
 
   test('a treasury someone else registered under this DAO id is caught by read-back', async () => {
     const daoId = await seedDao();
-    const { chain, state } = fakeChain({ config: { mode: 0, signers: ['0x4444444444444444444444444444444444444444', B, C], requiredSignatures: 2 } });
+    const { chain, state } = fakeChain({ config: { version: 2, mode: 0, signers: ['0x4444444444444444444444444444444444444444', B, C], requiredSignatures: 2 } });
     state.registered[daoId] = treasuryFor(daoId);
     const out = await runDeployment(daoId, chain);
     expect(out.status).toBe('failed');
