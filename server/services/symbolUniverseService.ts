@@ -89,11 +89,12 @@ export class SymbolUniverseService extends EventEmitter {
 
   private readonly DISCOVERY_CACHE_TTL = 3_600_000;   // 1 hour
 
-  // FIX #1: Raised from 2s → 15s.
-  // Kraken and KuCoin loadMarkets() regularly takes 3–8s on cold start.
-  // At 2s the timeout fired before markets loaded, poisoning the cache
-  // with 7 hardcoded pairs for the full 1h TTL.
-  private readonly DISCOVERY_TIMEOUT = 15_000;
+  // Aligned above CCXT LOAD_MARKETS_TIMEOUTS (up to 40s for Bybit/KuCoin) so cold
+  // discovery doesn't time out before loadMarkets() completes.
+  private readonly DISCOVERY_TIMEOUT = Math.max(
+    5_000,
+    Number.parseInt(process.env.SYMBOL_UNIVERSE_DISCOVERY_TIMEOUT_MS || '45000', 10) || 45_000,
+  );
 
   constructor() {
     super();

@@ -37,6 +37,7 @@
 
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import { ethers } from 'ethers';
 import { db } from '../../../../../db';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import { authenticate } from '../../../../../auth';
@@ -51,8 +52,15 @@ import {
 import { logConsolidatedAuditEvent } from '../../../../../services/auditConsolidated';
 import { treasuryMultisigService } from '../../../../../services/treasuryMultisigService';
 import {
+  DAO_TIMELOCK_PRESETS,
+  resolveChamaTimelockConfig,
+  TimelockConfigValidationError,
+  type ChamaTimelockInput,
+} from '../../../../../config/treasuryTimelockConfig';
+import {
   daos,
   daoMemberships,
+  daoTreasuryDeployments,
   multisigWallets,
   multisigSigners,
   treasuryMultisigTransactions,
@@ -160,20 +168,28 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function matchesWithdrawalProposal(
+function matchesProposalRecord(
   approval: typeof treasuryMultisigTransactions.$inferSelect,
   metadata: Record<string, unknown>,
   proposal: Awaited<ReturnType<typeof treasuryOnchainService.getProposalState>>
 ): boolean {
   const proposedBy = metadata.proposedByAddress ?? metadata.proposerAddress;
+  if (typeof proposedBy !== 'string' || proposal.proposedBy.toLowerCase() !== proposedBy.toLowerCase()) {
+    return false;
+  }
+
+  if (metadata.proposalKind === 'ADMIN') {
+    return proposal.recipient.toLowerCase() === ethers.ZeroAddress.toLowerCase() &&
+      BigInt(proposal.amount) === 0n &&
+      proposal.reason === approval.purpose;
+  }
+
   const recipient = approval.recipient;
   return proposal.proposalType === 0 &&
     typeof recipient === 'string' &&
     proposal.recipient.toLowerCase() === recipient.toLowerCase() &&
     BigInt(proposal.amount) === BigInt(TreasuryOnchainService.parseAmount(approval.amount, 18)) &&
-    proposal.reason === approval.purpose &&
-    typeof proposedBy === 'string' &&
-    proposal.proposedBy.toLowerCase() === proposedBy.toLowerCase();
+    proposal.reason === approval.purpose;
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
@@ -467,21 +483,326 @@ router.get(
         treasuryOnchainService.getTreasuryRuntimeConfig(dao.chamaTreasuryAddress),
         treasuryOnchainService.getNetworkInfo(),
       ]);
+      const smallLimitCusd = runtimeConfig.smallTransferLimit !== null
+        ? Number(ethers.formatUnits(runtimeConfig.smallTransferLimit, 18))
+        : null;
       const config = {
         configured: true,
         multisigEnabled: !!dao.treasuryMultisigEnabled,
         chamaTreasuryAddress: dao.chamaTreasuryAddress,
+        daoType: dao.daoType,
         mode: runtimeConfig.mode === 1 ? 'LIVE_VAULT' : 'LEDGER_ONLY',
         stablecoin: runtimeConfig.stablecoin,
         chainId: network.chainId,
         requiredApprovals: runtimeConfig.requiredSignatures,
         totalSigners: runtimeConfig.signers.length,
+        smallTransferLimitWei: runtimeConfig.smallTransferLimit,
+        smallTransferLimitCusd: smallLimitCusd,
+        smallTransferDelaySeconds: runtimeConfig.smallTransferDelay,
+        largeTransferDelaySeconds: runtimeConfig.largeTransferDelay,
+        timelockPresets: DAO_TIMELOCK_PRESETS,
       };
 
       res.json({ success: true, daoId, userRole: (req as any).membershipRole, config });
     } catch (error) {
       console.error('Config fetch error:', error);
       res.status(500).json({ error: 'Failed to fetch multisig config' });
+    }
+  }
+);
+
+/**
+ * GET /v1/daos/:daoId/treasury/multisig/timelocks/presets
+ * Return all Chama timelock presets and current DAO pot/timelock state.
+ */
+router.get(
+  '/timelocks/presets',
+  authenticate,
+  featureGate('treasury.multisig'),
+  daoMembershipGuard,
+  treasuryMultisigReadLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      const { daoId } = req.params;
+      const dao = await db.query.daos.findFirst({ where: eq(daos.id, daoId) });
+      if (!dao) return res.status(404).json({ success: false, error: 'DAO not found' });
+
+      let currentOnchain: {
+        smallTransferLimitWei: string | null;
+        smallTransferLimitCusd: number | null;
+        smallTransferDelaySeconds: number | null;
+        largeTransferDelaySeconds: number | null;
+      } | null = null;
+
+      if (dao.chamaTreasuryAddress) {
+        const runtime = await treasuryOnchainService.getTreasuryRuntimeConfig(dao.chamaTreasuryAddress);
+        currentOnchain = {
+          smallTransferLimitWei: runtime.smallTransferLimit,
+          smallTransferLimitCusd: runtime.smallTransferLimit !== null
+            ? Number(ethers.formatUnits(runtime.smallTransferLimit, 18))
+            : null,
+          smallTransferDelaySeconds: runtime.smallTransferDelay,
+          largeTransferDelaySeconds: runtime.largeTransferDelay,
+        };
+      }
+
+      return res.json({
+        success: true,
+        daoId,
+        daoType: dao.daoType,
+        currentOnchain,
+        presets: DAO_TIMELOCK_PRESETS,
+      });
+    } catch (error) {
+      console.error('Timelock presets fetch error:', error);
+      return res.status(500).json({ success: false, error: 'Failed to load timelock presets' });
+    }
+  }
+);
+
+/**
+ * POST /v1/daos/:daoId/treasury/multisig/timelocks/prepare
+ * Resolve custom timelocks (preset, % of pot/target, or explicit KES/cUSD) and prepare
+ * an unsigned ChamaTreasury.proposeAdmin(SET_TIMELOCKS, ...) transaction for the signer's wallet.
+ */
+router.post(
+  '/timelocks/prepare',
+  authenticate,
+  featureGate('treasury.multisig'),
+  daoMembershipGuard,
+  treasuryAdminGuard,
+  treasuryMultisigProposeLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      const { daoId } = req.params;
+      const userId = (req as any).user?.id;
+      const body = (req.body || {}) as ChamaTimelockInput & { reason?: string; proposerAddress?: string };
+
+      const dao = await db.query.daos.findFirst({ where: eq(daos.id, daoId) });
+      if (!dao) return res.status(404).json({ success: false, error: 'DAO not found' });
+      if (!dao.chamaTreasuryAddress) {
+        return res.status(409).json({ success: false, error: 'Deploy the DAO ChamaTreasury before updating timelocks' });
+      }
+
+      const [runtimeConfig, network] = await Promise.all([
+        treasuryOnchainService.getTreasuryRuntimeConfig(dao.chamaTreasuryAddress),
+        treasuryOnchainService.getNetworkInfo(),
+      ]);
+
+      let fallbackPotCusd: number | undefined;
+      if (body.smallTransferMode === 'percent_of_target' && !body.targetAmountCusd && !body.targetAmountKes && !body.currentPotCusd) {
+        const rawBal = await treasuryOnchainService.getTreasuryStablecoinBalance(dao.chamaTreasuryAddress).catch(() => '0');
+        const onchainBalCusd = Number(ethers.formatUnits(rawBal, 18));
+        const dbBalCusd = Number(dao.treasuryBalance || 0);
+        fallbackPotCusd = onchainBalCusd > 0 ? onchainBalCusd : dbBalCusd > 0 ? dbBalCusd : undefined;
+      }
+
+      const resolved = await resolveChamaTimelockConfig(
+        {
+          ...body,
+          ...(fallbackPotCusd !== undefined && { currentPotCusd: fallbackPotCusd }),
+        },
+        { daoType: dao.daoType || 'savings' }
+      );
+
+      if (body.proposerAddress !== undefined) {
+        if (!/^0x[a-fA-F0-9]{40}$/.test(body.proposerAddress)) {
+          return res.status(400).json({ success: false, error: 'Invalid proposerAddress' });
+        }
+        if (!runtimeConfig.signers.some(s => s.toLowerCase() === body.proposerAddress!.toLowerCase())) {
+          return res.status(403).json({ success: false, error: 'proposerAddress is not an authorized treasury signer' });
+        }
+      }
+
+      const reason = (body.reason && body.reason.trim())
+        || `Update timelocks: <= ${resolved.smallTransferLimitCusd} cUSD (${Math.round(resolved.smallTransferDelaySeconds / 3600)}h / ${Math.round(resolved.largeTransferDelaySeconds / 3600)}h)`;
+
+      const preparedTx = treasuryOnchainService.prepareSetTimelocksTransaction(
+        dao.chamaTreasuryAddress,
+        {
+          smallTransferLimitWei: resolved.smallTransferLimitWei,
+          smallTransferDelaySeconds: resolved.smallTransferDelaySeconds,
+          largeTransferDelaySeconds: resolved.largeTransferDelaySeconds,
+          reason,
+        }
+      );
+
+      await logConsolidatedAuditEvent({
+        dao_id: daoId,
+        user_id: userId,
+        action: 'multisig_timelocks_prepared',
+        severity: 'high',
+        details: { resolved, reason, chainId: network.chainId },
+      } as any);
+
+      return res.json({
+        success: true,
+        daoId,
+        chainId: network.chainId,
+        treasuryAddress: dao.chamaTreasuryAddress,
+        resolvedConfig: resolved,
+        reason,
+        transaction: preparedTx,
+      });
+    } catch (error: any) {
+      if (error instanceof TimelockConfigValidationError || error instanceof ValidationError) {
+        return res.status(400).json({ success: false, error: error.message });
+      }
+      console.error('Timelocks prepare error:', error);
+      return res.status(500).json({ success: false, error: 'Failed to prepare timelock update' });
+    }
+  }
+);
+
+/**
+ * POST /v1/daos/:daoId/treasury/multisig/timelocks/record
+ * Verify an on-chain proposeAdmin(SET_TIMELOCKS) transaction and register it in approvals
+ * so co-signers can confirm and execute it after largeTransferDelay.
+ */
+router.post(
+  '/timelocks/record',
+  authenticate,
+  featureGate('treasury.multisig'),
+  daoMembershipGuard,
+  treasuryAdminGuard,
+  treasuryMultisigProposeLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      const { daoId } = req.params;
+      const userId = (req as any).user?.id;
+      const {
+        transactionHash,
+        proposerAddress,
+        smallTransferLimitWei,
+        smallTransferDelaySeconds,
+        largeTransferDelaySeconds,
+        reason,
+        resolvedConfig,
+      } = req.body as {
+        transactionHash?: string;
+        proposerAddress?: string;
+        smallTransferLimitWei?: string;
+        smallTransferDelaySeconds?: number;
+        largeTransferDelaySeconds?: number;
+        reason?: string;
+        resolvedConfig?: Record<string, unknown>;
+      };
+
+      if (
+        typeof transactionHash !== 'string' ||
+        typeof proposerAddress !== 'string' ||
+        typeof smallTransferLimitWei !== 'string' ||
+        !Number.isFinite(Number(smallTransferDelaySeconds)) ||
+        !Number.isFinite(Number(largeTransferDelaySeconds)) ||
+        typeof reason !== 'string' ||
+        !reason.trim()
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: 'transactionHash, proposerAddress, smallTransferLimitWei, smallTransferDelaySeconds, largeTransferDelaySeconds, and reason are required',
+        });
+      }
+
+      const [dao, activeWallet] = await Promise.all([
+        db.query.daos.findFirst({ where: eq(daos.id, daoId) }),
+        db.select()
+          .from(multisigWallets)
+          .where(and(eq(multisigWallets.daoId, daoId), eq(multisigWallets.isActive, true)))
+          .limit(1)
+          .then(rows => rows[0]),
+      ]);
+      if (!dao || !dao.chamaTreasuryAddress) {
+        return res.status(404).json({ success: false, error: 'Deployed DAO treasury not found' });
+      }
+      if (!activeWallet) {
+        return res.status(409).json({ success: false, error: 'Treasury multisig wallet is not registered' });
+      }
+
+      const userWallets = await db.select({ address: wallets.address })
+        .from(wallets)
+        .where(and(eq(wallets.userId, userId), eq(wallets.isActive, true)));
+      if (!userWallets.some(w => w.address.toLowerCase() === proposerAddress.toLowerCase())) {
+        return res.status(403).json({ success: false, error: 'proposerAddress is not linked to the authenticated user' });
+      }
+
+      const verified = await treasuryOnchainService.verifyAdminTimelockProposalCreated(
+        dao.chamaTreasuryAddress,
+        transactionHash,
+        {
+          smallTransferLimitWei,
+          smallTransferDelaySeconds: Number(smallTransferDelaySeconds),
+          largeTransferDelaySeconds: Number(largeTransferDelaySeconds),
+          reason,
+          proposedBy: proposerAddress,
+        }
+      );
+
+      const approvalId = crypto.randomUUID();
+      const [inserted] = await db.insert(treasuryMultisigTransactions).values({
+        id: approvalId,
+        daoId,
+        multisigWalletId: activeWallet.id,
+        transactionType: 'admin_timelock_update',
+        amount: '0',
+        currency: 'cUSD',
+        recipient: ethers.ZeroAddress,
+        purpose: reason,
+        proposedBy: userId,
+        requiredSignatures: Number(verified.requiredApprovals),
+        currentSignatures: Number(verified.confirmations),
+        status: Number(verified.confirmations) >= Number(verified.requiredApprovals) ? 'approved' : 'submitted',
+        submittedAt: new Date(),
+        submittedTxHash: verified.transactionHash,
+        expiresAt: new Date((Number(verified.executableAfter) + 7 * 86400) * 1000),
+        signers: [{
+          userId,
+          address: verified.proposedBy,
+          signedAt: new Date().toISOString(),
+          transactionHash: verified.transactionHash,
+        }],
+        metadata: {
+          proposalKind: 'ADMIN',
+          adminAction: 'SET_TIMELOCKS',
+          onChainProposalId: verified.proposalId,
+          proposalTxHash: verified.transactionHash,
+          proposedByAddress: verified.proposedBy,
+          timelockConfig: resolvedConfig ?? {
+            smallTransferLimitWei,
+            smallTransferDelaySeconds: Number(smallTransferDelaySeconds),
+            largeTransferDelaySeconds: Number(largeTransferDelaySeconds),
+          },
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as any).returning();
+
+      await logConsolidatedAuditEvent({
+        dao_id: daoId,
+        user_id: userId,
+        action: 'multisig_timelocks_proposal_created',
+        severity: 'critical',
+        details: {
+          approvalId: inserted.id,
+          onChainProposalId: verified.proposalId,
+          transactionHash: verified.transactionHash,
+          smallTransferLimitWei,
+          smallTransferDelaySeconds,
+          largeTransferDelaySeconds,
+        },
+      } as any);
+
+      return res.status(201).json({
+        success: true,
+        approvalId: inserted.id,
+        onChainProposalId: verified.proposalId,
+        transaction: inserted,
+      });
+    } catch (error: any) {
+      if (error instanceof AppError) {
+        return res.status(error.statusCode).json({ success: false, error: error.message });
+      }
+      console.error('Timelocks record error:', error);
+      return res.status(500).json({ success: false, error: 'Failed to verify and record timelock proposal' });
     }
   }
 );
@@ -734,16 +1055,17 @@ router.get(
         .limit(1);
       if (wallet) {
         const proposal = await treasuryOnchainService.getProposalState(wallet.contractAddress, String(onChainProposalId));
-        if (!matchesWithdrawalProposal(approval, metadata, proposal)) {
-          return res.status(409).json({ success: false, error: 'On-chain proposal does not match this withdrawal' });
+        if (!matchesProposalRecord(approval, metadata, proposal)) {
+          return res.status(409).json({ success: false, error: 'On-chain proposal does not match this record' });
         }
         currentSignatures = Number(proposal.confirmations);
         requiredSignatures = Number(proposal.requiredApprovals);
         const runtimeConfig = await treasuryOnchainService.getTreasuryRuntimeConfig(wallet.contractAddress);
         executableAfter = proposal.executableAfter;
+        const modeAllowsExecution = metadata.proposalKind === 'ADMIN' || runtimeConfig.mode === 1;
         canExecute = proposal.status === 1 &&
           !proposal.cancelled &&
-          runtimeConfig.mode === 1 &&
+          modeAllowsExecution &&
           Number(proposal.executableAfter) <= Math.floor(Date.now() / 1000);
       }
     }
@@ -811,8 +1133,8 @@ router.post(
         wallet.contractAddress,
         String(onChainProposalId)
       );
-      if (!matchesWithdrawalProposal(approval, metadata, proposal)) {
-        return res.status(409).json({ success: false, error: 'On-chain proposal does not match this withdrawal' });
+      if (!matchesProposalRecord(approval, metadata, proposal)) {
+        return res.status(409).json({ success: false, error: 'On-chain proposal does not match this record' });
       }
 
       const cancellation = await treasuryOnchainService.verifyProposalCancellation(
@@ -1089,8 +1411,8 @@ router.post(
         wallet.contractAddress,
         String(onChainProposalId)
       );
-      if (!matchesWithdrawalProposal(approval, metadata, proposalState)) {
-        return res.status(409).json({ success: false, error: 'On-chain proposal does not match this withdrawal' });
+      if (!matchesProposalRecord(approval, metadata, proposalState)) {
+        return res.status(409).json({ success: false, error: 'On-chain proposal does not match this record' });
       }
       if (proposalState.status !== 0 && proposalState.status !== 1) {
         return res.status(409).json({ success: false, error: 'On-chain proposal is no longer awaiting confirmations' });
@@ -1236,6 +1558,97 @@ router.post(
         return res.status(409).json({ success: false, error: 'Withdrawal proposal has no verified proposer address' });
       }
 
+      const userWallets = await db.select({ address: wallets.address })
+        .from(wallets)
+        .where(and(eq(wallets.userId, userId), eq(wallets.isActive, true)));
+
+      if (metadata.proposalKind === 'ADMIN') {
+        const expectedAction = metadata.adminAction === 'SET_TIMELOCKS' ? 'SET_TIMELOCKS' : undefined;
+        const adminSettlement = await treasuryOnchainService.verifyAdminProposalExecution(
+          wallet.contractAddress,
+          {
+            proposalId: String(onChainProposalId),
+            transactionHash,
+            expectedAction,
+          }
+        );
+        if (!userWallets.some(
+          (entry) => entry.address.toLowerCase() === adminSettlement.executedBy.toLowerCase()
+        )) {
+          return res.status(403).json({ success: false, error: 'Executing wallet is not linked to the authenticated user' });
+        }
+
+        await db.update(treasuryMultisigTransactions)
+          .set({
+            status: 'executed',
+            executedAt: new Date(),
+            metadata: {
+              ...metadata,
+              executionTxHash: adminSettlement.receipt.hash,
+              executedByAddress: adminSettlement.executedBy,
+              settlementVerified: true,
+            },
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(treasuryMultisigTransactions.id, approvalId),
+            eq(treasuryMultisigTransactions.daoId, daoId),
+            inArray(treasuryMultisigTransactions.status, ['submitted', 'approved'])
+          ));
+
+        if (expectedAction === 'SET_TIMELOCKS') {
+          const updatedRuntime = await treasuryOnchainService.getTreasuryRuntimeConfig(wallet.contractAddress);
+          if (updatedRuntime.largeTransferDelay !== null) {
+            await db.update(daos)
+              .set({
+                executionDelay: Math.max(1, Math.round(updatedRuntime.largeTransferDelay / 3600)),
+                updatedAt: new Date(),
+              })
+              .where(eq(daos.id, daoId));
+          }
+
+          const updatedTimelockConfig = {
+            ...asRecord(metadata.timelockConfig),
+            smallTransferLimitWei: updatedRuntime.smallTransferLimit,
+            smallTransferLimitCusd: updatedRuntime.smallTransferLimit !== null
+              ? Number(ethers.formatUnits(updatedRuntime.smallTransferLimit, 18))
+              : asRecord(metadata.timelockConfig).smallTransferLimitCusd,
+            smallTransferDelaySeconds: updatedRuntime.smallTransferDelay,
+            largeTransferDelaySeconds: updatedRuntime.largeTransferDelay,
+          };
+
+          await db.update(daoTreasuryDeployments)
+            .set({
+              postDeployConfig: sql`COALESCE(${daoTreasuryDeployments.postDeployConfig}, '{}'::jsonb) || ${JSON.stringify({
+                timelockConfig: updatedTimelockConfig,
+              })}::jsonb`,
+              updatedAt: new Date(),
+            })
+            .where(eq(daoTreasuryDeployments.daoId, daoId));
+        }
+
+        await logConsolidatedAuditEvent({
+          dao_id: daoId,
+          user_id: userId,
+          action: 'multisig_admin_execution_verified',
+          severity: 'critical',
+          details: {
+            approvalId,
+            adminAction: metadata.adminAction,
+            executionTxHash: adminSettlement.receipt.hash,
+            executedBy: adminSettlement.executedBy,
+          },
+        } as any);
+
+        return res.json({
+          success: true,
+          approvalId,
+          status: 'executed',
+          transactionHash: adminSettlement.receipt.hash,
+          executedAt: new Date().toISOString(),
+        });
+      }
+
       const settlement = await treasuryOnchainService.verifyProposalExecution(
         wallet.contractAddress,
         {
@@ -1247,9 +1660,6 @@ router.post(
           proposedBy,
         }
       );
-      const userWallets = await db.select({ address: wallets.address })
-        .from(wallets)
-        .where(and(eq(wallets.userId, userId), eq(wallets.isActive, true)));
       if (!userWallets.some(
         (entry) => entry.address.toLowerCase() === settlement.executedBy.toLowerCase()
       )) {

@@ -19,8 +19,8 @@ import {
   type InsertAccountStatement,
   type InsertAccountAccessLog,
 } from "@shared/accountSchema";
-import { users, daos } from "@shared/schema";
-import { eq, and, gte, lte, desc, sum, sql, isNull } from "drizzle-orm";
+import { users, daos, wallets, walletSecuritySettings } from "@shared/schema";
+import { eq, and, gte, lte, desc, sum, sql, isNull, inArray } from "drizzle-orm";
 import { Decimal } from "decimal.js";
 
 /**
@@ -416,11 +416,50 @@ export async function getAccountTransactionsByDateRange(
     .orderBy(desc(accountTransactions.createdAt));
 }
 
+export interface AccountSecuritySettingsInput {
+  requirePinForTransactions?: boolean;
+  requireTwoFactorForLargeTransactions?: boolean;
+  largeTransactionThreshold?: number;
+  largeTransactionCurrency?: 'USD' | 'KES' | 'cUSD';
+  autoDepositEnabled?: boolean;
+  autoWithdrawalEnabled?: boolean;
+  autoWithdrawalAmount?: number;
+  autoWithdrawalFrequency?: 'weekly' | 'monthly' | 'quarterly';
+  notifyOnDeposit?: boolean;
+  notifyOnWithdrawal?: boolean;
+  notifyOnLowBalance?: boolean;
+  lowBalanceThreshold?: number;
+}
+
+function parseAccountMetadata(raw: string | null | undefined): Record<string, any> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function formatAccountSettingsResponse(row: any) {
+  if (!row) return null;
+  const meta = parseAccountMetadata(row.metadata);
+  const security = meta.transactionSecurity || {};
+  return {
+    ...row,
+    requirePinForTransactions: security.requirePinForTransactions ?? true,
+    requireTwoFactorForLargeTransactions: security.requireTwoFactorForLargeTransactions ?? false,
+    largeTransactionThreshold: security.largeTransactionThreshold ?? null,
+    largeTransactionCurrency: security.largeTransactionCurrency ?? 'KES',
+  };
+}
+
 /**
- * Create or update account settings
+ * Create or update account settings and sync transaction security thresholds
+ * into wallet_security_settings when linked to a user wallet.
  */
 export async function createAccountSettings(
-  data: Partial<InsertAccountSettings>
+  data: Partial<InsertAccountSettings> & AccountSecuritySettingsInput
 ): Promise<any> {
   const existing = await db
     .select()
@@ -428,33 +467,118 @@ export async function createAccountSettings(
     .where(eq(accountSettings.accountId, data.accountId!))
     .limit(1);
 
+  const prevMeta = parseAccountMetadata(existing[0]?.metadata);
+  const prevSecurity = prevMeta.transactionSecurity || {};
+  const nextSecurity = {
+    ...prevSecurity,
+    ...(data.requirePinForTransactions !== undefined && {
+      requirePinForTransactions: data.requirePinForTransactions,
+    }),
+    ...(data.requireTwoFactorForLargeTransactions !== undefined && {
+      requireTwoFactorForLargeTransactions: data.requireTwoFactorForLargeTransactions,
+    }),
+    ...(data.largeTransactionThreshold !== undefined && Number.isFinite(data.largeTransactionThreshold) && {
+      largeTransactionThreshold: Number(data.largeTransactionThreshold),
+    }),
+    ...(data.largeTransactionCurrency !== undefined && {
+      largeTransactionCurrency: data.largeTransactionCurrency,
+    }),
+  };
+
+  const mergedMeta = {
+    ...prevMeta,
+    ...(data.metadata ? parseAccountMetadata(data.metadata) : {}),
+    transactionSecurity: nextSecurity,
+    preferences: {
+      ...(prevMeta.preferences || {}),
+      ...(data.autoDepositEnabled !== undefined && { autoDepositEnabled: data.autoDepositEnabled }),
+      ...(data.autoWithdrawalAmount !== undefined && { autoWithdrawalAmount: data.autoWithdrawalAmount }),
+      ...(data.autoWithdrawalFrequency !== undefined && { autoWithdrawalFrequency: data.autoWithdrawalFrequency }),
+      ...(data.notifyOnDeposit !== undefined && { notifyOnDeposit: data.notifyOnDeposit }),
+      ...(data.notifyOnLowBalance !== undefined && { notifyOnLowBalance: data.notifyOnLowBalance }),
+      ...(data.lowBalanceThreshold !== undefined && { lowBalanceThreshold: data.lowBalanceThreshold }),
+    },
+  };
+
+  const persistencePayload: Partial<InsertAccountSettings> = {
+    accountId: data.accountId,
+    ...(data.autoWithdraw !== undefined || data.autoWithdrawalEnabled !== undefined
+      ? { autoWithdraw: data.autoWithdraw ?? data.autoWithdrawalEnabled }
+      : {}),
+    ...(data.autoCompound !== undefined ? { autoCompound: data.autoCompound } : {}),
+    ...(data.notificationsEnabled !== undefined || data.notifyOnWithdrawal !== undefined
+      ? { notificationsEnabled: data.notificationsEnabled ?? data.notifyOnWithdrawal }
+      : {}),
+    ...(data.preferredLanguage !== undefined ? { preferredLanguage: data.preferredLanguage } : {}),
+    ...(data.timezone !== undefined ? { timezone: data.timezone } : {}),
+    ...(data.theme !== undefined ? { theme: data.theme } : {}),
+    metadata: JSON.stringify(mergedMeta),
+  };
+
+  let savedRow: any;
   if (existing[0]) {
     const updated = await db
       .update(accountSettings)
       .set({
-        ...data,
+        ...persistencePayload,
         updatedAt: new Date(),
       })
       .where(eq(accountSettings.accountId, data.accountId!))
       .returning();
 
-    return updated[0] || existing[0];
+    savedRow = updated[0] || existing[0];
+  } else {
+    const created = await db
+      .insert(accountSettings)
+      .values({
+        ...persistencePayload,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as InsertAccountSettings)
+      .returning();
+
+    if (!created[0]) {
+      throw new Error("Failed to create account settings");
+    }
+    savedRow = created[0];
   }
 
-  const created = await db
-    .insert(accountSettings)
-    .values({
-      ...data,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    } as InsertAccountSettings)
-    .returning();
+  // Propagate PIN/2FA/threshold settings into wallet_security_settings so
+  // checkAmountThreshold & requirePINVerification honor user preferences.
+  const hasSecurityUpdate =
+    data.requirePinForTransactions !== undefined ||
+    data.requireTwoFactorForLargeTransactions !== undefined ||
+    data.largeTransactionThreshold !== undefined;
 
-  if (!created[0]) {
-    throw new Error("Failed to create account settings");
+  if (hasSecurityUpdate && data.accountId) {
+    const accountRow = await getAccount(data.accountId);
+    if (accountRow?.userId) {
+      const userWallets = await db
+        .select({ id: wallets.id })
+        .from(wallets)
+        .where(and(eq(wallets.userId, accountRow.userId), eq(wallets.isActive, true)));
+      const walletIds = userWallets.map((w) => w.id);
+      if (walletIds.length > 0) {
+        const walletPatch: Record<string, any> = { updatedAt: new Date(), lastModifiedAt: new Date() };
+        if (data.requirePinForTransactions !== undefined) {
+          walletPatch.requiresPin = data.requirePinForTransactions;
+        }
+        if (data.requireTwoFactorForLargeTransactions !== undefined) {
+          walletPatch.twoFactorEnabled = data.requireTwoFactorForLargeTransactions;
+        }
+        if (data.largeTransactionThreshold !== undefined && Number.isFinite(data.largeTransactionThreshold)) {
+          walletPatch.requiresApprovalAboveThreshold = true;
+          walletPatch.approvalThreshold = String(data.largeTransactionThreshold);
+        }
+        await db
+          .update(walletSecuritySettings)
+          .set(walletPatch)
+          .where(inArray(walletSecuritySettings.walletId, walletIds));
+      }
+    }
   }
 
-  return created[0];
+  return formatAccountSettingsResponse(savedRow);
 }
 
 /**
@@ -469,7 +593,7 @@ export async function getAccountSettings(
     .where(eq(accountSettings.accountId, accountId))
     .limit(1);
 
-  return result[0] || null;
+  return formatAccountSettingsResponse(result[0] || null);
 }
 
 /**

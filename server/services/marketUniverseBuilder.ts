@@ -180,7 +180,7 @@ export class MarketUniverseBuilder {
     try {
       const { dexscreenerClient } = await import('./dexscreenerClient');
       // Collect all known Celo token addresses from tokenRegistry
-      const celoAddrs = tokenRegistry.getAllTokens().map(t => (t.address || '').toLowerCase()).filter(a => !!a);
+      const celoAddrs = tokenRegistry.getTokensByChain('celo').map(t => (t.address || '').toLowerCase()).filter(a => !!a);
       const dexData = await dexscreenerClient.enrichWithCeloDEXData(celoAddrs);
 
       // Import oracle once for registrations

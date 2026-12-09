@@ -49,6 +49,7 @@ export interface ChainConfig {
   dexscreenerId: string;
   name: string;
   nativeCurrency: string;
+  searchTerms: string[];
   rpcEnvVar: string;
   adapterNames: string[];
   minLiquidityUsd: number;
@@ -60,15 +61,17 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
     dexscreenerId: 'ethereum',
     name: 'Ethereum',
     nativeCurrency: 'ETH',
+    searchTerms: ['uniswap', 'ethereum'],
     rpcEnvVar: 'MAINNET_RPC_URL',
     adapterNames: ['uniswap', 'curve', 'balancer', 'sushiswap'],
-    minLiquidityUsd: 50_000,
+    minLiquidityUsd: 25_000,
     enabled: true,
   },
   bsc: {
     dexscreenerId: 'bsc',
     name: 'BNB Chain',
     nativeCurrency: 'BNB',
+    searchTerms: ['pancakeswap', 'bsc'],
     rpcEnvVar: 'BSC_RPC_URL',
     adapterNames: ['pancakeswap'],
     minLiquidityUsd: 10_000,
@@ -78,6 +81,7 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
     dexscreenerId: 'polygon',
     name: 'Polygon',
     nativeCurrency: 'MATIC',
+    searchTerms: ['quickswap', 'polygon'],
     rpcEnvVar: 'POLYGON_RPC_URL',
     adapterNames: [],
     minLiquidityUsd: 10_000,
@@ -87,6 +91,7 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
     dexscreenerId: 'arbitrum',
     name: 'Arbitrum',
     nativeCurrency: 'ETH',
+    searchTerms: ['camelot', 'arbitrum'],
     rpcEnvVar: 'ARBITRUM_RPC_URL',
     adapterNames: [],
     minLiquidityUsd: 20_000,
@@ -96,6 +101,7 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
     dexscreenerId: 'optimism',
     name: 'Optimism',
     nativeCurrency: 'ETH',
+    searchTerms: ['velodrome', 'optimism'],
     rpcEnvVar: 'OPTIMISM_RPC_URL',
     adapterNames: [],
     minLiquidityUsd: 20_000,
@@ -105,6 +111,7 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
     dexscreenerId: 'base',
     name: 'Base',
     nativeCurrency: 'ETH',
+    searchTerms: ['aerodrome', 'base'],
     rpcEnvVar: 'BASE_RPC_URL',
     adapterNames: [],
     minLiquidityUsd: 20_000,
@@ -114,6 +121,7 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
     dexscreenerId: 'celo',
     name: 'Celo',
     nativeCurrency: 'CELO',
+    searchTerms: ['celo', 'ubeswap'],
     rpcEnvVar: 'CELO_RPC_URL',
     adapterNames: ['uniswap', 'mento', 'ubeswap', 'aave'],
     minLiquidityUsd: 1_000,
@@ -124,14 +132,14 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
 const CELO_SEARCH_QUERIES = ['celo', 'ubeswap', 'mento'];
 const CELO_STABLES = new Set(['CUSD','CEUR','CKES','CREAL','CGHS','CBRL']);
 const CELO_NATIVE = new Set(['CUSD','CEUR','CKES','CREAL','MTAA','UBE','PACT']);
-const MAX_CHAIN_ADDRESS_ENRICHMENT = 6;
+const MAX_CHAIN_ADDRESS_ENRICHMENT = 30;
 
 class TokenDiscoveryService {
   private unifiedUniverse: Map<string, UnifiedToken> = new Map();
   private lastBuilt = 0;
   private readonly REFRESH_MS = 15 * 60 * 1000; // 15 minutes
-  private readonly CHAIN_SCAN_TIMEOUT_MS = parseInt(process.env.TOKEN_DISCOVERY_CHAIN_TIMEOUT_MS || '12000');
-  private readonly CELO_SCAN_TIMEOUT_MS = parseInt(process.env.TOKEN_DISCOVERY_CELO_TIMEOUT_MS || '8000');
+  private readonly CHAIN_SCAN_TIMEOUT_MS = parseInt(process.env.TOKEN_DISCOVERY_CHAIN_TIMEOUT_MS || '20000', 10);
+  private readonly CELO_SCAN_TIMEOUT_MS = parseInt(process.env.TOKEN_DISCOVERY_CELO_TIMEOUT_MS || '15000', 10);
   private readonly CHAIN_CIRCUIT_BREAKER_MS = 60 * 60 * 1000; // 1 hour
   private chainFailures: Map<string, number> = new Map();
   private buildPromise: Promise<void> | null = null;
@@ -143,7 +151,7 @@ class TokenDiscoveryService {
       return this.unifiedUniverse;
     }
 
-    const TIMEOUT_MS = parseInt(process.env.TOKEN_DISCOVERY_TIMEOUT_MS || '15000');
+    const TIMEOUT_MS = parseInt(process.env.TOKEN_DISCOVERY_TIMEOUT_MS || '45000', 10);
     let activeBuild = this.buildPromise;
     if (!activeBuild) {
       const buildOp: Promise<void> = this._build();
@@ -411,7 +419,7 @@ class TokenDiscoveryService {
 
     const allPairs = new Map<string, DexPair>();
 
-    const limiter = pLimit(2);
+    const limiter = pLimit(3);
     const queries = CELO_SEARCH_QUERIES.map(q => limiter(() => dexscreenerClient.searchPairs(q)));
     const settled = await Promise.allSettled(queries);
 
@@ -467,7 +475,7 @@ class TokenDiscoveryService {
       enabledChains.map(c => c.cfg.name).join(', ')
     );
 
-    const limiter = pLimit(2);
+    const limiter = pLimit(3);
 
     const chainResults = await Promise.allSettled(
       enabledChains.map(({ chainKey, cfg }) => limiter(() => this.discoverChainPairsWithCircuitBreaker(chainKey, cfg)))
@@ -490,63 +498,80 @@ class TokenDiscoveryService {
    * Discover pairs for a single chain using DexScreener search & address-based queries.
    * Returns the most-liquid pair per base symbol for the chain.
    */
-  private async discoverChainPairs(chainKey: string, cfg: ChainConfig): Promise<DexPair[]> {
+  private async discoverChainPairs(chainKey: string, cfg: ChainConfig, timeoutBudgetMs?: number): Promise<DexPair[]> {
     logger.info(`[TokenDiscovery] Scanning ${cfg.name} DEX pairs...`);
 
-    const searchTerms = [cfg.nativeCurrency.toLowerCase(), cfg.dexscreenerId];
+    const searchTerms = Array.from(new Set(
+      (cfg.searchTerms && cfg.searchTerms.length > 0
+        ? cfg.searchTerms
+        : [cfg.nativeCurrency.toLowerCase(), cfg.dexscreenerId]
+      ).map(t => t.toLowerCase())
+    ));
     const pairsBySymbol = new Map<string, DexPair>();
 
-    for (const term of searchTerms) {
-      try {
-        const list = await dexscreenerClient.searchPairs(term);
-        for (const pair of list) {
-          if (pair.chainId !== cfg.dexscreenerId) continue;
-          if ((pair.liquidity?.usd || 0) < cfg.minLiquidityUsd) continue;
-          const sym = (pair.baseToken.symbol || '').toUpperCase();
-          const existing = pairsBySymbol.get(sym);
-          if (!existing || (pair.liquidity?.usd || 0) > (existing.liquidity?.usd || 0)) {
-            pairsBySymbol.set(sym, pair);
-          }
+    const recordPairs = (pairs: DexPair[]) => {
+      for (const pair of pairs) {
+        if (pair.chainId !== cfg.dexscreenerId) continue;
+        if ((pair.liquidity?.usd || 0) < cfg.minLiquidityUsd) continue;
+        const sym = (pair.baseToken.symbol || '').toUpperCase();
+        if (!sym) continue;
+        const existing = pairsBySymbol.get(sym);
+        if (!existing || (pair.liquidity?.usd || 0) > (existing.liquidity?.usd || 0)) {
+          pairsBySymbol.set(sym, pair);
         }
-      } catch (err: any) {
-        logger.debug(`[TokenDiscovery] ${cfg.name} search '${term}' failed: ${err?.message || err}`);
       }
+    };
+
+    const addresses = tokenRegistry.getTokensByChain(chainKey)
+      .map(token => token.address)
+      .filter(Boolean)
+      .slice(0, MAX_CHAIN_ADDRESS_ENRICHMENT);
+
+    const tasks: Array<Promise<void>> = [];
+
+    // Run batched token-address enrichment concurrently with targeted keyword searches
+    // so partial results are always preserved within the chain timeout budget.
+    if (addresses.length > 0) {
+      tasks.push(
+        dexscreenerClient.getPairsForTokens(cfg.dexscreenerId, addresses)
+          .then(pairsByAddress => {
+            for (const pairs of pairsByAddress.values()) {
+              recordPairs(pairs);
+            }
+          })
+          .catch(err => {
+            logger.warn(`[TokenDiscovery] Address-based ${cfg.name} query failed: ${err?.message || err}`);
+          })
+      );
     }
 
-    // Address-based enrichment from token registry (rate-limited)
-    try {
-      const tokensOnChain = tokenRegistry.getTokensByChain(chainKey);
-      const candidates = tokensOnChain
-        .filter((token) => !pairsBySymbol.has(token.symbol.toUpperCase()))
-        .map((token) => token.address)
-        .filter(Boolean);
-      const addresses = candidates.slice(0, MAX_CHAIN_ADDRESS_ENRICHMENT);
-      if (candidates.length > addresses.length) {
-        logger.debug(
-          `[TokenDiscovery] ${cfg.name}: limiting address enrichment to ${addresses.length} of ${candidates.length} uncovered tokens`
-        );
-      }
-      if (addresses.length > 0) {
-        const addrLimiter = pLimit(3);
-        const addrResults = await Promise.allSettled(
-          addresses.map(a => addrLimiter(() => dexscreenerClient.getTokenPairs(a)))
-        );
+    for (const term of searchTerms) {
+      tasks.push(
+        dexscreenerClient.searchPairs(term)
+          .then(list => recordPairs(list))
+          .catch(err => {
+            logger.debug(`[TokenDiscovery] ${cfg.name} search '${term}' failed: ${err?.message || err}`);
+          })
+      );
+    }
 
-        for (const res of addrResults) {
-          if (res.status !== 'fulfilled' || !Array.isArray(res.value)) continue;
-          for (const pair of res.value) {
-            if (pair.chainId !== cfg.dexscreenerId) continue;
-            if ((pair.liquidity?.usd || 0) < cfg.minLiquidityUsd) continue;
-            const sym = (pair.baseToken.symbol || '').toUpperCase();
-            const existing = pairsBySymbol.get(sym);
-            if (!existing || (pair.liquidity?.usd || 0) > (existing.liquidity?.usd || 0)) {
-              pairsBySymbol.set(sym, pair);
-            }
-          }
-        }
-      }
-    } catch (err: any) {
-      logger.warn(`[TokenDiscovery] Address-based ${cfg.name} query failed: ${err?.message || err}`);
+    const allTasks = Promise.allSettled(tasks);
+    if (timeoutBudgetMs && timeoutBudgetMs > 2_000) {
+      const softBudget = timeoutBudgetMs - 1_500;
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        allTasks,
+        new Promise<void>(resolve => {
+          timer = setTimeout(() => {
+            logger.warn(`[TokenDiscovery] ${cfg.name} soft budget (${softBudget}ms) reached; returning ${pairsBySymbol.size} collected pairs`);
+            resolve();
+          }, softBudget);
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    } else {
+      await allTasks;
     }
 
     logger.info(`[TokenDiscovery] ${cfg.name}: ${pairsBySymbol.size} tokens discovered`);
@@ -561,10 +586,11 @@ class TokenDiscoveryService {
     }
 
     const startedAt = Date.now();
+    const timeoutMs = chainKey === 'celo' ? this.CELO_SCAN_TIMEOUT_MS : this.CHAIN_SCAN_TIMEOUT_MS;
     try {
       const pairs = await this.timeoutPromise(
-        this.discoverChainPairs(chainKey, cfg),
-        chainKey === 'celo' ? this.CELO_SCAN_TIMEOUT_MS : this.CHAIN_SCAN_TIMEOUT_MS,
+        this.discoverChainPairs(chainKey, cfg, timeoutMs),
+        timeoutMs,
         `${cfg.name} DEX discovery timed out`
       );
       logger.info(`[TokenDiscovery] ${cfg.name} chain scan completed in ${Date.now() - startedAt}ms (${pairs.length} pairs)`);

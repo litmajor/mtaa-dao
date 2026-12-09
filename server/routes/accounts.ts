@@ -78,7 +78,11 @@ const createTransactionSettingsSchema = z.object({
   lowBalanceThreshold: z.string().transform(Number).optional(),
   requirePinForTransactions: z.boolean().optional(),
   requireTwoFactorForLargeTransactions: z.boolean().optional(),
-  largeTransactionThreshold: z.string().transform(Number).optional(),
+  largeTransactionThreshold: z.union([z.string(), z.number()]).transform(Number).refine(
+    (v) => Number.isFinite(v) && v >= 0,
+    { message: "largeTransactionThreshold must be a non-negative number" }
+  ).optional(),
+  largeTransactionCurrency: z.enum(["USD", "KES", "cUSD"]).optional(),
 });
 
 // ==================== ACCOUNT ENDPOINTS ====================

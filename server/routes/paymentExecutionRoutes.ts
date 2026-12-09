@@ -103,7 +103,7 @@ router.post('/deposit', isAuthenticated, async (req: Request, res: Response) => 
  * Execute a withdrawal payment
  */
 
-router.post('/withdraw', isAuthenticated, requirePINVerification, async (req: Request, res: Response) => {
+router.post('/withdraw', isAuthenticated, requirePINVerification, checkAmountThreshold(process.env.PIN_REQUIRED_THRESHOLD || 1000), async (req: Request, res: Response) => {
   try {
     const userId = req.user?.id;
     if (!userId) {

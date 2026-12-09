@@ -194,7 +194,7 @@ router.post('/solana/validate-mint', readLimiter, asyncHandler(async (req, res) 
 }));
 
 // Create Solana SOL transfer transaction
-router.post('/solana/transfer/create', writeLimiter, requirePINVerification, checkAmountThreshold('5000'), asyncHandler(async (req, res) => {
+router.post('/solana/transfer/create', writeLimiter, requirePINVerification, checkAmountThreshold({ defaultThresholdUsd: 5000, defaultCurrency: 'SOL' }), asyncHandler(async (req, res) => {
   try {
     const { fromAddress, toAddress, amount, memo } = solanaTransferSchema.parse(req.body);
     if (!await requireOwnedSolanaWallet(req, fromAddress)) {

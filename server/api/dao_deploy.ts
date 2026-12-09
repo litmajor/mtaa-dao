@@ -17,6 +17,12 @@ import { eq, sql } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { DAO_TYPE_CONFIG } from '../config/daoTypes';
 import {
+  resolveChamaTimelockConfig,
+  TimelockConfigValidationError,
+  type ChamaTimelockInput,
+  type ResolvedChamaTimelockConfig,
+} from '../config/treasuryTimelockConfig';
+import {
   evaluateMemberCreationRules,
   formatRuleRejectionMessage,
   logRuleEvaluation,
@@ -71,6 +77,16 @@ export interface DaoDeployRequest {
     rewards?: {
       initialFunding?: string | number;
     };
+    timelockConfig?: ChamaTimelockInput;
+    targetAmountCusd?: number | string;
+    targetAmountKes?: number | string;
+    smallTransferLimitCusd?: number | string;
+    smallTransferLimitKes?: number | string;
+    smallTransferPctOfTarget?: number | string;
+    smallTransferDelaySeconds?: number | string;
+    smallTransferDelayHours?: number | string;
+    largeTransferDelaySeconds?: number | string;
+    largeTransferDelayHours?: number | string;
   };
   /** Optional. The founder is the signed-in user, not this value. */
   founderWallet?: string;
@@ -81,6 +97,7 @@ export interface DaoDeployRequest {
     enabled?: boolean;
     signers?: string[];
     requiredSignatures?: number;
+    timelockConfig?: ChamaTimelockInput;
     /** If set, skip on-chain deployment and use this address directly */
     contractAddress?: string;
   };
@@ -499,6 +516,30 @@ export async function daoDeployHandler(req: Request, res: Response) {
     const rewardsManagerAddress = (daoData as any).rewardsManagerAddress || (req.body as any).rewardsManagerAddress;
     const rewardsInitialFunding = Number((daoData as any).rewards?.initialFunding || (req.body as any).rewardsInitialFunding || 0);
     const rawVaultAddr = (req.body as any).multiAssetVaultAddress || (daoData as any).vaultAddress || null;
+
+    const rawTimelockInput: ChamaTimelockInput = {
+      ...(daoData.timelockConfig || (req.body as any).multisig?.timelockConfig || {}),
+      ...(daoData.targetAmountCusd !== undefined && { targetAmountCusd: daoData.targetAmountCusd }),
+      ...(daoData.targetAmountKes !== undefined && { targetAmountKes: daoData.targetAmountKes }),
+      ...(daoData.smallTransferLimitCusd !== undefined && { smallTransferLimitCusd: daoData.smallTransferLimitCusd }),
+      ...(daoData.smallTransferLimitKes !== undefined && { smallTransferLimitKes: daoData.smallTransferLimitKes }),
+      ...(daoData.smallTransferPctOfTarget !== undefined && { smallTransferPctOfTarget: daoData.smallTransferPctOfTarget }),
+      ...(daoData.smallTransferDelaySeconds !== undefined && { smallTransferDelaySeconds: daoData.smallTransferDelaySeconds }),
+      ...(daoData.smallTransferDelayHours !== undefined && { smallTransferDelayHours: daoData.smallTransferDelayHours }),
+      ...(daoData.largeTransferDelaySeconds !== undefined && { largeTransferDelaySeconds: daoData.largeTransferDelaySeconds }),
+      ...(daoData.largeTransferDelayHours !== undefined && { largeTransferDelayHours: daoData.largeTransferDelayHours }),
+    };
+
+    let resolvedTimelock: ResolvedChamaTimelockConfig;
+    try {
+      resolvedTimelock = await resolveChamaTimelockConfig(rawTimelockInput, { daoType });
+    } catch (err) {
+      if (err instanceof TimelockConfigValidationError) {
+        return res.status(400).json({ error: err.message });
+      }
+      throw err;
+    }
+
     const postDeployConfig = {
       multiAssetVaultAddress: typeof rawVaultAddr === 'string' && isAddress(rawVaultAddr) ? rawVaultAddr : null,
       loanFacility: wantLoanFacility
@@ -507,6 +548,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
       rewards: rewardsManagerAddress && isAddress(rewardsManagerAddress) && rewardsInitialFunding > 0
         ? { managerAddress: rewardsManagerAddress, initialFunding: rewardsInitialFunding }
         : null,
+      timelockConfig: resolvedTimelock,
     };
 
     let dao: any;
@@ -515,77 +557,83 @@ export async function daoDeployHandler(req: Request, res: Response) {
     try {
       // A DAO must never exist without its administrator.
       dao = await db.transaction(async (tx) => {
-      const resDao = await tx
-        .insert(daos)
-        .values({
-          id: daoId,
-          name: daoData.name,
-          description: daoData.description || '',
-          creatorId: founderId,
-          founderId: founderId,
-          daoType,
-          access: 'public',
-          memberCount: signers.length,
+        const resDao = await tx
+          .insert(daos)
+          .values({
+            id: daoId,
+            name: daoData.name,
+            description: daoData.description || '',
+            creatorId: founderId,
+            founderId,
+            daoType,
+            access: 'public',
+            memberCount: signers.length,
 
-          primaryCause: daoData.primaryCause || '',
-          causeTags: daoData.causeTags || [],
+            primaryCause: daoData.primaryCause || '',
+            causeTags: daoData.causeTags || [],
 
-          treasuryBalance: '0',
-          treasuryMultisigEnabled: true,
-          treasuryRequiredSignatures: requiredSignatures,
-          treasurySigners: signers,
-          treasuryWithdrawalThreshold: String(treasuryConfig.dailyLimit),
-          treasuryDailyLimit: treasuryConfig.dailyLimit,
-          treasuryMonthlyBudget: treasuryConfig.monthlyBudget,
+            treasuryBalance: '0',
+            treasuryMultisigEnabled: true,
+            treasuryRequiredSignatures: requiredSignatures,
+            treasurySigners: signers,
+            treasuryWithdrawalThreshold: String(treasuryConfig.dailyLimit),
+            treasuryDailyLimit: treasuryConfig.dailyLimit,
+            treasuryMonthlyBudget: treasuryConfig.monthlyBudget,
 
-          vaultAddress: typeof (daoData as any).vaultAddress === 'string' && isAddress((daoData as any).vaultAddress)
-            ? (daoData as any).vaultAddress
-            : null,
-          chamaTreasuryAddress: null,
-          withdrawalMode: treasuryConfig.withdrawalMode,
-          durationModel,
-          rotationFrequency,
-          rotationContributionAmountKes: daoType === 'merryGoRound'
-            ? daoData.rotationContributionAmountKes
-            : null,
-          nextRotationDate,
-          minElders: 2,
-          maxElders: 5,
+            vaultAddress:
+              typeof (daoData as any).vaultAddress === 'string' &&
+              isAddress((daoData as any).vaultAddress)
+                ? (daoData as any).vaultAddress
+                : null,
+            chamaTreasuryAddress: null,
+            withdrawalMode: treasuryConfig.withdrawalMode,
+            durationModel,
+            rotationFrequency,
+            rotationContributionAmountKes:
+              daoType === 'merryGoRound'
+                ? daoData.rotationContributionAmountKes
+                : null,
+            nextRotationDate,
+            minElders: 2,
+            maxElders: 5,
 
-          // Governance defaults — deferred to Settings post-creation
-          quorumPercentage: 50,
-          votingPeriod: 48,
-          executionDelay: 24,
+            quorumPercentage: 50,
+            votingPeriod: 48,
+            executionDelay: Math.max(1, Math.round(resolvedTimelock.largeTransferDelaySeconds / 3600)),
 
-          plan: daoType,
-          metadata: {
-            features: DAO_TYPE_CONFIG[daoType]?.features || {},
-            durationDays: daoData.durationDays || null,
-            createdFromTemplate: daoType,
-            treasuryType,
-            customTokenAddress: daoData.customTokenAddress || null,
-          },
-          status: 'active',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        } as any)
-        .returning();
+            plan: daoType,
+            metadata: {
+              features: DAO_TYPE_CONFIG[daoType]?.features || {},
+              durationDays: daoData.durationDays || null,
+              createdFromTemplate: daoType,
+              treasuryType,
+              customTokenAddress: daoData.customTokenAddress || null,
+              timelockConfig: resolvedTimelock,
+            },
+            status: 'active',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          } as any)
+          .returning();
 
-      await tx.insert(daoMemberships).values(membershipRows as any);
-      if (pendingInvites.length > 0) {
-        const expires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-        await tx.insert(daoInvitations).values(pendingInvites.map((inv) => ({
-          daoId,
-          invitedBy: founderId,
-          invitedEmail: inv.email,
-          invitedPhone: inv.phone,
-          role: 'member',
-          inviteLink: crypto.randomBytes(24).toString('hex'),
-          status: 'pending',
-          expiresAt: expires,
-          userExistedAtInvite: false,
-        })) as any);
-      }
+        await tx.insert(daoMemberships).values(membershipRows as any);
+
+        if (pendingInvites.length > 0) {
+          const expires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+          await tx.insert(daoInvitations).values(
+            pendingInvites.map((inv) => ({
+              daoId,
+              invitedBy: founderId,
+              invitedEmail: inv.email,
+              invitedPhone: inv.phone,
+              role: 'member',
+              inviteLink: crypto.randomBytes(24).toString('hex'),
+              status: 'pending',
+              expiresAt: expires,
+              userExistedAtInvite: false,
+            })) as any
+          );
+        }
 
       // Treasury records are part of the same transaction: a DAO never exists half-built.
       const resolvedAddr = `pending-${daoId}`;
@@ -712,6 +760,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
       treasuryPending: wantOnchain,
       treasuryStatus: wantOnchain ? 'deployment_pending' : 'not_deployed',
       treasuryControl: 'application_approval',
+      timelockConfig: resolvedTimelock,
       setup: postDeploySetup,
       dao: {
         id: dao.id,

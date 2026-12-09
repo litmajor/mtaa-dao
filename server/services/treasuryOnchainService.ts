@@ -7,6 +7,7 @@ import { multisigWallets, treasuryMultisigTransactions } from '../../shared/sche
 
 const CHAMA_TREASURY_ABI = [
   'function proposeWithdrawal(address recipient, uint256 amount, uint256 amountKES, string reason, uint8 proposalType, uint256 strategyId) returns (uint256 proposalId)',
+  'function proposeAdmin(uint8 action, address target, address target2, uint256 a, uint256 b, uint256 c, string text) returns (uint256 proposalId)',
   'function confirmProposal(uint256 proposalId)',
   'function executeProposal(uint256 proposalId)',
   'function cancelProposal(uint256 proposalId)',
@@ -19,10 +20,15 @@ const CHAMA_TREASURY_ABI = [
   'function mode() view returns (uint8)',
   'function stablecoin() view returns (address)',
   'function protocolFeeBps() view returns (uint256)',
+  'function smallTransferLimit() view returns (uint256)',
+  'function smallTransferDelay() view returns (uint256)',
+  'function largeTransferDelay() view returns (uint256)',
   'event ProposalCreated(uint256 indexed proposalId, uint8 proposalType, address indexed proposedBy, address indexed recipient, uint256 amount, uint256 executableAfter)',
+  'event AdminProposalCreated(uint256 indexed proposalId, uint8 action, address indexed proposedBy, address target, address target2, uint256 a, uint256 b, uint256 c)',
   'event ProposalConfirmed(uint256 indexed proposalId, address indexed confirmedBy, uint256 totalConfirmations)',
   'event ProposalExecuted(uint256 indexed proposalId, address indexed executedBy, address indexed recipient, uint256 amount)',
-  'event ProposalCancelled(uint256 indexed proposalId, address indexed cancelledBy)'
+  'event ProposalCancelled(uint256 indexed proposalId, address indexed cancelledBy)',
+  'event TimelockUpdated(uint256 smallTransferLimit, uint256 smallTransferDelay, uint256 largeTransferDelay)'
 ] as const;
 
 const ERC20_TRANSFER_ABI = [
@@ -32,8 +38,11 @@ const ERC20_TRANSFER_ABI = [
 
 const FACTORY_ABI = [
   'function deployTreasury(string chamaName, string daoId, address[] signers, string[] signerNames, uint256 requiredSignatures, uint8 daoType) returns (address treasury)',
+  'function deployTreasuryCustom(string chamaName, string daoId, address[] signers, string[] signerNames, uint256 requiredSignatures, uint8 daoType, uint256 smallTransferLimit, uint256 smallTransferDelay, uint256 largeTransferDelay) returns (address treasury)',
   'event TreasuryDeployed(address indexed treasury, string indexed daoId, string chamaName, address indexed deployer, uint8 daoType, uint256 deploymentFee, uint256 timestamp)'
 ] as const;
+
+export const CHAMA_ADMIN_ACTION_SET_TIMELOCKS = 4;
 
 const TREASURY_INTERFACE = new ethers.Interface(CHAMA_TREASURY_ABI);
 const FACTORY_INTERFACE = new ethers.Interface(FACTORY_ABI);
@@ -104,6 +113,9 @@ export interface TreasuryDeploymentOptions {
   chamaName: string;
   signerNames: string[];
   daoType: number;
+  smallTransferLimit?: string | bigint;
+  smallTransferDelay?: number;
+  largeTransferDelay?: number;
 }
 
 export interface ProposeWithdrawalOptions {
@@ -382,19 +394,40 @@ export class TreasuryOnchainService {
 
     try {
       const factory = new ethers.Contract(this.factoryAddress, FACTORY_ABI, this.getSigner());
-      const transaction = await this.sendContractCall(
-        factory,
-        'deployTreasury',
-        [
-          deployment.chamaName,
-          daoId,
-          signers,
-          deployment.signerNames,
-          requiredSignatures,
-          deployment.daoType,
-        ],
-        `deploy treasury for DAO ${daoId}`
-      );
+      const useCustom =
+        deployment.smallTransferLimit !== undefined ||
+        deployment.smallTransferDelay !== undefined ||
+        deployment.largeTransferDelay !== undefined;
+      const transaction = useCustom
+        ? await this.sendContractCall(
+            factory,
+            'deployTreasuryCustom',
+            [
+              deployment.chamaName,
+              daoId,
+              signers,
+              deployment.signerNames,
+              requiredSignatures,
+              deployment.daoType,
+              BigInt(deployment.smallTransferLimit ?? (50n * 10n ** 18n)),
+              BigInt(deployment.smallTransferDelay ?? 3600),
+              BigInt(deployment.largeTransferDelay ?? 86400),
+            ],
+            `deploy custom treasury for DAO ${daoId}`
+          )
+        : await this.sendContractCall(
+            factory,
+            'deployTreasury',
+            [
+              deployment.chamaName,
+              daoId,
+              signers,
+              deployment.signerNames,
+              requiredSignatures,
+              deployment.daoType,
+            ],
+            `deploy treasury for DAO ${daoId}`
+          );
       const receipt = await this.waitForConfirmations(transaction.hash);
 
       let deployedAddress: string | undefined;
@@ -485,15 +518,21 @@ export class TreasuryOnchainService {
     stablecoin: string;
     requiredSignatures: number;
     signers: string[];
+    smallTransferLimit: string | null;
+    smallTransferDelay: number | null;
+    largeTransferDelay: number | null;
   }> {
     this.validateContractAddress(treasuryAddress, 'treasury');
     const contract = new ethers.Contract(treasuryAddress, CHAMA_TREASURY_ABI, this.getProvider());
-    const [mode, stablecoin, requiredSignatures, signers] = await this.withRpcRetry(
+    const [mode, stablecoin, requiredSignatures, signers, smallLimit, smallDelay, largeDelay] = await this.withRpcRetry(
       () => Promise.all([
         contract.getFunction('mode')(),
         contract.getFunction('stablecoin')(),
         contract.getFunction('requiredSignatures')(),
         contract.getFunction('getSigners')(),
+        contract.getFunction('smallTransferLimit')().catch(() => null),
+        contract.getFunction('smallTransferDelay')().catch(() => null),
+        contract.getFunction('largeTransferDelay')().catch(() => null),
       ]),
       `Read treasury configuration for ${treasuryAddress}`
     );
@@ -505,7 +544,192 @@ export class TreasuryOnchainService {
       stablecoin: ethers.getAddress(stablecoin),
       requiredSignatures: Number(requiredSignatures),
       signers: (signers as string[]).map((signer) => ethers.getAddress(signer)),
+      smallTransferLimit: smallLimit !== null ? BigInt(smallLimit).toString() : null,
+      smallTransferDelay: smallDelay !== null ? Number(smallDelay) : null,
+      largeTransferDelay: largeDelay !== null ? Number(largeDelay) : null,
     };
+  }
+
+  prepareSetTimelocksTransaction(
+    treasuryAddress: string,
+    params: {
+      smallTransferLimitWei: string | bigint;
+      smallTransferDelaySeconds: number;
+      largeTransferDelaySeconds: number;
+      reason: string;
+    }
+  ): {
+    to: string;
+    data: string;
+    method: 'proposeAdmin';
+    action: number;
+    args: [number, string, string, string, number, number, string];
+  } {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    const smallLimitWei = BigInt(params.smallTransferLimitWei).toString();
+    const args: [number, string, string, string, number, number, string] = [
+      CHAMA_ADMIN_ACTION_SET_TIMELOCKS,
+      ethers.ZeroAddress,
+      ethers.ZeroAddress,
+      smallLimitWei,
+      params.smallTransferDelaySeconds,
+      params.largeTransferDelaySeconds,
+      params.reason,
+    ];
+    const data = TREASURY_INTERFACE.encodeFunctionData('proposeAdmin', [
+      CHAMA_ADMIN_ACTION_SET_TIMELOCKS,
+      ethers.ZeroAddress,
+      ethers.ZeroAddress,
+      BigInt(smallLimitWei),
+      BigInt(params.smallTransferDelaySeconds),
+      BigInt(params.largeTransferDelaySeconds),
+      params.reason,
+    ]);
+    return {
+      to: ethers.getAddress(treasuryAddress),
+      data,
+      method: 'proposeAdmin',
+      action: CHAMA_ADMIN_ACTION_SET_TIMELOCKS,
+      args,
+    };
+  }
+
+  async verifyAdminTimelockProposalCreated(
+    treasuryAddress: string,
+    transactionHash: string,
+    expected: {
+      smallTransferLimitWei: string;
+      smallTransferDelaySeconds: number;
+      largeTransferDelaySeconds: number;
+      reason: string;
+      proposedBy: string;
+    }
+  ): Promise<{
+    proposalId: string;
+    proposedBy: string;
+    transactionHash: string;
+    confirmations: string;
+    requiredApprovals: string;
+    executableAfter: string;
+  }> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    this.validateContractAddress(expected.proposedBy, 'proposer');
+    if (!ethers.isHexString(transactionHash, 32)) {
+      throw new ValidationError('Invalid transaction hash');
+    }
+
+    const receipt = await this.waitForConfirmations(transactionHash);
+    if (!receipt.to || receipt.to.toLowerCase() !== treasuryAddress.toLowerCase()) {
+      throw new ValidationError('Admin proposal transaction does not target the DAO treasury');
+    }
+    const transaction = await this.getProvider().getTransaction(receipt.hash);
+    const parsedTx = transaction
+      ? TREASURY_INTERFACE.parseTransaction({ data: transaction.data, value: transaction.value })
+      : null;
+
+    const expectedLimit = BigInt(expected.smallTransferLimitWei);
+    const expectedSmallDelay = BigInt(expected.smallTransferDelaySeconds);
+    const expectedLargeDelay = BigInt(expected.largeTransferDelaySeconds);
+
+    if (
+      !transaction ||
+      !parsedTx ||
+      parsedTx.name !== 'proposeAdmin' ||
+      Number(parsedTx.args.action) !== CHAMA_ADMIN_ACTION_SET_TIMELOCKS ||
+      parsedTx.args.a !== expectedLimit ||
+      parsedTx.args.b !== expectedSmallDelay ||
+      parsedTx.args.c !== expectedLargeDelay ||
+      parsedTx.args.text !== expected.reason ||
+      transaction.from.toLowerCase() !== expected.proposedBy.toLowerCase()
+    ) {
+      throw new ValidationError('Admin proposal transaction does not match the requested timelock settings');
+    }
+
+    const adminLog = receipt.logs
+      .filter((log) => log.address.toLowerCase() === treasuryAddress.toLowerCase())
+      .map((log) => TREASURY_INTERFACE.parseLog(log))
+      .find((log) =>
+        log?.name === 'AdminProposalCreated' &&
+        Number(log.args.action) === CHAMA_ADMIN_ACTION_SET_TIMELOCKS &&
+        log.args.proposedBy.toLowerCase() === expected.proposedBy.toLowerCase() &&
+        log.args.a === expectedLimit &&
+        log.args.b === expectedSmallDelay &&
+        log.args.c === expectedLargeDelay
+      );
+
+    if (!adminLog) {
+      throw new ValidationError('Receipt does not contain the matching AdminProposalCreated event');
+    }
+
+    const proposalId = adminLog.args.proposalId.toString();
+    const proposalState = await this.getProposalState(treasuryAddress, proposalId);
+    if (
+      proposalState.cancelled ||
+      proposalState.proposedBy.toLowerCase() !== expected.proposedBy.toLowerCase() ||
+      proposalState.reason !== expected.reason
+    ) {
+      throw new ValidationError('On-chain admin proposal state does not match the recorded transaction');
+    }
+
+    return {
+      proposalId,
+      proposedBy: ethers.getAddress(adminLog.args.proposedBy),
+      transactionHash: receipt.hash,
+      confirmations: proposalState.confirmations,
+      requiredApprovals: proposalState.requiredApprovals,
+      executableAfter: proposalState.executableAfter,
+    };
+  }
+
+  async verifyAdminProposalExecution(
+    treasuryAddress: string,
+    expected: {
+      proposalId: string;
+      transactionHash: string;
+      expectedAction?: 'SET_TIMELOCKS';
+    }
+  ): Promise<{ receipt: ethers.TransactionReceipt; executedBy: string }> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    const proposalId = this.validateProposalId(expected.proposalId);
+    if (!ethers.isHexString(expected.transactionHash, 32)) {
+      throw new ValidationError('Invalid transaction hash');
+    }
+
+    const receipt = await this.waitForConfirmations(expected.transactionHash);
+    if (!receipt.to || receipt.to.toLowerCase() !== treasuryAddress.toLowerCase()) {
+      throw new ValidationError('Execution transaction does not target the DAO treasury');
+    }
+
+    const parsedLogs = receipt.logs
+      .filter((log) => log.address.toLowerCase() === treasuryAddress.toLowerCase())
+      .map((log) => TREASURY_INTERFACE.parseLog(log));
+
+    const execution = parsedLogs.find(
+      (log) => log?.name === 'ProposalExecuted' && log.args.proposalId === proposalId
+    );
+    if (!execution) {
+      throw new ValidationError('Receipt does not contain the matching ProposalExecuted event');
+    }
+
+    if (expected.expectedAction === 'SET_TIMELOCKS') {
+      const timelockUpdated = parsedLogs.find((log) => log?.name === 'TimelockUpdated');
+      if (!timelockUpdated) {
+        throw new ValidationError('Execution receipt is missing the expected TimelockUpdated event');
+      }
+    }
+
+    const transaction = await this.getProvider().getTransaction(receipt.hash);
+    const executor = ethers.getAddress(execution.args.executedBy);
+    if (!transaction || transaction.from.toLowerCase() !== executor.toLowerCase()) {
+      throw new ValidationError('Execution event signer does not match the transaction sender');
+    }
+
+    const proposalState = await this.getProposalState(treasuryAddress, expected.proposalId);
+    if (proposalState.status !== 2 || proposalState.cancelled) {
+      throw new ValidationError('On-chain admin proposal is not marked executed');
+    }
+
+    return { receipt, executedBy: executor };
   }
 
   async getTreasuryStablecoinBalance(treasuryAddress: string): Promise<string> {

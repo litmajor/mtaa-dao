@@ -227,8 +227,8 @@ export class CCXTAggregator {
           enableRateLimit: true,
           rateLimit: this.calculateRateLimit(name),
           timeout: Math.min(
-            3000,
-            Math.max(500, Number.parseInt(process.env.CCXT_TIMEOUT || '3000', 10) || 3000),
+            30_000,
+            Math.max(500, Number.parseInt(process.env.CCXT_TIMEOUT || '10000', 10) || 10_000),
           ),
           apiKey: config.apiKey,
           secret: config.apiSecret,

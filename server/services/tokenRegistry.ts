@@ -395,7 +395,7 @@ class TokenRegistry {
    */
   getCeloDEXTokens(): Map<string, { address: string; symbol: string; decimals: number; coingeckoId?: string }> {
     const m = new Map<string, { address: string; symbol: string; decimals: number; coingeckoId?: string }>();
-    for (const token of this.tokens.values()) {
+    for (const token of this.getTokensByChain('celo')) {
       m.set((token.symbol || '').toUpperCase(), {
         address: token.address,
         symbol: token.symbol,

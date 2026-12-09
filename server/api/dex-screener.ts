@@ -3,7 +3,7 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
-import { DexScreenerClient, type DexPair } from '../services/dexscreenerClient';
+import { dexscreenerClient as dexScreenerClient, type DexPair } from '../services/dexscreenerClient';
 import { logger } from '../utils/logger';
 
 type SyncStatus = {
@@ -47,7 +47,6 @@ class ResponseCache {
 }
 
 const responseCache = new ResponseCache();
-const dexScreenerClient = new DexScreenerClient();
 const symbolUniverseState: SyncStatus = {
   isRunning: false,
   chains: [],
@@ -64,28 +63,40 @@ const discoveredTokenUniverse = new Map<string, {
   lastSeenAt: string;
 }>();
 
-const DEFAULT_CHAINS = ['ethereum', 'solana', 'polygon', 'bsc', 'base'];
+const DEFAULT_CHAINS = ['ethereum', 'arbitrum', 'polygon', 'celo', 'bsc', 'solana', 'base'];
 
-async function clientSearchPairs(q: string, chains?: string[], limit: number = 50): Promise<any> {
-  const client: any = dexScreenerClient;
-  if (client.searchPairs.length >= 1) {
-    const response = await client.searchPairs(q, chains);
-    const pairs = (response?.pairs || []).slice(0, limit);
-    return { ...response, pairs, total: response?.total ?? pairs.length };
-  }
-  return client.searchPairs({ q, chains, limit });
+async function clientSearchPairs(
+  q: string,
+  chains?: string[],
+  limit: number = 50
+): Promise<{ pairs: DexPair[]; total: number }> {
+  const allPairs = await dexScreenerClient.searchPairs(q);
+  const chainFilter = chains?.length
+    ? new Set(chains.map(c => c.toLowerCase()))
+    : null;
+  const filtered = chainFilter
+    ? allPairs.filter(p => chainFilter.has((p.chainId || '').toLowerCase()))
+    : allPairs;
+  const pairs = filtered.slice(0, limit);
+  return { pairs, total: filtered.length };
 }
 
-async function clientGetPair(chain: string, pairAddress: string): Promise<any> {
-  const client: any = dexScreenerClient;
-  if (client.getPair.length >= 2) return client.getPair(chain, pairAddress);
-  return client.getPair({ chainId: chain, pairAddress });
+async function clientGetPair(chain: string, pairAddress: string): Promise<Record<string, any>> {
+  const pair = await dexScreenerClient.getPairDetails(chain, pairAddress);
+  return pair ? { ...pair, pair } : { pair: null };
 }
 
-async function clientGetTokenPairs(chain: string, tokenAddress: string, _factor: string): Promise<any> {
-  const client: any = dexScreenerClient;
-  if (client.getTokenPairs.length >= 2) return client.getTokenPairs(chain, tokenAddress);
-  return client.getTokenPairs({ chainId: chain, tokenAddress, orderby: _factor });
+async function clientGetTokenPairs(
+  chain: string,
+  tokenAddress: string,
+  _factor: string
+): Promise<DexPair[]> {
+  const onChain = await dexScreenerClient.getTokenPairsOnChain(chain, tokenAddress);
+  if (onChain.length > 0) return onChain;
+
+  const targetChain = chain.toLowerCase();
+  const anyChain = await dexScreenerClient.getTokenPairs(tokenAddress);
+  return anyChain.filter(p => (p.chainId || '').toLowerCase() === targetChain);
 }
 
 async function clientTrending(args: {
@@ -94,20 +105,25 @@ async function clientTrending(args: {
   minVolume?: number;
   limit?: number;
 }): Promise<DexPair[]> {
-  const client: any = dexScreenerClient;
-  const legacy = await client.findTrending?.({
-    chain: args.chainId,
-    minLiquidity: args.minLiquidity,
+  const options = {
+    minLiquidityUsd: args.minLiquidity,
     minVolume24h: args.minVolume,
     limit: args.limit,
-  });
-  if (legacy?.status === 'success') return legacy?.trending || [];
+  };
 
-  const modern = await client.getTrendingPairs?.(args);
-  if (Array.isArray(modern)) return modern;
-  if (Array.isArray(modern?.pairs)) return modern.pairs;
-  if (Array.isArray(modern?.trending)) return modern.trending;
-  return [];
+  if (args.chainId) {
+    return dexScreenerClient.getTrendingPairsOnChain(args.chainId, options);
+  }
+
+  const perChainResults = await Promise.all(
+    DEFAULT_CHAINS.map(chain =>
+      dexScreenerClient.getTrendingPairsOnChain(chain, options).catch(() => [] as DexPair[])
+    )
+  );
+  return perChainResults
+    .flat()
+    .sort((a, b) => (b.volume?.h24 || 0) - (a.volume?.h24 || 0))
+    .slice(0, args.limit ?? 50);
 }
 
 async function runSymbolUniverseSync(options: {

@@ -34,6 +34,17 @@ export interface PostDeployConfig {
   multiAssetVaultAddress?: string | null;
   loanFacility?: { initialFunding: number } | null;
   rewards?: { managerAddress: string; initialFunding: number } | null;
+  timelockConfig?: {
+    preset?: string;
+    smallTransferMode?: string;
+    smallTransferLimitWei: string;
+    smallTransferLimitCusd?: number;
+    smallTransferLimitKes?: number | null;
+    smallTransferDelaySeconds: number;
+    largeTransferDelaySeconds: number;
+    pctOfTarget?: number | null;
+    targetCusd?: number | null;
+  } | null;
 }
 
 export interface TreasuryConfigRead {
@@ -41,6 +52,9 @@ export interface TreasuryConfigRead {
   mode: number;
   signers: string[];
   requiredSignatures: number;
+  smallTransferLimit?: string;
+  smallTransferDelay?: number;
+  largeTransferDelay?: number;
 }
 
 export type TxState =
@@ -65,6 +79,9 @@ export interface TreasuryChain {
       signerNames: string[];
       requiredSignatures: number;
       daoType: DaoTypeKey;
+      smallTransferLimit?: string;
+      smallTransferDelay?: number;
+      largeTransferDelay?: number;
     },
     onSubmitted: (txHash: string) => Promise<void>
   ): Promise<{ txHash: string }>;
@@ -74,6 +91,9 @@ export interface ReadBackExpectation {
   chainId: number;
   signers: string[];
   threshold: number;
+  smallTransferLimit?: string;
+  smallTransferDelay?: number;
+  largeTransferDelay?: number;
 }
 
 export interface ReadBackResult {
@@ -129,6 +149,33 @@ export async function verifyTreasuryReadBack(
   if (config.mode !== LEDGER_ONLY_MODE) {
     mismatches.push(`mode ${config.mode} is not LEDGER_ONLY: a new treasury must not start live`);
   }
+  if (
+    expected.smallTransferLimit !== undefined &&
+    config.smallTransferLimit !== undefined &&
+    config.smallTransferLimit !== expected.smallTransferLimit
+  ) {
+    mismatches.push(
+      `smallTransferLimit on chain ${config.smallTransferLimit} does not match expected ${expected.smallTransferLimit}`
+    );
+  }
+  if (
+    expected.smallTransferDelay !== undefined &&
+    config.smallTransferDelay !== undefined &&
+    config.smallTransferDelay !== expected.smallTransferDelay
+  ) {
+    mismatches.push(
+      `smallTransferDelay on chain ${config.smallTransferDelay} does not match expected ${expected.smallTransferDelay}`
+    );
+  }
+  if (
+    expected.largeTransferDelay !== undefined &&
+    config.largeTransferDelay !== undefined &&
+    config.largeTransferDelay !== expected.largeTransferDelay
+  ) {
+    mismatches.push(
+      `largeTransferDelay on chain ${config.largeTransferDelay} does not match expected ${expected.largeTransferDelay}`
+    );
+  }
   return { ok: mismatches.length === 0, mismatches };
 }
 
@@ -142,6 +189,9 @@ const TREASURY_READ_ABI = [
   'function mode() view returns (uint8)',
   'function VERSION() view returns (uint256)',
   'function signerEpoch() view returns (uint256)',
+  'function smallTransferLimit() view returns (uint256)',
+  'function smallTransferDelay() view returns (uint256)',
+  'function largeTransferDelay() view returns (uint256)',
 ];
 
 export function createEthersTreasuryChain(): TreasuryChain {
@@ -162,17 +212,23 @@ export function createEthersTreasuryChain(): TreasuryChain {
     getCode: (address) => getProvider().getCode(address),
     async readConfig(address) {
       const c = new ethers.Contract(address, TREASURY_READ_ABI, getProvider());
-      const [signers, required, mode, version] = await Promise.all([
+      const [signers, required, mode, version, smallLimit, smallDelay, largeDelay] = await Promise.all([
         c.getFunction('getSigners')(),
         c.getFunction('requiredSignatures')(),
         c.getFunction('mode')(),
         c.getFunction('VERSION')().catch(() => 0n), // v1 has no VERSION
+        c.getFunction('smallTransferLimit')().catch(() => undefined),
+        c.getFunction('smallTransferDelay')().catch(() => undefined),
+        c.getFunction('largeTransferDelay')().catch(() => undefined),
       ]);
       return {
         version: Number(version),
         signers: (signers as string[]).map((s) => ethers.getAddress(s)),
         requiredSignatures: Number(required),
         mode: Number(mode),
+        smallTransferLimit: smallLimit !== undefined ? BigInt(smallLimit).toString() : undefined,
+        smallTransferDelay: smallDelay !== undefined ? Number(smallDelay) : undefined,
+        largeTransferDelay: largeDelay !== undefined ? Number(largeDelay) : undefined,
       };
     },
     factoryTreasury: (daoId) => getChamaTreasuryDeployer().getTreasuryAddress(daoId),
@@ -191,7 +247,13 @@ export function createEthersTreasuryChain(): TreasuryChain {
       };
     },
     async deploy(params, onSubmitted) {
-      const result = await getChamaTreasuryDeployer().deployTreasury({ ...params, onSubmitted });
+      const result = await getChamaTreasuryDeployer().deployTreasury({
+        ...params,
+        smallTransferLimit: params.smallTransferLimit !== undefined ? BigInt(params.smallTransferLimit) : undefined,
+        smallTransferDelay: params.smallTransferDelay,
+        largeTransferDelay: params.largeTransferDelay,
+        onSubmitted,
+      });
       return { txHash: result.txHash };
     },
   };
@@ -265,10 +327,16 @@ export async function runDeployment(
       await setFailed(row.id, 'deployment record has no expected signers or threshold');
       return { status: 'failed', reason: 'missing expectation' };
     }
+    const timelockConfig = (row.postDeployConfig as PostDeployConfig | null)?.timelockConfig ?? null;
     const expected: ReadBackExpectation = {
       chainId: row.chainId,
       signers: signers.map((s) => s.address),
       threshold,
+      ...(timelockConfig ? {
+        smallTransferLimit: timelockConfig.smallTransferLimitWei,
+        smallTransferDelay: timelockConfig.smallTransferDelaySeconds,
+        largeTransferDelay: timelockConfig.largeTransferDelaySeconds,
+      } : {}),
     };
 
     // The chain is authoritative for whether a treasury already exists for this DAO.
@@ -315,6 +383,11 @@ export async function runDeployment(
             signerNames: signers.map((s) => s.name),
             requiredSignatures: threshold,
             daoType: dao.daoType as DaoTypeKey,
+            ...(timelockConfig ? {
+              smallTransferLimit: timelockConfig.smallTransferLimitWei,
+              smallTransferDelay: timelockConfig.smallTransferDelaySeconds,
+              largeTransferDelay: timelockConfig.largeTransferDelaySeconds,
+            } : {}),
           },
           async (submittedHash) => {
             // Stored before waiting, so a crash after this point can be recovered.

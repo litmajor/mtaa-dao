@@ -18,6 +18,7 @@ import { authClient } from '@/utils/authClient';
 const CHAMA_TREASURY_ABI = [
   'function isSigner(address account) view returns (bool)',
   'function proposeWithdrawal(address recipient, uint256 amount, uint256 amountKES, string reason, uint8 proposalType, uint256 strategyId) returns (uint256 proposalId)',
+  'function proposeAdmin(uint8 action, address target, address target2, uint256 a, uint256 b, uint256 c, string text) returns (uint256 proposalId)',
   'function confirmProposal(uint256 proposalId)',
   'function executeProposal(uint256 proposalId)',
   'function cancelProposal(uint256 proposalId)',
@@ -46,15 +47,49 @@ export interface MultisigCreateResponse {
   status: 'deployed';
 }
 
+export interface ChamaTimelockPreset {
+  preset: string;
+  label: string;
+  smallTransferLimitCusd: number;
+  smallTransferPctOfTarget: number;
+  smallTransferDelaySeconds: number;
+  largeTransferDelaySeconds: number;
+  rationale: string;
+}
+
+export interface TimelocksUpdateInput {
+  preset?: string;
+  smallTransferMode?: 'preset' | 'explicit_cusd' | 'explicit_kes' | 'percent_of_target';
+  smallTransferLimitCusd?: number | string;
+  smallTransferLimitKes?: number | string;
+  smallTransferPctOfTarget?: number | string;
+  targetAmountCusd?: number | string;
+  targetAmountKes?: number | string;
+  currentPotCusd?: number | string;
+  minLimitCusd?: number | string;
+  maxLimitCusd?: number | string;
+  smallTransferDelaySeconds?: number | string;
+  smallTransferDelayHours?: number | string;
+  largeTransferDelaySeconds?: number | string;
+  largeTransferDelayHours?: number | string;
+  reason?: string;
+}
+
 export interface MultisigConfig {
   configured: boolean;
   multisigEnabled: boolean;
   chamaTreasuryAddress: string | null;
+  daoType?: string | null;
   mode: 'LEDGER_ONLY' | 'LIVE_VAULT' | null;
   stablecoin: string | null;
   chainId: number | null;
   requiredApprovals: number;
   totalSigners: number;
+  smallTransferLimitWei?: string | null;
+  smallTransferLimitCusd?: number | null;
+  smallTransferDelaySeconds?: number | null;
+  largeTransferDelaySeconds?: number | null;
+  timelockPresets?: Record<string, ChamaTimelockPreset>;
 }
 
 export interface MultisigConfigResponse {
@@ -581,6 +616,104 @@ export class MultisigTreasuryAPI {
       console.error('Signers fetch error:', error);
       throw error;
     }
+  }
+
+  /**
+   * Fetch available Chama timelock presets and active on-chain timelock parameters.
+   */
+  async getTimelockPresets(daoId: string): Promise<{
+    success: boolean;
+    daoId: string;
+    daoType: string;
+    currentOnchain: {
+      smallTransferLimitWei: string | null;
+      smallTransferLimitCusd: number | null;
+      smallTransferDelaySeconds: number | null;
+      largeTransferDelaySeconds: number | null;
+    } | null;
+    presets: Record<string, ChamaTimelockPreset>;
+  }> {
+    const response = await fetch(
+      `${this.baseUrl}/${daoId}/treasury/multisig/timelocks/presets`,
+      {
+        method: 'GET',
+        headers: this.getHeaders(),
+      }
+    );
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error?.error || 'Failed to load timelock presets');
+    }
+    return await response.json();
+  }
+
+  /**
+   * Propose a ChamaTreasury SET_TIMELOCKS governance update via the signer's connected wallet
+   * (supports preset, % of pot/target, or explicit KES/cUSD caps).
+   */
+  async proposeTimelocksUpdate(
+    daoId: string,
+    input: TimelocksUpdateInput
+  ): Promise<{ success: boolean; approvalId: string; onChainProposalId: string }> {
+    const configRes = await this.getConfig(daoId);
+    const treasuryAddress = configRes.config.chamaTreasuryAddress;
+    const chainId = configRes.config.chainId;
+    if (!treasuryAddress || !chainId) {
+      throw new Error('Deploy the DAO ChamaTreasury before updating timelocks');
+    }
+
+    const { signerAddress: proposerAddress, treasury } = await this.getTreasurySigner(chainId, treasuryAddress);
+
+    const prepareRes = await fetch(
+      `${this.baseUrl}/${daoId}/treasury/multisig/timelocks/prepare`,
+      {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({ ...input, proposerAddress }),
+      }
+    );
+    if (!prepareRes.ok) {
+      const err = await prepareRes.json();
+      throw new Error(err?.error || 'Failed to prepare timelock update');
+    }
+    const prepared = await prepareRes.json();
+
+    const [action, target, target2, limitWei, smallDelay, largeDelay, reason] = prepared.transaction.args;
+    const tx = await treasury.getFunction('proposeAdmin')(
+      action,
+      target,
+      target2,
+      BigInt(limitWei),
+      BigInt(smallDelay),
+      BigInt(largeDelay),
+      reason
+    );
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) {
+      throw new Error('On-chain timelock proposal transaction failed to confirm');
+    }
+
+    const recordRes = await fetch(
+      `${this.baseUrl}/${daoId}/treasury/multisig/timelocks/record`,
+      {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          transactionHash: tx.hash,
+          proposerAddress,
+          smallTransferLimitWei: prepared.resolvedConfig.smallTransferLimitWei,
+          smallTransferDelaySeconds: prepared.resolvedConfig.smallTransferDelaySeconds,
+          largeTransferDelaySeconds: prepared.resolvedConfig.largeTransferDelaySeconds,
+          reason: prepared.reason,
+          resolvedConfig: prepared.resolvedConfig,
+        }),
+      }
+    );
+    if (!recordRes.ok) {
+      const err = await recordRes.json();
+      throw new Error(err?.error || 'Failed to record confirmed timelock proposal');
+    }
+    return await recordRes.json();
   }
 }
 

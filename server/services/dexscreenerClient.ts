@@ -134,9 +134,10 @@ type WsCallback = (message: DexWsMessage) => void;
 
 export class DexScreenerClient {
   private readonly BASE_URL = 'https://api.dexscreener.com';
-  private readonly RATE_LIMIT_MS = 300;
+  private readonly RATE_LIMIT_MS = 200;
   private readonly REQUEST_TIMEOUT_MS = 8_000;
   private lastCall = 0;
+  private rateLimitQueue: Promise<void> = Promise.resolve();
 
   // WebSocket
   private ws: WebSocket | null = null;
@@ -151,15 +152,18 @@ export class DexScreenerClient {
   private candleState = new Map<string, DexOHLCVCandle>();
 
   /**
-   * Rate-limited fetch wrapper
+   * Rate-limited fetch wrapper (serialized queue so concurrent callers don't burst)
    */
   private async rateLimitedFetch(url: string): Promise<any> {
-    const now = Date.now();
-    const wait = this.RATE_LIMIT_MS - (now - this.lastCall);
-    if (wait > 0) {
-      await new Promise(r => setTimeout(r, wait));
-    }
-    this.lastCall = Date.now();
+    const slot = this.rateLimitQueue.then(async () => {
+      const wait = this.RATE_LIMIT_MS - (Date.now() - this.lastCall);
+      if (wait > 0) {
+        await new Promise(r => setTimeout(r, wait));
+      }
+      this.lastCall = Date.now();
+    });
+    this.rateLimitQueue = slot.catch(() => {});
+    await slot;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.REQUEST_TIMEOUT_MS);
@@ -429,32 +433,42 @@ export class DexScreenerClient {
   }
 
   /**
-   * Get Celo pairs for a list of token addresses (batched).
+   * Get pairs on a specific chain for a list of token addresses (batched, up to 30 per call).
    */
-  async getCeloPairsForTokens(tokenAddresses: string[]): Promise<Map<string, DexPair[]>> {
+  async getPairsForTokens(chainId: string, tokenAddresses: string[]): Promise<Map<string, DexPair[]>> {
     const result = new Map<string, DexPair[]>();
     const BATCH_SIZE = 30;
+    const uniqueAddresses = Array.from(
+      new Set(tokenAddresses.map(a => a.trim()).filter(Boolean))
+    );
 
-    for (let i = 0; i < tokenAddresses.length; i += BATCH_SIZE) {
-      const batch = tokenAddresses.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < uniqueAddresses.length; i += BATCH_SIZE) {
+      const batch = uniqueAddresses.slice(i, i + BATCH_SIZE);
       try {
         const data = await this.rateLimitedFetch(
-          `${this.BASE_URL}/tokens/v1/celo/${batch.join(',')}`
+          `${this.BASE_URL}/tokens/v1/${encodeURIComponent(chainId)}/${batch.join(',')}`
         );
         const pairs: DexPair[] = Array.isArray(data) ? data : (data.pairs || []);
 
         for (const pair of pairs) {
-          if (pair.chainId !== 'celo') continue;
+          if (pair.chainId !== chainId) continue;
           const addr = pair.baseToken.address.toLowerCase();
           if (!result.has(addr)) result.set(addr, []);
           result.get(addr)!.push(pair);
         }
       } catch (err: any) {
-        logger.warn(`[DexScreener] Batch failed:`, err.message);
+        logger.warn(`[DexScreener] Batch ${chainId} failed:`, err.message);
       }
     }
 
     return result;
+  }
+
+  /**
+   * Get Celo pairs for a list of token addresses (batched).
+   */
+  async getCeloPairsForTokens(tokenAddresses: string[]): Promise<Map<string, DexPair[]>> {
+    return this.getPairsForTokens('celo', tokenAddresses);
   }
 
   /**
