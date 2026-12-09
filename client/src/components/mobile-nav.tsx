@@ -7,14 +7,16 @@ import {
   Send, ArrowDownLeft, ArrowUpRight, Plus, Eye
 } from "lucide-react";
 import { useState } from "react";
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth, isAdminUser } from '@/hooks/useAuth';
+import { isRouteActive } from '@/utils/navActive';
 
 export function MobileNav() {
   const location = useLocation();
   const [showMore, setShowMore] = useState(false);
   const { user } = useAuth();
 
-  const isActive = (path: string) => (location?.pathname || '') === path;
+  // Segment-aware: /wallet stays active on /wallet/dashboard, but not on /wallet-setup.
+  const isActive = (path: string) => isRouteActive(location?.pathname || '', path);
 
   // Updated primary navigation items 
   const primaryNavItems = [
@@ -60,9 +62,9 @@ export function MobileNav() {
     {
       title: "Cross-Chain",
       items: [
-        { to: "/cross-chain-hub", label: "Cross-Chain Hub", icon: Shuffle },
-        { to: "/cross-chain-bridge", label: "Bridge", icon: Shuffle },
-        { to: "/cross-chain-swap", label: "Swap", icon: Shuffle },
+        { to: "/cross-chain", label: "Cross-Chain Hub", icon: Shuffle },
+        { to: "/cross-chain/bridge", label: "Bridge", icon: Shuffle },
+        { to: "/cross-chain/swap", label: "Swap", icon: Shuffle },
       ],
     },
     {
@@ -70,7 +72,6 @@ export function MobileNav() {
       items: [
         { to: "/escrow", label: "Escrow", icon: Lock },
         { to: "/escrow-analytics", label: "Analytics", icon: BarChart3 },
-        { to: "/escrow-detail", label: "Details", icon: FileText },
       ],
     },
     {
@@ -80,14 +81,17 @@ export function MobileNav() {
         { to: "/proposals", label: "Proposals", icon: FileText },
       ],
     },
-    {
-      title: "Monitoring & Sync",
-      items: [
-        { to: "/synchronizer-monitor", label: "Synchronizer", icon: Shuffle },
-        { to: "/defender-monitor", label: "Defender", icon: Shield },
-        { to: "/analyzer-dashboard", label: "Analyzer", icon: BarChart3 },
-      ],
-    },
+    // Admin-only: these routes are wrapped in AdminRoute in App.tsx and back onto admin-only APIs.
+    ...(isAdminUser(user)
+      ? [{
+          title: "Monitoring & Sync",
+          items: [
+            { to: "/synchronizer", label: "Synchronizer", icon: Shuffle },
+            { to: "/defender", label: "Defender", icon: Shield },
+            { to: "/analyzer", label: "Analyzer", icon: BarChart3 },
+          ],
+        }]
+      : []),
     {
       title: "Investment & Finance",
       items: [
@@ -102,7 +106,7 @@ export function MobileNav() {
         { to: "/my-rewards", label: "My Rewards", icon: Gift },
         { to: "/referrals", label: "Referrals", icon: Users },
         { to: "/leaderboard", label: "Leaderboard", icon: Award },
-        { to: "/reputation-leaderboard", label: "Reputation", icon: Shield },
+        { to: "/reputation-dashboard", label: "Reputation", icon: Shield },
         { to: "/achievements", label: "Achievements", icon: Award },
       ],
     },
@@ -119,9 +123,9 @@ export function MobileNav() {
       items: [
         { to: "/elders", label: "Elders", icon: Users },
         { to: "/events", label: "Events", icon: Layers },
-        { to: "/faq-center", label: "FAQ", icon: FileText },
+        { to: "/faq", label: "FAQ", icon: FileText },
         { to: "/support", label: "Support", icon: Shield },
-        { to: "/task-bounty-board", label: "Tasks", icon: Target },
+        { to: "/tasks", label: "Tasks", icon: Target },
       ],
     },
     {

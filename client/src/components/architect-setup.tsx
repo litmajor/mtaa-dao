@@ -148,7 +148,6 @@ export default function ArchitectSetup() {
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.message || 'Admin login failed');
-      localStorage.setItem('superuser', 'true');
       try { (await import('../utils/authChannel')).default.postAuthMessage({ type: 'login', payload: { user: data.user || {} } }); } catch (e) {}
       window.location.href = '/superuser';
     } catch (err) {

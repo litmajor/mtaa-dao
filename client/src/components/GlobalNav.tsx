@@ -3,8 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Moon, Sun, Settings, LogOut, Home, Wallet, Building2, User } from "lucide-react";
 import { useAuth } from '@/hooks/useAuth';
+import { isAnyRouteActive } from '@/utils/navActive';
 import { useEffect, useState } from "react";
-import { apiRequest } from "@/lib/queryClient";
 import { useTheme } from "@/components/theme-provider";
 import { useNavigate } from "react-router-dom";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -26,7 +26,7 @@ import { useActiveSubprofile, useSubprofileDetails, usePersona } from "@/context
  * ENHANCEMENT: Added Profile Switcher buttons for instant profile switching
  */
 export default function GlobalNav() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
@@ -51,18 +51,11 @@ export default function GlobalNav() {
     }
   }, [showProfileDropdown]);
 
-  // Logout handler
-  async function handleLogout() {
-    try {
-      await apiRequest("POST", "/api/auth/logout");
-      localStorage.removeItem("mtaa_dao_auth_session");
-      localStorage.removeItem("mtaa_remembered_email");
-      try { (await import('../utils/authChannel')).default.postAuthMessage({ type: 'logout', payload: {} }); } catch (e) {}
-      navigate("/login", { replace: true });
-    } catch (e) {
-      console.error("Logout failed:", e);
-      navigate("/login", { replace: true });
-    }
+  // Logout goes through the single auth store: it calls the API, clears the cached session,
+  // broadcasts to other tabs and redirects to /login. (Previously this only hit the API and left the
+  // cached user in place, so the nav and route guards still believed the user was signed in.)
+  function handleLogout() {
+    logout();
   }
 
   const handlePersonaQuickSwitch = (subprofile: 'okedi' | 'yuki' | 'amara') => {
@@ -74,18 +67,8 @@ export default function GlobalNav() {
     navigate('/dashboard', { replace: true });
   };
 
-  const isActive = (path: string) => {
-    if (path === "finance") {
-      return ["/wallet", "/vault", "/trading", "/escrow"].some(p => location.pathname.startsWith(p));
-    }
-    if (path === "dao") {
-      return ["/daos", "/proposals", "/governance"].some(p => location.pathname.startsWith(p));
-    }
-    if (path === "account") {
-      return ["/settings", "/profile"].some(p => location.pathname.startsWith(p));
-    }
-    return location.pathname === path;
-  };
+  // Each top-level item owns a set of route prefixes so sub-routes keep it highlighted.
+  const isActive = (matchPrefixes: readonly string[]) => isAnyRouteActive(location.pathname, matchPrefixes);
 
   // Determine Morio context based on current page
   const getMorioContext = (): 'account' | 'finance' | 'daos' | 'dashboard' | 'settings' => {
@@ -111,6 +94,7 @@ export default function GlobalNav() {
       label: "Home",
       icon: Home,
       href: "/dashboard",
+      matchPrefixes: ["/dashboard", "/unified-dashboard", "/activity"],
       description: "Dashboard & overview",
     },
     {
@@ -118,6 +102,7 @@ export default function GlobalNav() {
       label: "Finance",
       icon: Wallet,
       href: "/wallet",
+      matchPrefixes: ["/wallet", "/vault", "/vaults", "/my-vaults", "/vault-dashboard", "/vault-overview", "/create-vault", "/staking", "/trading", "/escrow", "/cross-chain", "/investment-pools"],
       description: "Wallets, vaults, trading",
       subItems: [
         { label: "Wallet", href: "/wallet" },
@@ -132,6 +117,8 @@ export default function GlobalNav() {
       label: "DAO",
       icon: Building2,
       href: "/daos",
+      // "/dao" (singular) covers every /dao/:id/* page.
+      matchPrefixes: ["/daos", "/dao", "/proposals", "/create-dao", "/governance"],
       description: "Governance & proposals",
     },
     {
@@ -139,6 +126,7 @@ export default function GlobalNav() {
       label: "Account",
       icon: User,
       href: "/settings",
+      matchPrefixes: ["/settings", "/profile", "/account", "/session-settings", "/notifications", "/billing", "/subscription"],
       description: "Settings & profile",
     },
   ];
@@ -159,7 +147,7 @@ export default function GlobalNav() {
           <div className="hidden lg:flex lg:gap-1">
             {mainNavItems.map((item) => {
               const IconComponent = item.icon;
-              const active = isActive(item.href);
+              const active = isActive(item.matchPrefixes);
 
               return (
                 <Tooltip key={item.id}>
@@ -341,7 +329,7 @@ export default function GlobalNav() {
         <div className="lg:hidden flex gap-1 pb-2 overflow-x-auto">
           {mainNavItems.map((item) => {
             const IconComponent = item.icon;
-            const active = isActive(item.href);
+            const active = isActive(item.matchPrefixes);
 
             return (
               <Link key={item.id} to={item.href} className="flex-shrink-0">

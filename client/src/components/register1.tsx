@@ -125,7 +125,6 @@ export default function ArchitectSetup({ adminMode: initialAdminMode = false }: 
       if (!resp.ok) throw new Error(data.message || 'OTP verification failed');
 
       // Auto sign in after registration - rely on httpOnly cookie; notify and redirect
-      localStorage.setItem('superuser', 'true');
       try {
         (await import('../utils/authChannel')).default.postAuthMessage({
           type: 'login',
@@ -210,9 +209,9 @@ export default function ArchitectSetup({ adminMode: initialAdminMode = false }: 
       }
       if (!resp.ok) throw new Error(data.message || 'Admin login failed');
       // Rely on server-set cookie; notify other tabs and navigate
-      localStorage.setItem('superuser', 'true');
       try { (await import('../utils/authChannel')).default.postAuthMessage({ type: 'login', payload: { user: data.user || {} } }); } catch (e) {}
-      navigate('/superuser'); // Use navigate instead of window.location.href
+      // Full navigation so the auth store re-verifies the new cookie session before AdminRoute runs.
+      window.location.href = '/superuser';
     } catch (err) {
       setError(
         typeof err === 'object' && err !== null && 'message' in err

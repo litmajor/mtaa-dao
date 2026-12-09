@@ -1,8 +1,8 @@
 import React, { lazy, Suspense, useEffect } from 'react';
 import { HelmetProvider } from 'react-helmet-async';
-import { Route, Routes, Navigate, Outlet, useParams } from 'react-router-dom';
+import { Route, Routes, Navigate, Outlet, useParams, useLocation } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth, isAdminUser } from '@/hooks/useAuth';
 import { PageLoading } from './components/ui/page-loading';
 import { SkipLink } from './components/ui/skip-link';
 import { ThemeProvider } from "./components/theme-provider";
@@ -207,7 +207,13 @@ const RecoveryDashboardLazy = lazy(() => import('./pages/admin/RecoveryDashboard
 const SecuritySettingsLazy = lazy(() => import('./pages/admin/SecuritySettings'));
 const VaultAnalyticsDashboardLazy = lazy(() => import('./pages/analytics/vault_analytics_dashboard'));
 const DaoMembersLazy = lazy(() => import('./pages/dao/[id]/members'));
-const DaoProgressBarLazy = lazy(() => import('./pages/dao/[id]/ProgressBar').then(m => ({ default: (m as any).default || (m as any).ProgressBar || (m as any).ProgressBarComponent })));
+const DaoOverviewLazy = lazy(() => import('./pages/dao/[id]/overview'));
+const DaoIdTreasuryLazy = lazy(() => import('./pages/dao/[id]/treasury'));
+const DaoGovernanceLazy = lazy(() => import('./pages/dao/[id]/governance'));
+const DaoIdSettingsLazy = lazy(() => import('./pages/dao/[id]/settings'));
+const DaoChatLazy = lazy(() => import('./pages/dao/[id]/chat'));
+const DaoCheckoutLazy = lazy(() => import('./pages/dao/[id]/checkout'));
+const DaoSubscriptionLazy = lazy(() => import('./pages/dao/[id]/subscription'));
 const DaoRulesLazy = lazy(() => import('./pages/dao/[id]/rules'));
 const InviteTokenLazy = lazy(() => import('./pages/invite/[token]'));
 // Additional new pages (stubs) — heavy or missing pages to be code-split
@@ -223,25 +229,29 @@ const StrategyGalleryLazy = lazy(() => import('./pages/strategy-gallery'));
 const ApiDocsLazy = lazy(() => import('./pages/api-docs'));
 const BillingLazy = lazy(() => import('./pages/billing'));
 
-// Protected/Public wrappers (unchanged)
+// Route guards. All of them read the single verified auth store (hooks/useAuth -> /api/auth/user).
+// Role/superuser status is NEVER derived from localStorage: any visitor can set arbitrary keys there.
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading } = useAuth();
   if (isLoading) return <PageLoading message="Verifying authentication..." />;
-  if (!isAuthenticated) return <Navigate to="/login" />;
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
   return <>{children}</>;
 };
 
-const SuperuserRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+// Mirrors the backend: /api/admin is mounted behind requireRole('super_admin', 'admin').
+// Signed-out visitors go to /admin-login (exists); signed-in non-admins go back to /dashboard.
+const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading, user } = useAuth();
+  const location = useLocation();
   if (isLoading) return <PageLoading message="Verifying authentication..." />;
-
-  // Check if user is logged in and has superuser flag, or check localStorage
-  const isSuperuser = user?.isSuperUser || user?.role === 'super_admin' ||
-                      user?.role === 'admin' || localStorage.getItem('superuser') === 'true';
-
-  if (!isAuthenticated && !isSuperuser) return <Navigate to="/superuser-login" />;
+  if (!isAuthenticated) return <Navigate to="/admin-login" replace state={{ from: location.pathname }} />;
+  if (!isAdminUser(user)) return <Navigate to="/dashboard" replace />;
   return <>{children}</>;
 };
+
+// Legacy /superuser dashboard. Same verified-role check as AdminRoute (it previously also accepted
+// admin), minus the spoofable localStorage bypass and the dead /superuser-login redirect.
+const SuperuserRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => <AdminRoute>{children}</AdminRoute>;
 
 const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading } = useAuth();
@@ -268,32 +278,30 @@ function App() {
       'accessToken',
       'user',
       'userId',
+      // Client-writable privilege flags / legacy persisted sessions: never trusted, so never kept.
+      'superuser',
+      'isSuperUser',
+      'isAdmin',
+      'mtaa_dao_auth_session',
     ];
 
     keysToRemove.forEach(key => {
       if (localStorage.getItem(key)) {
-        console.log(`🔐 Clearing legacy localStorage key: ${key}`);
         localStorage.removeItem(key);
       }
       if (sessionStorage.getItem(key)) {
-        console.log(`🔐 Clearing legacy sessionStorage key: ${key}`);
         sessionStorage.removeItem(key);
       }
     });
   }, []);
 
   try {
-    console.log('App component rendering');
-    const authData = useAuth();
-    console.log('useAuth returned:', authData);
-    const { isAuthenticated, isLoading, user } = authData;
+    const { isAuthenticated, isLoading, user } = useAuth();
 
     if (isLoading) {
-      console.log('Still loading');
       return <PageLoading message="Loading Mtaa DAO..." />;
     }
 
-    console.log('Auth state:', { isAuthenticated, user });
     const userId = user?.id || undefined;
 
     // Wrapper route for `/vaults/:vaultId` to pass the param as a prop
@@ -366,7 +374,7 @@ function App() {
                             <p className="text-gray-600">Get in touch with the Mtaa DAO team.</p>
                           </div>
                         } />
-                        <Route path="/demo" element={<Navigate to="/morio-demo" replace />} />
+                        <Route path="/demo" element={<Navigate to="/morio" replace />} />
                         <Route path="/faq" element={<Suspense fallback={<PageLoading message="Loading FAQ..." />}><FAQCenter /></Suspense>} />
                         <Route path="/terms" element={
                           <div className="p-8 max-w-4xl mx-auto">
@@ -435,12 +443,28 @@ function App() {
                         <Route path="/success-stories/submit" element={<Suspense fallback={<PageLoading />}><SubmitSuccessStory /></Suspense>} />
                         {/* Nested DAO routes */}
                         <Route path="/dao" element={<ProtectedRoute><DaoLayout /></ProtectedRoute>}>
+                          {/* /dao has no page of its own; send people to the DAO list */}
+                          <Route index element={<Navigate to="/daos" replace />} />
+                          {/* Legacy static (non-parameterised) pages. Static segments outrank ":id", so these keep working. */}
                           <Route path="settings" element={<Suspense fallback={<PageLoading />}><DaoSettingsLazy /></Suspense>} />
                           <Route path="treasury" element={<Suspense fallback={<PageLoading />}><TreasuryLazy /></Suspense>} />
                           <Route path="treasury-overview" element={<Suspense fallback={<PageLoading />}><DaoTreasuryOverviewLazy /></Suspense>} />
                           <Route path="contributors" element={<Suspense fallback={<PageLoading />}><ContributorListLazy /></Suspense>} />
                           <Route path="analytics" element={<Suspense fallback={<PageLoading />}><CommunityVaultAnalyticsLazy /></Suspense>} />
                           <Route path="disbursements" element={<Suspense fallback={<PageLoading />}><DisbursementsLazy /></Suspense>} />
+                          {/* Per-DAO pages. daos.tsx navigates to /dao/:id; every page below reads useParams().id */}
+                          <Route path=":id">
+                            <Route index element={<Suspense fallback={<PageLoading />}><DaoOverviewLazy /></Suspense>} />
+                            <Route path="overview" element={<Navigate to=".." relative="path" replace />} />
+                            <Route path="treasury" element={<Suspense fallback={<PageLoading />}><DaoIdTreasuryLazy /></Suspense>} />
+                            <Route path="governance" element={<Suspense fallback={<PageLoading />}><DaoGovernanceLazy /></Suspense>} />
+                            <Route path="settings" element={<Suspense fallback={<PageLoading />}><DaoIdSettingsLazy /></Suspense>} />
+                            <Route path="chat" element={<Suspense fallback={<PageLoading />}><DaoChatLazy /></Suspense>} />
+                            <Route path="checkout" element={<Suspense fallback={<PageLoading />}><DaoCheckoutLazy /></Suspense>} />
+                            <Route path="subscription" element={<Suspense fallback={<PageLoading />}><DaoSubscriptionLazy /></Suspense>} />
+                            <Route path="members" element={<Suspense fallback={<PageLoading />}><DaoMembersLazy /></Suspense>} />
+                            <Route path="rules" element={<Suspense fallback={<PageLoading />}><DaoRulesLazy /></Suspense>} />
+                          </Route>
                         </Route>
                         {/* Nested Wallet routes */}
                         <Route path="/wallet" element={<ProtectedRoute><WalletLayout /></ProtectedRoute>}>
@@ -453,7 +477,7 @@ function App() {
                           <Route path="recurring-payments" element={<Suspense fallback={<PageLoading />}><RecurringPaymentsPageLazy /></Suspense>} />
                         </Route>
                         {/* Admin routes - New Week 2 Dashboard */}
-                        <Route path="/admin" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><AdminLayoutLazy /></Suspense></ProtectedRoute>}>
+                        <Route path="/admin" element={<AdminRoute><Suspense fallback={<PageLoading />}><AdminLayoutLazy /></Suspense></AdminRoute>}>
                           <Route index element={<Navigate to="/admin/analytics" replace />} />
                           <Route path="analytics" element={<Suspense fallback={<PageLoading />}><AdminAnalyticsLazy /></Suspense>} />
                           <Route path="settings" element={<Suspense fallback={<PageLoading />}><AdminSettingsLazy /></Suspense>} />
@@ -485,17 +509,17 @@ function App() {
                           <Route path="achievements" element={<Suspense fallback={<PageLoading />}><AdminAchievementsLazy /></Suspense>} />
                           <Route path="announcements" element={<Suspense fallback={<PageLoading />}><AdminAnnouncementsLazy /></Suspense>} />
                           <Route path="dao-analytics" element={<Suspense fallback={<PageLoading />}><AdminDAOAnalyticsLazy /></Suspense>} />
-                          <Route path="billing" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><AdminBillingDashboardLazy /></Suspense></ProtectedRoute>} />
-                          <Route path="payments" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><PaymentReconciliationLazy /></Suspense></ProtectedRoute>} />
+                          <Route path="billing" element={<Suspense fallback={<PageLoading />}><AdminBillingDashboardLazy /></Suspense>} />
+                          <Route path="payments" element={<Suspense fallback={<PageLoading />}><PaymentReconciliationLazy /></Suspense>} />
                         </Route>
                         {/* Legacy Admin routes */}
                         <Route path="/superuser" element={<SuperuserRoute><Suspense fallback={<PageLoading />}><SuperUserDashboardLazy /></Suspense></SuperuserRoute>} />
-                        <Route path="/admin-old/users" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><UserManagementLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin-old/daos" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><DaoModerationLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin-old/settings" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SystemSettingsLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin-old/security" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SecurityAuditLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin-old/announcements" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><AnnouncementsManagementLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin-old/pools" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><PoolManagementLazy /></Suspense></ProtectedRoute>} />
+                        <Route path="/admin-old/users" element={<AdminRoute><Suspense fallback={<PageLoading />}><UserManagementLazy /></Suspense></AdminRoute>} />
+                        <Route path="/admin-old/daos" element={<AdminRoute><Suspense fallback={<PageLoading />}><DaoModerationLazy /></Suspense></AdminRoute>} />
+                        <Route path="/admin-old/settings" element={<AdminRoute><Suspense fallback={<PageLoading />}><SystemSettingsLazy /></Suspense></AdminRoute>} />
+                        <Route path="/admin-old/security" element={<AdminRoute><Suspense fallback={<PageLoading />}><SecurityAuditLazy /></Suspense></AdminRoute>} />
+                        <Route path="/admin-old/announcements" element={<AdminRoute><Suspense fallback={<PageLoading />}><AnnouncementsManagementLazy /></Suspense></AdminRoute>} />
+                        <Route path="/admin-old/pools" element={<AdminRoute><Suspense fallback={<PageLoading />}><PoolManagementLazy /></Suspense></AdminRoute>} />
                         {/* Moved admin billing/payments under /admin layout so they render with admin sidebar */}
                         {/* Protected special routes */}
                         <Route path="/architect-setup" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><ArchitectSetupPageLazy /></Suspense></ProtectedRoute>} />
@@ -516,13 +540,13 @@ function App() {
                         <Route path="/checkout" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><CheckoutLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/subscribe" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SubscribeLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/achievements" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><AchievementSystemPageLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/analyzer" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><AnalyzerDashboardLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/defender" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><DefenderMonitorLazy /></Suspense></ProtectedRoute>} />
+                        <Route path="/analyzer" element={<AdminRoute><Suspense fallback={<PageLoading />}><AnalyzerDashboardLazy /></Suspense></AdminRoute>} />
+                        <Route path="/defender" element={<AdminRoute><Suspense fallback={<PageLoading />}><DefenderMonitorLazy /></Suspense></AdminRoute>} />
                         <Route path="/elders" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><EldersPageLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/events" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><EventsPageLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/escrow-analytics" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><EscrowAnalyticsLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/escrow/:id" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><EscrowDetailLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/synchronizer" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SynchronizerMonitorLazy /></Suspense></ProtectedRoute>} />
+                        <Route path="/synchronizer" element={<AdminRoute><Suspense fallback={<PageLoading />}><SynchronizerMonitorLazy /></Suspense></AdminRoute>} />
                         <Route path="/treasury-intelligence" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><TreasuryIntelligenceLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/unified-dashboard" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><UnifiedDashboardLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/revenue-dashboard" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><RevenueDashboardLazy /></Suspense></ProtectedRoute>} />
@@ -543,13 +567,10 @@ function App() {
                         <Route path="/payment-requests" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><PaymentRequestsLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/protocol" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><ProtocolLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/vault-success" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><VaultSuccessLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin/audit-viewer" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><AuditViewerLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin/recovery" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><RecoveryDashboardLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/admin/security-settings" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><SecuritySettingsLazy /></Suspense></ProtectedRoute>} />
+                        <Route path="/admin/audit-viewer" element={<AdminRoute><Suspense fallback={<PageLoading />}><AuditViewerLazy /></Suspense></AdminRoute>} />
+                        <Route path="/admin/recovery" element={<AdminRoute><Suspense fallback={<PageLoading />}><RecoveryDashboardLazy /></Suspense></AdminRoute>} />
+                        <Route path="/admin/security-settings" element={<AdminRoute><Suspense fallback={<PageLoading />}><SecuritySettingsLazy /></Suspense></AdminRoute>} />
                         <Route path="/analytics/vaults" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><VaultAnalyticsDashboardLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/dao/:id/members" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><DaoMembersLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/dao/:id/progress" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><DaoProgressBarLazy /></Suspense></ProtectedRoute>} />
-                        <Route path="/dao/:id/rules" element={<ProtectedRoute><Suspense fallback={<PageLoading />}><DaoRulesLazy /></Suspense></ProtectedRoute>} />
                         <Route path="/invite/:token" element={<Suspense fallback={<PageLoading />}><InviteTokenLazy /></Suspense>} />
                         {/* Catch-all 404 */}
                         <Route path="*" element={<NotFound />} />
