@@ -13,6 +13,7 @@ import {
   shutdownTreasuryEventListener
 } from './treasuryEventListenerWorker';
 import { recoverPendingDeployments } from '../services/treasuryDeploymentService';
+import { refreshOpenActions } from '../services/treasurySignerService';
 import { logger } from '../utils/logger';
 
 /**
@@ -66,6 +67,9 @@ export async function initializeWorkers(): Promise<void> {
         logger.error('[Workers] Treasury deployment recovery failed:', err));
       void resume();
       setInterval(resume, 60_000).unref();
+      const refresh = () => refreshOpenActions().catch((err) =>
+        logger.error('[Workers] Treasury action refresh failed:', err));
+      setInterval(refresh, 30_000).unref();
       logger.info('[Workers] Treasury deployment recovery scheduled');
     }
 

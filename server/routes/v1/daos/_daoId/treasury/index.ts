@@ -19,6 +19,7 @@ import managementRouter from './management';
 import intelligenceRouter from './intelligence';
 import multisigRouter from './multisig-unified';
 import vaultsRouter from './vaults';
+import onchainRouter from './onchain';
 
 const router = express.Router({ mergeParams: true });
 
@@ -38,6 +39,7 @@ router.use(daoMembershipGuard);
  * - /intelligence: AI-powered treasury analysis
  * - /multisig: Multi-signature approval workflows
  * - /vaults: Isolated treasury sub-funds
+ * - /onchain: Non-custodial signer flow (prepare, record, state)
  */
 router.use('/core', coreRouter);
 router.use('/contributions', contributionsRouter);
@@ -45,6 +47,7 @@ router.use('/management', managementRouter);
 router.use('/intelligence', intelligenceRouter);
 router.use('/multisig', multisigRouter);
 router.use('/vaults', vaultsRouter);
+router.use('/onchain', onchainRouter);
 
 /**
  * Health check endpoint (unprotected within DAO context)

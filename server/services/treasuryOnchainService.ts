@@ -11,7 +11,9 @@ const CHAMA_TREASURY_ABI = [
   'function executeProposal(uint256 proposalId)',
   'function cancelProposal(uint256 proposalId)',
   'function getProposal(uint256 proposalId) view returns (uint8 proposalType, address proposedBy, address recipient, uint256 amount, uint256 amountKES, string reason, uint8 status, uint256 confirmations, uint256 executableAfter, bool cancelled, uint256 loanApyBp)',
-  'function proposalRequiredApprovals(uint256 proposalId) view returns (uint256)',
+  'function getProposalMeta(uint256 proposalId) view returns (uint8 kind, uint256 required, uint256 epoch, uint256 expiresAt, uint256 cancelVotes, bool stale, bool expired)',
+  'function signerEpoch() view returns (uint256)',
+  'function VERSION() view returns (uint256)',
   'function getSigners() view returns (address[])',
   'function requiredSignatures() view returns (uint256)',
   'function mode() view returns (uint8)',
@@ -428,136 +430,9 @@ export class TreasuryOnchainService {
     }
   }
 
-  async proposeWithdrawal(
-    treasuryAddress: string,
-    proposal: ProposeWithdrawalOptions
-  ): Promise<{ proposalId: string; txHash: string }> {
-    this.validateContractAddress(treasuryAddress, 'treasury');
-    this.validateContractAddress(proposal.recipient, 'recipient');
-    if (!proposal.reason.trim()) throw new ValidationError('Proposal reason is required');
-    if (
-      !Number.isSafeInteger(proposal.proposalType) ||
-      proposal.proposalType < 0 ||
-      proposal.proposalType > 4
-    ) {
-      throw new ValidationError('Proposal type must be an integer from 0 through 4');
-    }
-
-    try {
-      const contract = new ethers.Contract(
-        treasuryAddress,
-        CHAMA_TREASURY_ABI,
-        this.getSigner()
-      );
-      const transaction = await this.sendContractCall(
-        contract,
-        'proposeWithdrawal',
-        [
-          proposal.recipient,
-          this.parseUnsignedInteger(proposal.amount, 'amount'),
-          this.parseUnsignedInteger(proposal.amountKES, 'amountKES'),
-          proposal.reason,
-          proposal.proposalType,
-          this.parseUnsignedInteger(proposal.strategyId ?? '0', 'strategyId'),
-        ],
-        `propose withdrawal for ${treasuryAddress}`
-      );
-      const receipt = await this.waitForConfirmations(transaction.hash);
-
-      const createdLog = receipt.logs.find((log) => {
-        if (log.address.toLowerCase() !== treasuryAddress.toLowerCase()) return false;
-        return TREASURY_INTERFACE.parseLog(log)?.name === 'ProposalCreated';
-      });
-      const parsedLog = createdLog ? TREASURY_INTERFACE.parseLog(createdLog) : null;
-      if (!parsedLog) {
-        throw new AppError(
-          `Treasury transaction ${receipt.hash} confirmed but emitted no ProposalCreated event`,
-          502
-        );
-      }
-
-      return {
-        proposalId: parsedLog.args.proposalId.toString(),
-        txHash: receipt.hash,
-      };
-    } catch (error) {
-      this.logger.error(`Error proposing treasury withdrawal: ${this.errorMessage(error)}`);
-      if (error instanceof AppError) throw error;
-      throw new AppError(
-        `Failed to propose treasury withdrawal: ${this.errorMessage(error)}`,
-        500
-      );
-    }
-  }
-
-  async confirmProposal(treasuryAddress: string, proposalId: string | number): Promise<string> {
-    this.validateContractAddress(treasuryAddress, 'treasury');
-    const id = this.validateProposalId(proposalId);
-    try {
-      const contract = new ethers.Contract(
-        treasuryAddress,
-        CHAMA_TREASURY_ABI,
-        this.getSigner()
-      );
-      const transaction = await this.sendContractCall(
-        contract,
-        'confirmProposal',
-        [id],
-        `confirm proposal ${id}`
-      );
-      return (await this.waitForConfirmations(transaction.hash)).hash;
-    } catch (error) {
-      this.logger.error(`Error confirming proposal ${id}: ${this.errorMessage(error)}`);
-      if (error instanceof AppError) throw error;
-      throw new AppError(`Failed to confirm proposal: ${this.errorMessage(error)}`, 500);
-    }
-  }
-
-  async executeProposal(treasuryAddress: string, proposalId: string | number): Promise<string> {
-    this.validateContractAddress(treasuryAddress, 'treasury');
-    const id = this.validateProposalId(proposalId);
-    try {
-      const contract = new ethers.Contract(
-        treasuryAddress,
-        CHAMA_TREASURY_ABI,
-        this.getSigner()
-      );
-      const transaction = await this.sendContractCall(
-        contract,
-        'executeProposal',
-        [id],
-        `execute proposal ${id}`
-      );
-      return (await this.waitForConfirmations(transaction.hash)).hash;
-    } catch (error) {
-      this.logger.error(`Error executing proposal ${id}: ${this.errorMessage(error)}`);
-      if (error instanceof AppError) throw error;
-      throw new AppError(`Failed to execute proposal: ${this.errorMessage(error)}`, 500);
-    }
-  }
-
-  async cancelProposal(treasuryAddress: string, proposalId: string | number): Promise<string> {
-    this.validateContractAddress(treasuryAddress, 'treasury');
-    const id = this.validateProposalId(proposalId);
-    try {
-      const contract = new ethers.Contract(
-        treasuryAddress,
-        CHAMA_TREASURY_ABI,
-        this.getSigner()
-      );
-      const transaction = await this.sendContractCall(
-        contract,
-        'cancelProposal',
-        [id],
-        `cancel proposal ${id}`
-      );
-      return (await this.waitForConfirmations(transaction.hash)).hash;
-    } catch (error) {
-      this.logger.error(`Error cancelling proposal ${id}: ${this.errorMessage(error)}`);
-      if (error instanceof AppError) throw error;
-      throw new AppError(`Failed to cancel proposal: ${this.errorMessage(error)}`, 500);
-    }
-  }
+  // Proposing, confirming, executing and cancelling are signed by each signer in their own wallet
+  // (see treasurySignerService). This service holds no signing key for any of them: its signer is
+  // used only to deploy a treasury through the factory.
 
   /**
    * ChamaTreasury approvals are on-chain calls to confirmProposal; the contract
@@ -584,10 +459,11 @@ export class TreasuryOnchainService {
       () => contract.getFunction('getProposal')(id),
       `Read proposal ${id}`
     );
-    const requiredApprovals = await this.withRpcRetry(
-      () => contract.getFunction('proposalRequiredApprovals')(id),
-      `Read independent approval threshold for proposal ${id}`
+    const meta = await this.withRpcRetry(
+      () => contract.getFunction('getProposalMeta')(id),
+      `Read approval requirement for proposal ${id}`
     );
+    const requiredApprovals = meta.required;
     return {
       proposalType: Number(state.proposalType),
       proposedBy: state.proposedBy,
