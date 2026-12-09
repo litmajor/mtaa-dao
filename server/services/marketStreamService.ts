@@ -202,6 +202,10 @@ class MarketStreamService {
   }
 
   private startBroadcasting(): void {
+    if (process.env.ENABLE_PRICE_POLLING === 'false') {
+      logger.info('[Market Stream] Background price polling disabled by ENABLE_PRICE_POLLING=false');
+      return;
+    }
     this.refreshInterval = setInterval(() => {
       if (this.clients.size === 0) return;
 

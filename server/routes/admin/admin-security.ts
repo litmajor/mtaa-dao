@@ -128,7 +128,7 @@ router.get('/security/audit', requireSuperAdmin, async (req, res) => {
   try {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const [failedLoginResult] = await db.select({ count: sql<number>`count(*)` }).from(auditLogs).where(and(
-      gte(auditLogs.createdAt, since),
+      gte(auditLogs.timestamp, since),
       or(ilike(auditLogs.action, '%LOGIN_FAILURE%'), ilike(auditLogs.action, '%login_failed%')),
     ));
     const failedLogins = Number(failedLoginResult?.count || 0);

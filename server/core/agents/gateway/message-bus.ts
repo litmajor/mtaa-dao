@@ -237,6 +237,8 @@ export class CoordinatorBridge {
   private name = "COORDINATOR-BRIDGE";
   private messageBus: MessageBusAdapter;
   private coordinatorInstance: any; // Reference to actual Coordinator instance
+  private coordinatorUnsubscribers: Array<() => void> = [];
+  private registeredCoordinatorInstance: any = null;
 
   constructor(messageBus: MessageBusAdapter, coordinatorInstance?: any) {
     this.messageBus = messageBus;
@@ -254,6 +256,10 @@ export class CoordinatorBridge {
       return;
     }
 
+    if (this.registeredCoordinatorInstance === this.coordinatorInstance) return;
+    this.unregisterFromCoordinator();
+    this.registeredCoordinatorInstance = this.coordinatorInstance;
+
     console.log(`[${this.name}] Registering Gateway Agent with Coordinator...`);
 
     // Subscribe to Coordinator messages and forward to local bus
@@ -266,15 +272,23 @@ export class CoordinatorBridge {
 
     requestTypes.forEach((type) => {
       if (typeof this.coordinatorInstance.on === 'function') {
-        this.coordinatorInstance.on(type, async (message: GatewayMessage) => {
+        const handler = async (message: GatewayMessage) => {
           console.log(`[${this.name}] Received from Coordinator:`, type);
           await this.messageBus.publish(message);
-        });
+        };
+        this.coordinatorInstance.on(type, handler);
+        const removeListener = this.coordinatorInstance.off || this.coordinatorInstance.removeListener;
+        if (typeof removeListener === 'function') {
+          this.coordinatorUnsubscribers.push(() => removeListener.call(this.coordinatorInstance, type, handler));
+        }
       } else if (typeof this.coordinatorInstance.subscribe === 'function') {
-        this.coordinatorInstance.subscribe(type, async (message: GatewayMessage) => {
+        const unsubscribe = this.coordinatorInstance.subscribe(type, async (message: GatewayMessage) => {
           console.log(`[${this.name}] Received from Coordinator:`, type);
           await this.messageBus.publish(message);
         });
+        if (typeof unsubscribe === 'function') {
+          this.coordinatorUnsubscribers.push(unsubscribe);
+        }
       } else {
         console.warn(
           `[${this.name}] Coordinator instance does not support on/subscribe for message routing`
@@ -283,6 +297,12 @@ export class CoordinatorBridge {
     });
 
     console.log(`[${this.name}] Gateway Agent registered with Coordinator`);
+  }
+
+  unregisterFromCoordinator(): void {
+    this.coordinatorUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    this.coordinatorUnsubscribers = [];
+    this.registeredCoordinatorInstance = null;
   }
 
   /**
@@ -354,6 +374,8 @@ export class CoordinatorBridge {
       return;
     }
 
+    if (this.coordinatorInstance === coordinatorInstance) return;
+    this.unregisterFromCoordinator();
     this.coordinatorInstance = coordinatorInstance;
     logger.info(`[${this.name}] Coordinator instance attached to bridge`);
   }

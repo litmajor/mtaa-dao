@@ -19,8 +19,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   // Check if user already exists (by email or phone)
-  const existing = await db.select().from(users)
-    .where(or(eq(users.email, emailOrPhone), eq(users.phone, emailOrPhone)));
+  const existing = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(or(eq(users.email, emailOrPhone), eq(users.phone, emailOrPhone)))
+    .limit(1);
   if (existing.length > 0) {
     return res.status(409).json({ error: 'User already exists' });
   }

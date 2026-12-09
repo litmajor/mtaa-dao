@@ -71,14 +71,15 @@ describe('Gateway adapter dispatch', () => {
       type: 'gateway:price_request',
       from: 'test',
       timestamp: new Date(),
-      payload: { symbols: ['BTC'] },
+      payload: { symbols: ['BTC'], requestId: 'req:price:1' },
     };
-    await agent.handleMessage(request);
+    const response = await agent.handleMessage(request);
 
     expect(unsupportedFetch).not.toHaveBeenCalled();
     expect(supportedFetch).toHaveBeenCalledWith(
       'price',
       expect.objectContaining({ symbol: 'BTC', symbols: ['BTC'] }),
     );
+    expect(response?.payload?.requestId).toBe('req:price:1');
   });
 });

@@ -40,8 +40,13 @@ const ROUTER_ABI = [
 const ERC20_ABI = ["function decimals() view returns (uint8)"];
 
 export class UbeswapAdapter extends BaseAdapter {
-  supportsDataType(dataType: string): boolean {
-    return dataType === "price" || dataType === "liquidity";
+  supportsDataType(dataType: string, params?: unknown): boolean {
+    if (dataType !== "price" && dataType !== "liquidity") return false;
+    const request = params as { symbol?: unknown; quoteSymbol?: unknown } | undefined;
+    if (typeof request?.symbol !== "string") return false;
+    const quote = typeof request.quoteSymbol === "string" ? request.quoteSymbol : "CUSD";
+    const celoTokens = TokenRegistry.getCeloDEXTokens();
+    return celoTokens.has(request.symbol.toUpperCase()) && celoTokens.has(quote.toUpperCase());
   }
 
   private provider: ethers.JsonRpcProvider;

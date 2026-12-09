@@ -759,6 +759,7 @@ process.on('uncaughtException', (error) => {
       // redis.connect() is bounded by REDIS_CONNECT_TIMEOUT_MS and never throws;
       // the outer timeout is a last-resort guard so Redis can never hang startup.
       await withStartupStageTimeout('redis.connect', () => redis.connect(), 3000);
+      await redis.waitUntilReady(3000);
       const redisStatus = redis.getStatus();
       if (!redisStatus.connected) {
         throw new Error(redisStatus.lastError || 'Redis not ready');

@@ -46,6 +46,7 @@ vi.mock('../db', () => {
 
 vi.mock('../services/redis', () => ({
   redis: {
+    waitUntilReady: vi.fn().mockResolvedValue(true),
     get: vi.fn(),
     set: vi.fn(),
     delete: vi.fn(),
@@ -127,6 +128,74 @@ describe('OTP service security hardening', () => {
     const body = JSON.parse(options.body as string);
     expect(body.to).toBe('+254712345678');
     expect(body.text.body).toContain('123456');
+  });
+
+  it('sends Kenyan SMS OTP through Africa’s Talking when configured', async () => {
+    process.env.AFRICAS_TALKING_API_KEY = 'test-api-key';
+    process.env.AFRICAS_TALKING_USERNAME = 'test-user';
+    delete process.env.TWILIO_ACCOUNT_SID;
+    delete process.env.TWILIO_AUTH_TOKEN;
+    delete process.env.TWILIO_PHONE_NUMBER;
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        SMSMessageData: {
+          Recipients: [{ status: 'Success', statusCode: 101 }],
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await otpService.sendSMSOTP('+254712345678', '123456');
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toContain('africastalking.com');
+  });
+
+  it('sends SMS OTP through Twilio when configured', async () => {
+    delete process.env.AFRICAS_TALKING_API_KEY;
+    delete process.env.AFRICAS_TALKING_USERNAME;
+    process.env.TWILIO_ACCOUNT_SID = 'test-sid';
+    process.env.TWILIO_AUTH_TOKEN = 'test-token';
+    process.env.TWILIO_PHONE_NUMBER = '+15005550006';
+
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await otpService.sendSMSOTP('+15551234567', '123456');
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toContain('api.twilio.com');
+  });
+
+  it('allows the development bypass only when Redis contains pending registration data', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.ALLOW_TEST_OTP = 'true';
+    vi.mocked(redis.get).mockResolvedValueOnce(JSON.stringify({
+      otp: '123456',
+      expiresAt: Date.now() + 300000,
+      password: 'stored-password-hash',
+      attempts: 0,
+    }));
+
+    const result = await otpService.verifyOTP('member@example.com', '000000');
+
+    expect(result.valid).toBe(true);
+    expect(result.password).toBe('stored-password-hash');
+  });
+
+  it('does not attempt placeholder SMTP delivery in development', async () => {
+    process.env.NODE_ENV = 'development';
+    vi.stubEnv('SENDGRID_API_KEY', '');
+    vi.stubEnv('EMAIL_HOST', 'localhost');
+    vi.stubEnv('EMAIL_USER', 'mtaadao@gmail.com');
+    vi.stubEnv('EMAIL_PASS', '');
+
+    const sendEmail = vi.spyOn(EmailService, 'send');
+
+    await expect(otpService.sendEmailOTP('member@example.com', '123456')).resolves.toBeUndefined();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it('allows email OTP registration in development without a configured provider', async () => {

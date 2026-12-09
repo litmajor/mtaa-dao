@@ -4,7 +4,7 @@
  * Priority: 3 (Good coverage, external source)
  */
 
-import { BaseAdapter } from "./base-adapter";
+import { BaseAdapter, getErrorMessage } from "./base-adapter";
 import { type AdapterResponse, type NormalizedData, type BaseAdapterConfig } from "../types";
 
 export class CoinGeckoAdapter extends BaseAdapter {
@@ -42,7 +42,7 @@ export class CoinGeckoAdapter extends BaseAdapter {
     } catch (error) {
       return {
         success: false,
-        error: (error as Error).message,
+        error: getErrorMessage(error),
         timestamp: new Date(),
         latencyMs: Date.now() - startTime,
       };
@@ -114,13 +114,16 @@ export class CoinGeckoAdapter extends BaseAdapter {
       return {
         success: results.length > 0,
         data: results,
+        ...(results.length === 0
+          ? { error: `CoinGecko returned no price data for requested symbols: ${symbols.join(", ")}` }
+          : {}),
         timestamp: new Date(),
         latencyMs: Date.now() - startTime,
       };
     } catch (error) {
       return {
         success: false,
-        error: (error as Error).message,
+        error: getErrorMessage(error),
         timestamp: new Date(),
         latencyMs: Date.now() - startTime,
       };
@@ -146,7 +149,7 @@ export class CoinGeckoAdapter extends BaseAdapter {
     } catch (error) {
       return {
         success: false,
-        error: (error as Error).message,
+        error: getErrorMessage(error),
         timestamp: new Date(),
         latencyMs: Date.now() - startTime,
       };

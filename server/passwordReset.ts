@@ -49,7 +49,7 @@ export const requestPasswordResetOtp = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Provide a valid email address or E.164 phone number.' });
     }
 
-    const [user] = await db.select().from(users).where(
+    const [user] = await db.select({ id: users.id }).from(users).where(
       email ? eq(sql`lower(${users.email})`, email) : eq(users.phone, phone)
     ).limit(1);
 
@@ -65,7 +65,7 @@ export const requestPasswordResetOtp = async (req: Request, res: Response) => {
       await otpService.deleteOTP(identifier);
       console.error('[PasswordReset] OTP delivery failed', {
         channel: email ? 'email' : 'sms',
-        error: error instanceof Error ? error.message : String(error),
+        name: error instanceof Error ? error.name : 'UnknownError',
       });
       return res.status(503).json({
         success: false,
@@ -75,7 +75,9 @@ export const requestPasswordResetOtp = async (req: Request, res: Response) => {
 
     return res.status(200).json({ success: true, message: responseMessage });
   } catch (error) {
-    console.error('[PasswordReset] Reset-code request failed', error);
+    console.error('[PasswordReset] Reset-code request failed', {
+      name: error instanceof Error ? error.name : 'UnknownError',
+    });
     return res.status(500).json({ success: false, error: 'Could not request a reset code.' });
   }
 };
@@ -98,7 +100,7 @@ export const resetPasswordWithOtp = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Password must be at least 8 characters long.' });
     }
 
-    const [user] = await db.select().from(users).where(
+    const [user] = await db.select({ id: users.id }).from(users).where(
       email ? eq(sql`lower(${users.email})`, email) : eq(users.phone, phone)
     ).limit(1);
     if (!user) return res.status(400).json({ success: false, error: 'Invalid or expired reset code.' });

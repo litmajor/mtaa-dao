@@ -970,7 +970,7 @@ router.get('/security/audit', requireSuperAdmin, async (req: Request, res: Respo
     const logs = await db.query.auditLogs.findMany({
       limit: parseInt(limit as string),
       offset: parseInt(skip as string),
-      orderBy: [desc(auditLogs.createdAt)]
+      orderBy: [desc(auditLogs.timestamp)]
     });
 
     const totalCount = await db.select({ count: count() }).from(auditLogs);

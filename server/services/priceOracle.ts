@@ -28,6 +28,11 @@ import { dexscreenerClient } from './dexscreenerClient';
 import { tokenRegistry, type TokenMetadata } from './tokenRegistry';
 import { valuationAssets } from '../../shared/schema';
 import {
+  parseCusdPoolMinimumLiquidityUsd,
+  readCeloCusdUniswapPools,
+  summarizeCusdUniswapPools,
+} from './celoCusdUniswapOracle';
+import {
   ChainlinkFeedReader,
   parseChainlinkFeedConfig,
   defaultChainlinkProvider,
@@ -53,7 +58,7 @@ export interface PriceData {
   source?: PriceSource;
 }
 
-export type PriceSource = 'gateway' | 'coingecko' | 'ccxt' | 'dexscreener' | 'chainlink';
+export type PriceSource = 'gateway' | 'coingecko' | 'ccxt' | 'dexscreener' | 'chainlink' | 'uniswap-v3';
 
 export interface ChainlinkValuationStatus {
   mode: ChainlinkMode;
@@ -158,6 +163,8 @@ const HARDCODED_NAMES: Record<string, string> = {
   WBTC: 'Wrapped Bitcoin',
 };
 
+const CEX_INCOMPATIBLE_STABLES = new Set(['CUSD', 'CEUR']);
+
 // ─────────────────────────────────────────────────────────────
 // Small utilities
 // ─────────────────────────────────────────────────────────────
@@ -222,6 +229,22 @@ function relDeviation(a: number, b: number): number {
   return (Math.abs(a - b) / midpoint) * 100;
 }
 
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name;
+  if (typeof error === 'string') return error;
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = error.message;
+    if (message !== undefined && message !== null && String(message)) return String(message);
+  }
+  try {
+    const serialized = JSON.stringify(error);
+    if (serialized) return serialized;
+  } catch {
+    // Fall back to the value's string representation when it is not serializable.
+  }
+  return String(error);
+}
+
 // ─────────────────────────────────────────────────────────────
 // Service
 // ─────────────────────────────────────────────────────────────
@@ -244,6 +267,7 @@ interface FailureCooldown {
   ccxt?: number;
   dexscreener?: number;
   chainlink?: number;
+  'uniswap-v3'?: number;
 }
 
 interface DiscoveryState {
@@ -300,6 +324,9 @@ export class PriceOracleService {
   private _coinGeckoListCache: Array<{ id: string; symbol: string; name: string }> | null =
     null;
   private _coinGeckoListCacheTime = 0;
+  private sourceCooldownUntil = new Map<PriceSource, number>();
+  private coinGeckoBatchCache = new Map<string, { expiresAt: number; prices: Map<string, PriceData> }>();
+  private coinGeckoBatchInFlight = new Map<string, Promise<Map<string, PriceData>>>();
 
   constructor() {
     this.subscribeToGatewayEvents();
@@ -366,7 +393,11 @@ export class PriceOracleService {
     // Circuit still open?
     const frozenUntil = this.frozenUntil.get(upper) ?? 0;
     if (Date.now() < frozenUntil) {
-      logger.error('[PriceOracle:Valuation] Circuit open — fail closed', { symbol: upper });
+      logger.error('[PriceOracle:Valuation] Circuit open — fail closed', {
+        symbol: upper,
+        remainingMs: frozenUntil - Date.now(),
+        retryAt: new Date(frozenUntil).toISOString(),
+      });
       return null;
     }
 
@@ -481,7 +512,7 @@ export class PriceOracleService {
       ...(chainlinkEvaluation.status ? { chainlink: chainlinkEvaluation.status } : {}),
     };
     const cacheKey = `${upper}:${minSources}:${maxDev}:${options.applyHaircut !== false ? 'haircut' : 'raw'}`;
-    this.valuationCache.set(cacheKey, result, Math.min(cfg.cacheTtlMs, 5_000));
+    this.valuationCache.set(cacheKey, result, Math.min(cfg.cacheTtlMs, cfg.valuationMaxAgeMs));
 
     logger.info('[PriceOracle:Valuation] OK', {
       symbol: upper,
@@ -492,6 +523,13 @@ export class PriceOracleService {
     });
 
     return result;
+  }
+
+  getValuationCircuitStatus(symbol: string): { frozen: boolean; retryAt: number | null; remainingMs: number } {
+    const upper = symbol.toUpperCase();
+    const retryAt = this.frozenUntil.get(upper) ?? null;
+    const remainingMs = retryAt ? Math.max(0, retryAt - Date.now()) : 0;
+    return { frozen: remainingMs > 0, retryAt: remainingMs > 0 ? retryAt : null, remainingMs };
   }
 
   async getValuationPrices(
@@ -600,6 +638,11 @@ export class PriceOracleService {
       this.quoteDexScreenerValuation(allow).then((q) => {
         if (q) quotes.push(q);
       }),
+      symbol.toUpperCase() === 'CUSD'
+        ? this.quoteCusdUniswapValuation().then((q) => {
+            if (q) quotes.push(q);
+          })
+        : Promise.resolve(),
     ];
 
     await Promise.allSettled(tasks);
@@ -745,6 +788,9 @@ export class PriceOracleService {
 
   /** CEX: median mid across exchanges, stale/crossed rejected */
   private async quoteCex(symbol: string): Promise<SourceQuote | null> {
+    const pairSymbols = symbol.toUpperCase().split(/[/:_-]/);
+    if (pairSymbols.some((part) => CEX_INCOMPATIBLE_STABLES.has(part))) return null;
+
     try {
       const exchanges = ['binance', 'coinbase', 'kraken', 'bybit', 'kucoin', 'okx'];
       // Only direct USD markets qualify; stable-quoted markets would assume a peg
@@ -846,6 +892,72 @@ export class PriceOracleService {
     }
   }
 
+  private async quoteCusdUniswapValuation(): Promise<SourceQuote | null> {
+    const minLiquidityUsd = parseCusdPoolMinimumLiquidityUsd();
+    if (minLiquidityUsd === null) {
+      logger.error('[PriceOracle:Valuation] Invalid CUSD pool liquidity floor', {
+        floor: process.env.CUSD_POOL_MIN_LIQUIDITY_USD,
+      });
+      return null;
+    }
+
+    try {
+      const celoFeedConfig = this.chainlinkFeeds.get('CELO');
+      const usdcFeedConfig = this.chainlinkFeeds.get('USDC');
+      if (!celoFeedConfig || !usdcFeedConfig) return null;
+
+      const [celoFeed, usdcFeed] = await Promise.all([
+        this.quoteChainlink(celoFeedConfig),
+        this.quoteChainlink(usdcFeedConfig),
+      ]);
+      const referencePrices = {
+        CELO: celoFeed?.priceUsd,
+        USDC: usdcFeed?.priceUsd,
+      };
+
+      const result = await readCeloCusdUniswapPools(
+        defaultChainlinkProvider(42220),
+        referencePrices,
+      );
+      const summary = summarizeCusdUniswapPools(result.pools, minLiquidityUsd);
+
+      if (!summary) {
+        logger.warn('[PriceOracle:Valuation] CUSD Uniswap quorum unavailable', {
+          minLiquidityUsd,
+          qualifyingPools: 0,
+          rejectedPools: result.rejectedPools,
+        });
+        return null;
+      }
+
+      logger.debug('[PriceOracle:Valuation] CUSD Uniswap source quote', {
+        minLiquidityUsd,
+        pools: summary.pools.map((pool) => ({
+          poolAddress: pool.poolAddress,
+          fee: pool.fee,
+          liquidityUsd: pool.liquidityUsd,
+          spotTwapDivergencePct: pool.spotTwapDivergencePct,
+        })),
+      });
+
+      return {
+        source: 'uniswap-v3',
+        priceUsd: summary.priceUsd,
+        liquidityUsd: summary.liquidityUsd,
+        asOf: summary.asOf,
+        raw: {
+          pools: summary.pools,
+          rejectedPools: result.rejectedPools,
+        },
+      };
+    } catch (error) {
+      logger.debug('[PriceOracle:Valuation] CUSD Uniswap quote failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
   private async quoteCoinGeckoValuation(
     symbol: string,
     fixedId?: string
@@ -862,9 +974,20 @@ export class PriceOracleService {
       );
       if (res.status === 429) {
         this.applyBackoff();
+        logger.warn('[PriceOracle:Valuation] CoinGecko rate limited', {
+          symbol,
+          retryAfter: res.headers.get('Retry-After'),
+        });
         return null;
       }
-      if (!res.ok) return null;
+      if (!res.ok) {
+        logger.warn('[PriceOracle:Valuation] CoinGecko request failed', {
+          symbol,
+          status: res.status,
+          statusText: res.statusText,
+        });
+        return null;
+      }
       this.incrementRateLimitCounter();
 
       const data = (await res.json()) as Record<
@@ -890,7 +1013,12 @@ export class PriceOracleService {
         priceUsd: row.usd,
         asOf: asOf || Date.now(),
       };
-    } catch {
+    } catch (error) {
+      logger.warn('[PriceOracle:Valuation] CoinGecko request threw', {
+        symbol,
+        error: getErrorMessage(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
       return null;
     }
   }
@@ -1073,10 +1201,19 @@ export class PriceOracleService {
       if (res.status === 429) {
         this.applyBackoff();
         this.markFetchFailed(symbol, 'coingecko');
+        logger.warn('[PriceOracle] CoinGecko rate limited', {
+          symbol,
+          retryAfter: res.headers.get('Retry-After'),
+        });
         return null;
       }
       if (!res.ok) {
         this.markFetchFailed(symbol, 'coingecko');
+        logger.warn('[PriceOracle] CoinGecko request failed', {
+          symbol,
+          status: res.status,
+          statusText: res.statusText,
+        });
         return null;
       }
       this.incrementRateLimitCounter();
@@ -1107,8 +1244,13 @@ export class PriceOracleService {
       };
       this.setCache(symbol, priceData);
       return priceData;
-    } catch {
+    } catch (error) {
       this.markFetchFailed(symbol, 'coingecko');
+      logger.warn('[PriceOracle] CoinGecko request threw', {
+        symbol,
+        error: getErrorMessage(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
       return null;
     }
   }
@@ -1136,17 +1278,39 @@ export class PriceOracleService {
   private async getPricesFromCoinGecko(
     symbols: string[]
   ): Promise<Map<string, PriceData>> {
-    const prices = new Map<string, PriceData>();
     const idToSym = new Map<string, string>();
     for (const s of symbols) {
       const id = this.symbolToGeckoId.get(s);
       if (id) idToSym.set(id, s);
     }
-    if (!idToSym.size) return prices;
+    if (!idToSym.size) return new Map();
 
+    const ids = Array.from(idToSym.keys()).sort().join(',');
+    const cached = this.coinGeckoBatchCache.get(ids);
+    if (cached && cached.expiresAt > Date.now()) {
+      return new Map(cached.prices);
+    }
+
+    const existing = this.coinGeckoBatchInFlight.get(ids);
+    if (existing) return new Map(await existing);
+
+    const request = this.fetchCoinGeckoBatch(symbols, idToSym, ids);
+    this.coinGeckoBatchInFlight.set(ids, request);
+    try {
+      return await request;
+    } finally {
+      this.coinGeckoBatchInFlight.delete(ids);
+    }
+  }
+
+  private async fetchCoinGeckoBatch(
+    symbols: string[],
+    idToSym: Map<string, string>,
+    ids: string,
+  ): Promise<Map<string, PriceData>> {
+    const prices = new Map<string, PriceData>();
     try {
       if (this.shouldApplyBackoff()) await this.waitForBackoff();
-      const ids = Array.from(idToSym.keys()).join(',');
       const res = await fetch(
         `${COINGECKO_API}/simple/price?ids=${ids}&vs_currencies=usd&include_market_cap=true&include_24hr_vol=true&include_24hr_change=true&include_last_updated_at=true`,
         { signal: AbortSignal.timeout(10_000) }
@@ -1154,39 +1318,59 @@ export class PriceOracleService {
       if (res.status === 429) {
         this.applyBackoff();
         for (const s of symbols) this.markFetchFailed(s, 'coingecko');
-        return prices;
-      }
-      if (!res.ok) return prices;
-      this.incrementRateLimitCounter();
-      const data = (await res.json()) as Record<
-        string,
-        {
-          usd: number;
-          usd_24h_change?: number;
-          usd_market_cap?: number;
-          usd_24h_vol?: number;
-          last_updated_at?: number;
+        logger.warn('[PriceOracle] CoinGecko batch rate limited', {
+          symbols,
+          retryAfter: res.headers.get('Retry-After'),
+        });
+      } else if (res.ok) {
+        this.incrementRateLimitCounter();
+        const data = (await res.json()) as Record<
+          string,
+          {
+            usd: number;
+            usd_24h_change?: number;
+            usd_market_cap?: number;
+            usd_24h_vol?: number;
+            last_updated_at?: number;
+          }
+        >;
+        for (const [id, row] of Object.entries(data)) {
+          if (!row?.usd) continue;
+          const sym = idToSym.get(id) || id.toUpperCase();
+          const d: PriceData = {
+            symbol: sym,
+            name: this.getCoinName(sym),
+            priceUsd: row.usd,
+            priceChange24h: row.usd_24h_change ?? 0,
+            marketCap: row.usd_market_cap ?? 0,
+            volume24h: row.usd_24h_vol ?? 0,
+            lastUpdated: new Date((row.last_updated_at ?? Date.now() / 1000) * 1000),
+            source: 'coingecko',
+          };
+          prices.set(sym, d);
+          this.setCache(sym, d);
         }
-      >;
-      for (const [id, row] of Object.entries(data)) {
-        if (!row?.usd) continue;
-        const sym = idToSym.get(id) || id.toUpperCase();
-        const d: PriceData = {
-          symbol: sym,
-          name: this.getCoinName(sym),
-          priceUsd: row.usd,
-          priceChange24h: row.usd_24h_change ?? 0,
-          marketCap: row.usd_market_cap ?? 0,
-          volume24h: row.usd_24h_vol ?? 0,
-          lastUpdated: new Date((row.last_updated_at ?? Date.now() / 1000) * 1000),
-          source: 'coingecko',
-        };
-        prices.set(sym, d);
-        this.setCache(sym, d);
+      } else {
+        for (const s of symbols) this.markFetchFailed(s, 'coingecko');
+        logger.warn('[PriceOracle] CoinGecko batch request failed', {
+          symbols,
+          status: res.status,
+          statusText: res.statusText,
+        });
       }
-    } catch {
+    } catch (error) {
       for (const s of symbols) this.markFetchFailed(s, 'coingecko');
+      logger.warn('[PriceOracle] CoinGecko batch request threw', {
+        symbols,
+        error: getErrorMessage(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
     }
+
+    this.coinGeckoBatchCache.set(ids, {
+      expiresAt: Date.now() + 60_000,
+      prices: new Map(prices),
+    });
     return prices;
   }
 
@@ -1274,7 +1458,9 @@ export class PriceOracleService {
     const symbol = String(event.data.symbol || '').toUpperCase();
     const price = Number(event.data.price ?? 0);
     if (!symbol || price <= 0) return;
-    this.setCache(symbol, this.toPriceData(symbol, price, event.data as any));
+    const data = this.toPriceData(symbol, price, event.data as any);
+    data.source = 'gateway';
+    this.setCache(symbol, data);
   }
 
   private async requestPricesFromGateway(
@@ -1304,7 +1490,14 @@ export class PriceOracleService {
     const upper = symbol.toUpperCase();
     if (this.symbolToGeckoId.has(upper)) return;
     if (this.isValuationAllowlisted(upper)) return; // discovery never grants valuation permission
-    if (this.discovery.failedSymbols.has(upper)) return;
+    const retryAt = this.discovery.failedSymbols.get(upper);
+    if (retryAt !== undefined) {
+      if (retryAt > Date.now()) {
+        logger.debug(`[PriceOracle:Discovery] Skipping ${upper}; discovery retry cooldown active`, { retryAt });
+        return;
+      }
+      this.discovery.failedSymbols.delete(upper);
+    }
     if (this.discovery.queue.has(upper)) return;
     this.discovery.queue.add(upper);
     if (this.discoveryTimeout) clearTimeout(this.discoveryTimeout);
@@ -1312,6 +1505,10 @@ export class PriceOracleService {
   }
 
   private async runDiscovery(): Promise<void> {
+    if (process.env.COINGECKO_DISCOVERY_ENABLED === 'false') {
+      this.discovery.queue.clear();
+      return;
+    }
     if (this.discovery.isRunning || !this.discovery.queue.size) return;
     this.discovery.isRunning = true;
     const batch = Array.from(this.discovery.queue).slice(0, 20);
@@ -1319,32 +1516,36 @@ export class PriceOracleService {
 
     try {
       const found = new Map<string, string>();
-      // search
-      for (const symbol of batch) {
-        try {
-          if (this.shouldApplyBackoff()) await this.waitForBackoff();
-          const res = await fetch(
-            `${COINGECKO_API}/search?query=${encodeURIComponent(symbol.toLowerCase())}`,
-            { signal: AbortSignal.timeout(5_000) }
-          );
-          if (res.status === 429) {
-            this.applyBackoff();
-            continue;
-          }
-          if (!res.ok) continue;
+      if (!this._coinGeckoListCache || Date.now() - this._coinGeckoListCacheTime > 24 * 60 * 60 * 1000) {
+        if (this.shouldApplyBackoff()) await this.waitForBackoff();
+        const res = await fetch(`${COINGECKO_API}/coins/list?include_platform=false`, {
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.status === 429) {
+          this.applyBackoff();
+          this.sourceCooldownUntil.set('coingecko', Date.now() + cfg.failureCooldownMs);
+          logger.warn('[PriceOracle:Discovery] CoinGecko rate limited', {
+            symbols: batch,
+            retryAfter: res.headers.get('Retry-After'),
+          });
+        } else if (res.ok) {
           this.incrementRateLimitCounter();
-          const data = (await res.json()) as {
-            coins?: Array<{ id: string; symbol: string; market_cap_rank: number }>;
-          };
-          const match = data.coins
-            ?.filter((c) => c.symbol.toUpperCase() === symbol)
-            .sort(
-              (a, b) =>
-                (a.market_cap_rank || Infinity) - (b.market_cap_rank || Infinity)
-            )[0];
+          this._coinGeckoListCache = await res.json() as Array<{ id: string; symbol: string; name: string }>;
+          this._coinGeckoListCacheTime = Date.now();
+        } else {
+          logger.warn('[PriceOracle:Discovery] CoinGecko list request failed', {
+            status: res.status,
+            statusText: res.statusText,
+          });
+        }
+      }
+
+      if (this._coinGeckoListCache) {
+        for (const symbol of batch) {
+          const match = this._coinGeckoListCache
+            .filter((coin) => coin.symbol.toUpperCase() === symbol)
+            .sort((a, b) => a.id.localeCompare(b.id))[0];
           if (match) found.set(symbol, match.id);
-        } catch {
-          /* continue */
         }
       }
 
@@ -1357,6 +1558,15 @@ export class PriceOracleService {
       const failed = batch.filter((s) => !found.has(s));
       for (const s of failed) {
         this.discovery.failedSymbols.set(s, Date.now() + 3_600_000, 3_600_000);
+      }
+    } catch (error) {
+      logger.warn('[PriceOracle:Discovery] CoinGecko discovery failed', {
+        symbols: batch,
+        error: getErrorMessage(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
+      for (const symbol of batch) {
+        this.discovery.failedSymbols.set(symbol, Date.now() + 3_600_000, 3_600_000);
       }
     } finally {
       this.discovery.isRunning = false;
@@ -1399,6 +1609,10 @@ export class PriceOracleService {
 
   private markFetchFailed(symbol: string, source: PriceSource): void {
     const key = symbol.toUpperCase();
+    const expiresAt = Date.now() + cfg.failureCooldownMs;
+    if (source === 'coingecko') {
+      this.sourceCooldownUntil.set(source, expiresAt);
+    }
     const existing = this.failureCooldowns.get(key) || {};
     existing[source] = Date.now() + cfg.failureCooldownMs;
     this.failureCooldowns.set(key, existing);
@@ -1408,7 +1622,11 @@ export class PriceOracleService {
     const c = this.failureCooldowns.get(symbol.toUpperCase());
     if (!c) return false;
     const now = Date.now();
-    if (source) return !!(c[source] && now < c[source]!);
+    if (source) {
+      const sourceCooldown = this.sourceCooldownUntil.get(source) ?? 0;
+      if (source === 'coingecko' && now < sourceCooldown) return true;
+      return !!(c[source] && now < c[source]!);
+    }
     return Object.values(c).some((t) => t && now < t);
   }
 
@@ -1437,6 +1655,8 @@ export class PriceOracleService {
   }
 
   private incrementRateLimitCounter(): void {
+    this.rateLimitState.backoffMultiplier = 1;
+    this.rateLimitState.nextRetryTime = 0;
     const now = Date.now();
     if (now - this.rateLimitState.resetTime > cfg.rateLimitWindowMs) {
       this.rateLimitState.requestCount = 1;
@@ -1503,27 +1723,41 @@ export class PriceOracleService {
     const missing: string[] = [];
     const legs: Array<{ symbol: string; valueUsd: number; confidence?: string }> = [];
 
-    for (const h of holdings) {
-      const sym = h.symbol.toUpperCase();
-      if (preferValuation && this.isValuationAllowlisted(sym)) {
-        const v = await this.getValuationPrice(sym);
-        if (!v) {
-          missing.push(sym);
+    const maxConcurrency = 4;
+    for (let index = 0; index < holdings.length; index += maxConcurrency) {
+      const batch = holdings.slice(index, index + maxConcurrency);
+      const results = await Promise.all(batch.map(async (holding) => {
+        const sym = holding.symbol.toUpperCase();
+        if (preferValuation && this.isValuationAllowlisted(sym)) {
+          const valuation = await this.getValuationPrice(sym);
+          if (!valuation) return { sym, missing: true as const };
+          const px = valuation.haircutPriceUsd ?? valuation.priceUsd;
+          return {
+            sym,
+            missing: false as const,
+            valueUsd: holding.balance * px,
+            confidence: valuation.confidence,
+          };
+        }
+
+        const price = await this.getPrice(sym);
+        if (!price) return { sym, missing: true as const };
+        return {
+          sym,
+          missing: false as const,
+          valueUsd: holding.balance * price.priceUsd,
+        };
+      }));
+
+      for (const result of results) {
+        if (result.missing) {
+          missing.push(result.sym);
           continue;
         }
-        const px = v.haircutPriceUsd ?? v.priceUsd;
-        const valueUsd = h.balance * px;
-        totalUsd += valueUsd;
-        legs.push({ symbol: sym, valueUsd, confidence: v.confidence });
-      } else {
-        const p = await this.getPrice(sym);
-        if (!p) {
-          missing.push(sym);
-          continue;
-        }
-        const valueUsd = h.balance * p.priceUsd;
-        totalUsd += valueUsd;
-        legs.push({ symbol: sym, valueUsd });
+        totalUsd += result.valueUsd;
+        legs.push('confidence' in result
+          ? { symbol: result.sym, valueUsd: result.valueUsd, confidence: result.confidence }
+          : { symbol: result.sym, valueUsd: result.valueUsd });
       }
     }
 

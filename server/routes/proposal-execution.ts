@@ -160,7 +160,7 @@ router.post('/:daoId/execute/:proposalId', [isAuthenticated, rateLimitMiddleware
     const executionResult = await ProposalExecutionService.executeProposal(execution[0], userId, idempotencyKey);
     
     // Log execution for audit trail
-    console.log(`[AUDIT] Proposal ${proposalId} executed by user ${userId} in DAO ${daoId} with idempotency key ${idempotencyKey}`);
+    console.log('[AUDIT] Proposal execution completed');
     
     const resultStatus = executionResult.status ?? 'reconciliation_required';
     const unresolvedFailure = ['failed', 'reconciliation_required'].includes(resultStatus);
@@ -233,7 +233,7 @@ router.delete('/:daoId/cancel/:executionId', isAuthenticated, async (req, res) =
       ));
     
     // Log cancellation for audit trail
-    console.log(`[AUDIT] Execution ${executionId} cancelled by user ${userId}`);
+    console.log('[AUDIT] Proposal execution cancelled');
     
     res.json({
       success: true,

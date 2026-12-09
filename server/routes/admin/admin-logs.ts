@@ -103,11 +103,11 @@ router.get('/audit', requireSuperAdmin, async (req: Request, res: Response) => {
     }
 
     if (fromDate && typeof fromDate === 'string' && !isNaN(Date.parse(fromDate))) {
-      conditions.push(gte(auditLogs.createdAt, new Date(fromDate)));
+      conditions.push(gte(auditLogs.timestamp, new Date(fromDate)));
     }
 
     if (toDate && typeof toDate === 'string' && !isNaN(Date.parse(toDate))) {
-      conditions.push(lte(auditLogs.createdAt, new Date(toDate)));
+      conditions.push(lte(auditLogs.timestamp, new Date(toDate)));
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -117,7 +117,7 @@ router.get('/audit', requireSuperAdmin, async (req: Request, res: Response) => {
         .select()
         .from(auditLogs)
         .where(whereClause)
-        .orderBy(desc(auditLogs.createdAt))
+        .orderBy(desc(auditLogs.timestamp))
         .limit(limitNum)
         .offset(offset),
 

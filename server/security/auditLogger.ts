@@ -32,12 +32,10 @@ export class AuditLogger {
   
   async log(entry: AuditLogEntry): Promise<void> {
     try {
-      // Store in database
-      await storage.createAuditLog(entry);
-      
       // Console log for immediate visibility - show 'guest' instead of 'undefined'
-      const userDisplay = entry.userId || 'guest';
-      console.log(`[AUDIT] ${entry.timestamp.toISOString()} | ${entry.severity.toUpperCase()} | ${entry.category} | ${entry.action} | User: ${userDisplay} | IP: ${entry.ipAddress}`);
+      console.log(`[AUDIT] ${entry.timestamp.toISOString()} | ${entry.severity.toUpperCase()} | ${entry.category} | ${entry.action} | User: ${entry.userId ? 'authenticated' : 'guest'} | IP: [REDACTED_FOR_SECURITY]`);
+
+      await storage.createAuditLog(entry);
       
       // Alert on critical events
       if (entry.severity === 'critical') {
@@ -50,7 +48,7 @@ export class AuditLogger {
   
   private async sendSecurityAlert(entry: AuditLogEntry): Promise<void> {
     // Implement alerting mechanism (email, Slack, etc.)
-    console.error(`🚨 CRITICAL SECURITY EVENT: ${entry.action} by ${entry.userId} from ${entry.ipAddress}`);
+    console.error(`CRITICAL SECURITY EVENT: ${entry.action} | User: ${entry.userId ? 'authenticated' : 'guest'} | IP: [REDACTED_FOR_SECURITY]`);
   }
 }
 
@@ -63,13 +61,8 @@ export const auditMiddleware = (req: Request, res: Response, next: NextFunction)
     const endTime = Date.now();
     const responseTime = endTime - startTime;
     const resolvedEndpoint = getRequestEndpoint(req);
-    
-    // Log after response is sent
-    setImmediate(async () => {
-      if (isIgnoredAuditRoute(resolvedEndpoint)) {
-        return;
-      }
 
+    if (!shouldSkipAuditRequest(req, resolvedEndpoint, res.statusCode)) {
       const user = req.user as any;
       const auditLogger = AuditLogger.getInstance();
       
@@ -78,7 +71,7 @@ export const auditMiddleware = (req: Request, res: Response, next: NextFunction)
       const userEmail = user?.claims?.email || user?.email || undefined;
       
       const entry: AuditLogEntry = {
-        timestamp: new Date(),
+        timestamp: new Date(endTime),
         userId: userId,
         userEmail: userEmail,
         action: getActionFromRequest(req, resolvedEndpoint),
@@ -91,16 +84,14 @@ export const auditMiddleware = (req: Request, res: Response, next: NextFunction)
         status: res.statusCode,
         details: {
           responseTime,
-          bodySize: JSON.stringify(body).length,
-          query: req.query,
-          params: req.params
+          bodySize: JSON.stringify(body).length
         },
         severity: getSeverityFromRequest(req, res.statusCode, resolvedEndpoint),
         category: getCategoryFromRequest(req, resolvedEndpoint)
       };
       
-      await auditLogger.log(entry);
-    });
+      void auditLogger.log(entry);
+    }
     
     return originalSend.call(this, body);
   };
@@ -126,6 +117,28 @@ function isIgnoredAuditRoute(endpoint: string): boolean {
     || normalized === '/metrics'
     || normalized === '/metrics/json'
     || normalized === '/favicon.ico';
+}
+
+function shouldSkipAuditRequest(req: Request, endpoint: string, statusCode: number): boolean {
+  if (isIgnoredAuditRoute(endpoint)) return true;
+
+  const method = req.method.toUpperCase();
+  const normalizedEndpoint = endpoint.toLowerCase();
+  if (
+    method === 'GET'
+    && (normalizedEndpoint === '/api/docs' || normalizedEndpoint.startsWith('/api/docs/'))
+  ) {
+    return true;
+  }
+
+  if (method === 'GET' && normalizedEndpoint === '/api/personas') {
+    return true;
+  }
+
+  return method === 'GET'
+    && normalizedEndpoint === '/api/auth/user'
+    && statusCode === 401
+    && !req.user;
 }
 
 function getActionFromRequest(req: Request, endpoint: string): string {
@@ -159,8 +172,8 @@ function getResourceFromRequest(req: Request, endpoint: string): string {
   return 'unknown';
 }
 
-function getSeverityFromRequest(req: Request, statusCode: number, endpoint: string): AuditLogEntry['severity'] {
-  if (statusCode >= 500) return 'critical';
+export function getSeverityFromRequest(req: Request, statusCode: number, endpoint: string): AuditLogEntry['severity'] {
+  if (statusCode >= 500) return 'medium';
   if (statusCode >= 400) return 'high';
   if ((endpoint || req.path).includes('/admin')) return 'high';
   if ((endpoint || req.path).includes('/vault') || (endpoint || req.path).includes('/payment')) return 'medium';

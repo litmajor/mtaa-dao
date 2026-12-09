@@ -26,6 +26,11 @@ export class GatewayAgentService {
   private coordinatorBridge: CoordinatorBridge;
   private adapters: Map<string, BaseAdapter> = new Map();
   private unsubscribeMessageHandlers: Array<() => void> = [];
+  private pendingResponses = new Map<string, {
+    expectedType: GatewayMessageType;
+    resolve: (message: GatewayMessage | null) => void;
+    timeout: NodeJS.Timeout;
+  }>();
   private isInitialized = false;
 
   constructor() {
@@ -44,6 +49,10 @@ export class GatewayAgentService {
     logger.info(`[${this.name}] Initializing...`);
 
     try {
+      if (this.isInitialized) {
+        await this.shutdown();
+      }
+
       // Store adapters
       this.adapters = adapters;
 
@@ -89,7 +98,10 @@ export class GatewayAgentService {
 
     // Subscribe to price requests
     handlers.set("gateway:price_request", async (message) => {
-      logger.debug(`[${this.name}] Processing price request: ${message.payload?.symbols?.slice(0, 3).join(",")}`);
+      const symbols = Array.isArray(message.payload?.symbols)
+        ? message.payload.symbols.slice(0, 3).join(",")
+        : "";
+      logger.debug(`[${this.name}] Processing price request: ${symbols}`);
 
       const response = await agent.handleMessage(message);
       if (response) {
@@ -109,7 +121,10 @@ export class GatewayAgentService {
 
     // Subscribe to APY requests
     handlers.set("gateway:apy_request", async (message) => {
-      logger.debug(`[${this.name}] Processing APY request for protocols: ${message.payload?.protocols?.join(",")}`);
+      const protocols = Array.isArray(message.payload?.protocols)
+        ? message.payload.protocols.join(",")
+        : "";
+      logger.debug(`[${this.name}] Processing APY request for protocols: ${protocols}`);
 
       const response = await agent.handleMessage(message);
       if (response) {
@@ -119,7 +134,10 @@ export class GatewayAgentService {
 
     // Subscribe to risk requests
     handlers.set("gateway:risk_request", async (message) => {
-      logger.debug(`[${this.name}] Processing risk request for protocols: ${message.payload?.protocols?.join(",")}`);
+      const protocols = Array.isArray(message.payload?.protocols)
+        ? message.payload.protocols.join(",")
+        : "";
+      logger.debug(`[${this.name}] Processing risk request for protocols: ${protocols}`);
 
       const response = await agent.handleMessage(message);
       if (response) {
@@ -151,6 +169,24 @@ export class GatewayAgentService {
     this.unsubscribeMessageHandlers = Array.from(handlers.entries()).map(([messageType, handler]) =>
       this.messageBus.subscribe(messageType as GatewayMessageType, handler)
     );
+    for (const messageType of [
+      "gateway:price_update",
+      "gateway:liquidity_update",
+      "gateway:apy_update",
+      "gateway:risk_update",
+    ] as GatewayMessageType[]) {
+      this.unsubscribeMessageHandlers.push(
+        this.messageBus.subscribe(messageType, async (message) => {
+          const requestId = message.payload?.requestId;
+          if (!requestId) return;
+          const pending = this.pendingResponses.get(requestId);
+          if (!pending || pending.expectedType !== message.type) return;
+          clearTimeout(pending.timeout);
+          this.pendingResponses.delete(requestId);
+          pending.resolve(message);
+        })
+      );
+    }
 
     logger.info(`[${this.name}] Message handlers registered`);
   }
@@ -173,38 +209,7 @@ export class GatewayAgentService {
       preferredSource,
     });
 
-    // Publish request and wait for correlated update message
-    await this.messageBus.publish(request);
-
-    const expectedUpdateType = request.type.replace("_request", "_update");
-    return await new Promise<GatewayMessage | null>((resolve) => {
-      const timeoutMs = 2000;
-      let resolved = false;
-
-      const unsubscribe = this.messageBus.subscribe(expectedUpdateType as any, async (msg) => {
-        try {
-          if (msg?.payload?.requestId && request.payload?.requestId && msg.payload.requestId === request.payload.requestId) {
-            if (!resolved) {
-              resolved = true;
-              unsubscribe();
-              resolve(msg);
-            }
-          }
-        } catch (err) {
-          // ignore handler errors
-        }
-      });
-
-      // Fallback timeout: resolve with null after timeoutMs
-      const t = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          try { unsubscribe(); } catch {}
-          resolve(null);
-        }
-        clearTimeout(t);
-      }, timeoutMs);
-    });
+    return this.publishAndWaitForResponse(request, "gateway:price_update");
   }
 
   /**
@@ -225,34 +230,7 @@ export class GatewayAgentService {
       chain,
     });
 
-    await this.messageBus.publish(request);
-
-    const expectedUpdateType = request.type.replace("_request", "_update");
-    return await new Promise<GatewayMessage | null>((resolve) => {
-      const timeoutMs = 2000;
-      let resolved = false;
-
-      const unsubscribe = this.messageBus.subscribe(expectedUpdateType as any, async (msg) => {
-        try {
-          if (msg?.payload?.requestId && request.payload?.requestId && msg.payload.requestId === request.payload.requestId) {
-            if (!resolved) {
-              resolved = true;
-              unsubscribe();
-              resolve(msg);
-            }
-          }
-        } catch (err) {}
-      });
-
-      const t = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          try { unsubscribe(); } catch {}
-          resolve(null);
-        }
-        clearTimeout(t);
-      }, timeoutMs);
-    });
+    return this.publishAndWaitForResponse(request, "gateway:liquidity_update");
   }
 
   /**
@@ -273,34 +251,7 @@ export class GatewayAgentService {
       chain,
     });
 
-    await this.messageBus.publish(request);
-
-    const expectedUpdateType = request.type.replace("_request", "_update");
-    return await new Promise<GatewayMessage | null>((resolve) => {
-      const timeoutMs = 2000;
-      let resolved = false;
-
-      const unsubscribe = this.messageBus.subscribe(expectedUpdateType as any, async (msg) => {
-        try {
-          if (msg?.payload?.requestId && request.payload?.requestId && msg.payload.requestId === request.payload.requestId) {
-            if (!resolved) {
-              resolved = true;
-              unsubscribe();
-              resolve(msg);
-            }
-          }
-        } catch (err) {}
-      });
-
-      const t = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          try { unsubscribe(); } catch {}
-          resolve(null);
-        }
-        clearTimeout(t);
-      }, timeoutMs);
-    });
+    return this.publishAndWaitForResponse(request, "gateway:apy_update");
   }
 
   /**
@@ -315,34 +266,7 @@ export class GatewayAgentService {
       protocols,
     });
 
-    await this.messageBus.publish(request);
-
-    const expectedUpdateType = request.type.replace("_request", "_update");
-    return await new Promise<GatewayMessage | null>((resolve) => {
-      const timeoutMs = 2000;
-      let resolved = false;
-
-      const unsubscribe = this.messageBus.subscribe(expectedUpdateType as any, async (msg) => {
-        try {
-          if (msg?.payload?.requestId && request.payload?.requestId && msg.payload.requestId === request.payload.requestId) {
-            if (!resolved) {
-              resolved = true;
-              unsubscribe();
-              resolve(msg);
-            }
-          }
-        } catch (err) {}
-      });
-
-      const t = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          try { unsubscribe(); } catch {}
-          resolve(null);
-        }
-        clearTimeout(t);
-      }, timeoutMs);
-    });
+    return this.publishAndWaitForResponse(request, "gateway:risk_update");
   }
 
   /**
@@ -375,6 +299,40 @@ export class GatewayAgentService {
     return request;
   }
 
+  private async publishAndWaitForResponse(
+    request: GatewayMessage,
+    expectedType: GatewayMessageType,
+    timeoutMs = 2000
+  ): Promise<GatewayMessage | null> {
+    const requestId = request.payload?.requestId;
+    if (!requestId) {
+      throw new Error(`Gateway request ${request.type} is missing a request ID`);
+    }
+    return new Promise<GatewayMessage | null>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pendingResponses.delete(requestId);
+        resolve(null);
+      }, timeoutMs);
+      this.pendingResponses.set(requestId, { expectedType, resolve, timeout });
+
+      this.messageBus.publish(request).catch((error) => {
+        const pending = this.pendingResponses.get(requestId);
+        if (!pending) return;
+        clearTimeout(pending.timeout);
+        this.pendingResponses.delete(requestId);
+        reject(error);
+      });
+    });
+  }
+
+  private resolvePendingResponses(): void {
+    for (const pending of this.pendingResponses.values()) {
+      clearTimeout(pending.timeout);
+      pending.resolve(null);
+    }
+    this.pendingResponses.clear();
+  }
+
   /**
    * Get Gateway Agent status
    */
@@ -402,22 +360,27 @@ export class GatewayAgentService {
    * Shutdown service gracefully
    */
   async shutdown(): Promise<void> {
-    console.log(`[${this.name}] Shutting down...`);
+    logger.info(`[${this.name}] Shutting down...`);
+    this.resolvePendingResponses();
+    this.unsubscribeMessageHandlers.forEach((unsubscribe) => unsubscribe());
+    this.unsubscribeMessageHandlers = [];
+    this.coordinatorBridge.unregisterFromCoordinator();
 
     try {
       if (this.gatewayAgent) {
         await this.gatewayAgent.shutdown();
       }
 
-      this.unsubscribeMessageHandlers.forEach((unsubscribe) => unsubscribe());
-      this.unsubscribeMessageHandlers = [];
-      this.messageBus.clearSubscriptions();
-      this.isInitialized = false;
-
-      console.log(`[${this.name}] Shutdown complete`);
+      logger.info(`[${this.name}] Shutdown complete`);
     } catch (error) {
-      console.error(`[${this.name}] Shutdown error:`, error);
+      logger.error(`[${this.name}] Shutdown error`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
       throw error;
+    } finally {
+      this.gatewayAgent = null;
+      this.adapters = new Map();
+      this.isInitialized = false;
     }
   }
 

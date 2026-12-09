@@ -17,6 +17,7 @@ vi.mock('../core/agents/gateway/service', () => ({
 
 vi.mock('../services/ccxtService', () => ({
   ccxtService: {
+    getTickerFromExchange: vi.fn().mockResolvedValue(null),
     getBestPrice: vi.fn().mockResolvedValue({
       best: { last: 42, volume: 99, timestamp: Date.now() },
     }),
@@ -94,4 +95,15 @@ describe('PriceOracleService fallback chain', () => {
     expect(mockedDexScreener.getTokenPairsOnChain).toHaveBeenCalled();
     expect(mockedCcxtService.getBestPrice).not.toHaveBeenCalled();
   });
+
+  it.each(['cUSD', 'cEUR', 'BTC/cUSD', 'BTC/cEUR'])(
+    'does not query centralized exchanges for Celo stablecoin symbol %s',
+    async (symbol) => {
+      const oracle = new PriceOracleService();
+
+      await (oracle as any).quoteCex(symbol);
+
+      expect(ccxtService.getTickerFromExchange).not.toHaveBeenCalled();
+    }
+  );
 });

@@ -238,12 +238,8 @@ router.get('/elders/:elderId/details', [
     const recentActivity = await db
       .select()
       .from(auditLogs)
-      .where(
-        and(
-          eq(auditLogs.resourceId, elderId),
-          desc(auditLogs.createdAt)
-        )
-      )
+      .where(eq(auditLogs.resourceId, elderId))
+      .orderBy(desc(auditLogs.timestamp))
       .limit(10);
 
     res.json({
@@ -304,12 +300,8 @@ router.get('/elders/:elderId/history', [
     const activities = await db
       .select()
       .from(auditLogs)
-      .where(
-        and(
-          eq(auditLogs.resourceId, elderId),
-          desc(auditLogs.createdAt)
-        )
-      )
+      .where(eq(auditLogs.resourceId, elderId))
+      .orderBy(desc(auditLogs.timestamp))
       .limit(resultLimit);
 
     // Calculate statistics
@@ -423,12 +415,8 @@ router.get('/agents/:agentId/details', [
     const recentActivity = await db
       .select()
       .from(auditLogs)
-      .where(
-        and(
-          eq(auditLogs.resourceId, agentId),
-          desc(auditLogs.createdAt)
-        )
-      )
+      .where(eq(auditLogs.resourceId, agentId))
+      .orderBy(desc(auditLogs.timestamp))
       .limit(10);
 
     // Calculate metrics from activity
@@ -486,12 +474,8 @@ router.get('/agents/:agentId/logs', [
     const logs = await db
       .select()
       .from(auditLogs)
-      .where(
-        and(
-          eq(auditLogs.resourceId, agentId),
-          desc(auditLogs.createdAt)
-        )
-      )
+      .where(eq(auditLogs.resourceId, agentId))
+      .orderBy(desc(auditLogs.timestamp))
       .limit(resultLimit);
 
     const errorCount = logs.filter(l => l.status >= 400).length;
