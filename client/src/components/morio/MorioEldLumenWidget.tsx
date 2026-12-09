@@ -20,13 +20,13 @@ interface EthicsQuickStatus {
  * - Quick action buttons
  */
 export default function MorioEldLumenWidget() {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
   const [quickStatus, setQuickStatus] = useState<EthicsQuickStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [showReviewModal, setShowReviewModal] = useState(false);
 
   useEffect(() => {
-    if (!user || !token) {
+    if (!user) {
       setLoading(false);
       return;
     }
@@ -37,13 +37,13 @@ export default function MorioEldLumenWidget() {
     } else {
       setLoading(false);
     }
-  }, [user, token]);
+  }, [user]);
 
   const fetchQuickStatus = async () => {
     try {
       const res = await fetch('/api/elders/lumen/statistics?days=7', {
+        credentials: 'include', // httpOnly cookie session; no JS-readable bearer token
         headers: {
-          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         }
       });
@@ -65,7 +65,7 @@ export default function MorioEldLumenWidget() {
     }
   };
 
-  if (!user || !token) {
+  if (!user) {
     return null; // Don't show widget if not authenticated
   }
 
@@ -183,7 +183,7 @@ function MorioEthicsReviewModal({
   isOpen: boolean;
   onClose: () => void;
 }) {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
   const [formData, setFormData] = useState({
     decisionType: '',
     description: '',
@@ -214,8 +214,8 @@ function MorioEthicsReviewModal({
 
       const response = await fetch('/api/elders/lumen/review', {
         method: 'POST',
+        credentials: 'include', // httpOnly cookie session; no JS-readable bearer token
         headers: {
-          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({

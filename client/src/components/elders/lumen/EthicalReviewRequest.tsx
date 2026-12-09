@@ -43,7 +43,7 @@ const DECISION_TYPES = [
  * - Track review history
  */
 export default function EthicalReviewRequest() {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
   const [formData, setFormData] = useState<ReviewRequest>({
     decisionType: '',
     description: '',
@@ -57,7 +57,7 @@ export default function EthicalReviewRequest() {
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
-  if (!user || !token) {
+  if (!user) {
     return (
       <div className="bg-red-900/20 border border-red-700/30 rounded-lg p-6">
         <div className="flex gap-4">
@@ -104,8 +104,8 @@ export default function EthicalReviewRequest() {
 
       const response = await fetch('/api/elders/lumen/review', {
         method: 'POST',
+        credentials: 'include', // httpOnly cookie session; no JS-readable bearer token
         headers: {
-          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({

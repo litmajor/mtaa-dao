@@ -33,7 +33,7 @@ interface SystemView {
  * Philosophy: Break down complexity into simple, visual insights
  */
 export default function MorioDataHub() {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
   const [activeView, setActiveView] = useState<'elders' | 'agents' | 'nutu-kwetu' | 'treasury' | 'governance'>('elders');
   const [systemData, setSystemData] = useState<SystemView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,14 +41,14 @@ export default function MorioDataHub() {
   const [detailedMode, setDetailedMode] = useState(false);
 
   useEffect(() => {
-    if (!user || !token) {
+    if (!user) {
       setError('Authentication required');
       setLoading(false);
       return;
     }
 
     fetchSystemData();
-  }, [activeView, token]);
+  }, [activeView, user]);
 
   const fetchSystemData = async () => {
     try {
@@ -76,8 +76,8 @@ export default function MorioDataHub() {
       }
 
       const response = await fetch(endpoint, {
+        credentials: 'include', // httpOnly cookie session; no JS-readable bearer token
         headers: {
-          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         }
       });
@@ -122,7 +122,7 @@ export default function MorioDataHub() {
     a.click();
   };
 
-  if (!user || !token) {
+  if (!user) {
     return (
       <div className="bg-red-900/20 border border-red-700/30 rounded-lg p-6">
         <div className="flex gap-4">

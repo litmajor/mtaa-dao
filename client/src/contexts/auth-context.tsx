@@ -1,11 +1,24 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { authClient } from '../utils/authClient';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import authChannel from '../utils/authChannel';
+import {
+  AUTH_QUERY_KEY,
+  applySignedOut,
+  useAuth as useAuthStore,
+  type AuthSessionUser,
+} from '../hooks/useAuth';
 import type { UserRole } from './navigation-context';
 
 /**
  * Authentication Context
- * Manages cookie-based authentication state and syncs login/logout across tabs.
+ *
+ * This is an ADAPTER over the single auth store in `hooks/useAuth.ts` (React Query cache keyed by
+ * AUTH_QUERY_KEY, verified against GET /api/auth/user with httpOnly cookies). It does not hold its
+ * own copy of the user, and it persists nothing to localStorage, so route guards in App.tsx, the
+ * hook, and context consumers can never disagree about login/logout/role state.
+ *
+ * The provider's only own responsibilities are cross-tab sync and reacting to
+ * `auth:session-invalid` events raised by authClient.
  */
 
 export interface AuthUser {
@@ -22,12 +35,6 @@ export interface AuthUser {
   lastLogin?: Date;
 }
 
-interface AuthSession {
-  user: AuthUser;
-  // Stored as ISO string when persisted to localStorage; may be Date in-memory
-  expiresAt: string | Date;
-}
-
 export interface AuthContextType {
   user: AuthUser | null;
   isAuthenticated: boolean;
@@ -42,219 +49,111 @@ export interface AuthContextType {
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const AUTH_STORAGE_KEY = 'mtaa_dao_auth_session';
+const NAV_ROLES: UserRole[] = ['admin', 'manager', 'user', 'viewer'];
 
 /**
- * Backend API client for cookie-based authentication.
+ * The navigation layer only knows 'admin' | 'manager' | 'user' | 'viewer'. Server-side admin tiers
+ * ('super_admin', legacy 'superUser') collapse to 'admin' here; the raw role stays on the hook's user.
  */
-const authApi = {
-  async login(email: string, password: string): Promise<AuthSession> {
-    const response = await authClient.post<{ user: AuthUser }>('/api/auth/login', { email, password });
-    return {
-      user: normalizeAuthUser(response.user),
-      expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-    };
-  },
-
-  async logout(): Promise<void> {
-    try {
-      await authClient.post<void>('/api/auth/logout');
-    } catch (err) {
-      console.error('Logout API error (continuing local logout):', err);
-    }
-  },
-
-  async refreshSession(): Promise<AuthSession> {
-    await authClient.post('/api/auth/refresh-token');
-    return {
-      user: await authApi.getCurrentUser(),
-      expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-    };
-  },
-
-  async switchRole(role: UserRole): Promise<AuthUser> {
-    return authClient.post<AuthUser>('/api/auth/switch-role', {
-      role,
-    });
-  },
-
-  async getCurrentUser(): Promise<AuthUser> {
-    const response = await authClient.get<AuthUser | { user: AuthUser }>('/api/auth/user');
-    return normalizeAuthUser('user' in response ? response.user : response);
-  },
-};
-
-function normalizeAuthUser(user: AuthUser): AuthUser {
-  const name = user.name || [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email || 'User';
-  return { ...user, name };
+function toNavRole(user: AuthSessionUser): UserRole {
+  const raw = user.role ?? (Array.isArray(user.roles) ? user.roles[0] : user.roles?.split(',')[0]) ?? 'user';
+  const role = String(raw).trim();
+  if (role === 'super_admin' || role === 'superUser') return 'admin';
+  return (NAV_ROLES as string[]).includes(role) ? (role as UserRole) : 'user';
 }
 
-/**
- * Authentication Provider with Redis/Database persistence
- */
+function toAuthUser(user: AuthSessionUser): AuthUser {
+  const name = user.name || [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email || 'User';
+  return {
+    id: user.id,
+    name,
+    email: user.email ?? '',
+    role: toNavRole(user),
+    roles: Array.isArray(user.roles) ? user.roles : undefined,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    phone: user.phone,
+    avatar: user.profilePicture ?? undefined,
+  };
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const store = useAuthStore();
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  /**
-   * Initialize authentication from localStorage and backend
-   */
+  // Cross-tab sync + forced sign-out. Mounted once here (not in the hook) so listeners aren't duplicated
+  // per component. Other tabs re-verify against the cookie session rather than trusting a broadcast payload.
   useEffect(() => {
-    const initializeAuth = async () => {
-      try {
-        const currentUser = await authApi.getCurrentUser();
-        setUser(currentUser);
-      } catch (err) {
-        // authClient already attempts one refresh for an expired access cookie.
-        console.warn('[AUTH] Unable to restore session; treating the visitor as signed out.', err);
-        localStorage.removeItem(AUTH_STORAGE_KEY);
-        setUser(null);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    const clearSession = () => {
-      localStorage.removeItem(AUTH_STORAGE_KEY);
-      setUser(null);
-    };
-    const handleSessionInvalid = () => clearSession();
-    const unsubscribeAuthChannel = authChannel.onAuthMessage((event) => {
+    const unsubscribe = authChannel.onAuthMessage((event) => {
       if (event.type === 'logout') {
-        clearSession();
-      } else if (event.type === 'login' && event.payload?.user) {
-        setUser(event.payload.user as AuthUser);
+        applySignedOut(queryClient);
+      } else if (event.type === 'login') {
+        void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY as unknown as unknown[] });
       }
     });
+    const handleSessionInvalid = () => applySignedOut(queryClient);
     window.addEventListener('auth:session-invalid', handleSessionInvalid);
-
-    initializeAuth();
-
-    // Set up storage event listener for cross-tab sync
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === AUTH_STORAGE_KEY && e.newValue) {
-        try {
-          const session: AuthSession = JSON.parse(e.newValue);
-          setUser(session.user);
-        } catch (err) {
-          console.error('Failed to sync auth from storage:', err);
-        }
-      } else if (e.key === AUTH_STORAGE_KEY && !e.newValue) {
-        // User logged out in another tab
-        setUser(null);
-      }
-    };
-    window.addEventListener('storage', handleStorageChange);
-
     return () => {
-      window.removeEventListener('storage', handleStorageChange);
+      unsubscribe();
       window.removeEventListener('auth:session-invalid', handleSessionInvalid);
-      unsubscribeAuthChannel();
     };
-  }, []);
+  }, [queryClient]);
 
-  /**
-   * Login with email and password (persist to backend via Redis + Database)
-   */
+  const { loginAsync, logoutAsync, refreshSession: storeRefresh, switchRole: storeSwitchRole } = store;
+
   const login = useCallback(async (email: string, password: string): Promise<void> => {
-    setIsLoading(true);
-    setError(null);
-
+    setLocalError(null);
     try {
-      const session = await authApi.login(email, password);
-
-      // Don't persist raw tokens to localStorage; backend should set httpOnly refresh cookie
-      setUser(session.user);
-
-      // Notify other tabs via BroadcastChannel/localStorage fallback
-      authChannel.postAuthMessage({
-        type: 'login',
-        payload: { user: session.user },
-      });
+      await loginAsync({ email, password });
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Login failed';
-      setError(errorMessage);
+      setLocalError(err instanceof Error ? err.message : 'Login failed');
       throw err;
-    } finally {
-      setIsLoading(false);
     }
-  }, []);
+  }, [loginAsync]);
 
-  /**
-   * Logout (clear from backend Redis and localStorage)
-   */
   const logout = useCallback(async (): Promise<void> => {
-    setIsLoading(true);
-
+    setLocalError(null);
     try {
-      await authApi.logout();
+      await logoutAsync();
     } catch (err) {
-      console.error('Logout error:', err);
-    } finally {
-      localStorage.removeItem(AUTH_STORAGE_KEY);
-      setUser(null);
-      setError(null);
-      setIsLoading(false);
-
-      // Notify other tabs
-      authChannel.postAuthMessage({ type: 'logout', payload: {} });
+      // The store's onSettled already ended the local session; the API failure is non-fatal.
+      console.error('Logout API error (local session cleared):', err);
     }
-  }, []);
+  }, [logoutAsync]);
 
-  /**
-   * Switch user role (persisted to backend)
-   */
   const switchRole = useCallback(async (role: UserRole): Promise<void> => {
     try {
-      const updatedUser = await authApi.switchRole(role);
-      setUser(updatedUser);
-
-      // Persist only non-sensitive session metadata; authentication remains cookie-based.
-      const session: AuthSession = {
-        user: updatedUser,
-        expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-      };
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+      await storeSwitchRole(role);
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Role switch failed';
-      setError(errorMessage);
+      setLocalError(err instanceof Error ? err.message : 'Role switch failed');
       throw err;
     }
-  }, []);
+  }, [storeSwitchRole]);
 
-  /**
-   * Refresh session from backend (Redis/Database)
-   */
   const refreshSession = useCallback(async (): Promise<void> => {
     try {
-      const session = await authApi.refreshSession();
-      setUser(session.user);
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
-    } catch (err) {
-      // If refresh fails, logout
-      await logout();
+      await storeRefresh();
+    } catch {
+      // storeRefresh already signed the user out locally; nothing else to do.
     }
-  }, [logout]);
+  }, [storeRefresh]);
 
-  /**
-   * Clear error message
-   */
-  const clearError = useCallback((): void => {
-    setError(null);
-  }, []);
+  const clearError = useCallback((): void => setLocalError(null), []);
 
-  const value: AuthContextType = {
-    user,
-    isAuthenticated: user !== null,
-    isLoading,
-    error,
+  const authUser = useMemo(() => (store.user ? toAuthUser(store.user) : null), [store.user]);
+
+  const value = useMemo<AuthContextType>(() => ({
+    user: authUser,
+    isAuthenticated: store.isAuthenticated,
+    isLoading: store.isLoading,
+    error: localError ?? store.error,
     login,
     logout,
     switchRole,
     clearError,
     refreshSession,
-  };
+  }), [authUser, store.isAuthenticated, store.isLoading, store.error, localError, login, logout, switchRole, clearError, refreshSession]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };

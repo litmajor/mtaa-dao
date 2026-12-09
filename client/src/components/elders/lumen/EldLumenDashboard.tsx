@@ -42,14 +42,14 @@ interface AuditRecord {
  * - Public: Limited health check info only
  */
 export default function EldLumenDashboard() {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [auditLog, setAuditLog] = useState<AuditRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!user || !token) {
+    if (!user) {
       setError('Authentication required');
       setLoading(false);
       return;
@@ -63,21 +63,21 @@ export default function EldLumenDashboard() {
     }
 
     fetchDashboardData();
-  }, [user, token]);
+  }, [user]);
 
   const fetchDashboardData = async () => {
     try {
       setLoading(true);
       const [dashRes, auditRes] = await Promise.all([
         fetch('/api/elders/lumen/dashboard', {
+          credentials: 'include', // httpOnly cookie session; no JS-readable bearer token
           headers: {
-            'Authorization': `Bearer ${token}`,
             'Content-Type': 'application/json'
           }
         }),
         fetch('/api/elders/lumen/audit-log?days=30', {
+          credentials: 'include', // httpOnly cookie session; no JS-readable bearer token
           headers: {
-            'Authorization': `Bearer ${token}`,
             'Content-Type': 'application/json'
           }
         })

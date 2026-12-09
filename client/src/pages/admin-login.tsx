@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Mail, Lock, AlertCircle, LogIn, Loader } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { authClient } from '@/utils/authClient';
 
 export default function AdminLoginPage() {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const location = useLocation();
+  const { refetchUser } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -48,14 +49,13 @@ export default function AdminLoginPage() {
         }
       }
 
-      // Store admin flags
-      if (data.user) {
-        localStorage.setItem('isSuperUser', String(data.user.isSuperUser || false));
-        localStorage.setItem('isAdmin', String(data.user.isAdmin || false));
-      }
+      // The login set httpOnly cookies out-of-band, so re-verify the session into the shared auth
+      // store before navigating; otherwise AdminRoute would still see the cached signed-out state.
+      await refetchUser();
 
-      // Redirect to admin dashboard
-      navigate('/admin');
+      // Return to where the guard bounced us from (if any), otherwise the admin dashboard.
+      const from = (location.state as { from?: string } | null)?.from;
+      navigate(from && from.startsWith('/admin') ? from : '/admin', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred. Please try again.');
       setIsLoading(false);
