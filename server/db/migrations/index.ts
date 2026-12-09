@@ -507,6 +507,10 @@ export async function runAllMigrations(): Promise<MigrationResult> {
       await migrateTreasuryOnchainActions();
     } catch (err: any) {
       errors.push(`Treasury on-chain actions migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
       await migrateWalletVerificationAndFounderAdmin();
     } catch (err: any) {
       errors.push(`Wallet verification and founder admin migration failed: ${err.message}`);
