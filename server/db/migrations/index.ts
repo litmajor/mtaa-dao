@@ -103,6 +103,7 @@ import { migrateP2pTransfers } from './065-p2p-transfers';
 import { migrateDaoTreasuryControls } from './066-dao-treasury-controls';
 import { migrateWalletCanonicalModel } from './067-wallet-canonical-model';
 import { migrateTreasuryDeploymentJobs } from './068-treasury-deployment-jobs';
+import { migrateTreasuryOnchainActions } from './069-treasury-onchain-actions';
 import { migrateWalletVerificationAndFounderAdmin } from './069-wallet-verification-and-founder-admin';
 
 export interface MigrationResult {
@@ -502,6 +503,9 @@ export async function runAllMigrations(): Promise<MigrationResult> {
     }
 
     try {
+      await migrateTreasuryOnchainActions();
+    } catch (err: any) {
+      errors.push(`Treasury on-chain actions migration failed: ${err.message}`);
       await migrateWalletVerificationAndFounderAdmin();
     } catch (err: any) {
       errors.push(`Wallet verification and founder admin migration failed: ${err.message}`);

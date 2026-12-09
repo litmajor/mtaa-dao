@@ -5534,3 +5534,28 @@ export type InsertApiQuota = typeof apiQuotas.$inferInsert;
 
 // Event-Driven Architecture schemas
 export * from '../server/db/schema/eda';
+
+
+// Transactions signers send to a DAO treasury from their own wallets, as verified by the backend.
+// state: submitted -> included -> confirmed -> reconciled, or failed.
+export const treasuryOnchainActions = pgTable("treasury_onchain_actions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  daoId: uuid("dao_id").references(() => daos.id, { onDelete: "cascade" }).notNull(),
+  userId: varchar("user_id").notNull(),
+  chainId: integer("chain_id").notNull(),
+  treasuryAddress: text("treasury_address").notNull(),
+  txHash: text("tx_hash").notNull(),
+  fromAddress: text("from_address").notNull(),
+  action: text("action").notNull(),
+  proposalId: text("proposal_id"),
+  args: jsonb("args"),
+  state: text("state").notNull().default("submitted"),
+  blockNumber: bigint("block_number", { mode: "number" }),
+  confirmations: integer("confirmations").notNull().default(0),
+  failureReason: text("failure_reason"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => ({
+  txUnique: uniqueIndex("treasury_onchain_actions_tx_uq").on(table.chainId, table.txHash),
+  daoProposalIdx: index("treasury_onchain_actions_dao_idx").on(table.daoId, table.proposalId),
+}));
