@@ -70,6 +70,8 @@ interface TokenHolding {
   allocation: number;
   decimals: number;
   address: string;
+  priced?: boolean;
+  valuationNote?: string;
 }
 
 interface TreasuryData {
@@ -80,6 +82,8 @@ interface TreasuryData {
   spentThisMonth: number;
   lastUpdated: string;
   daoId: string;
+  valuationStatus: 'healthy' | 'degraded' | 'unavailable';
+  valuationIssues: string[];
 }
 
 interface ExpenseRecord {
@@ -101,8 +105,20 @@ function getProvider(): ethers.Provider {
   return new ethers.JsonRpcProvider(rpcUrl);
 }
 
+function buildUnavailableTreasuryData(daoId: string, reason: string): Partial<TreasuryData> {
+  return {
+    totalAssets: 0,
+    tokenHoldings: [],
+    governanceWeight: 0,
+    lastUpdated: new Date().toISOString(),
+    daoId,
+    valuationStatus: 'unavailable',
+    valuationIssues: [reason],
+  };
+}
+
 /**
- * Fetch real treasury data from smart contracts
+ * Fetch real treasury data from smart contracts (fail-closed: never returns mock figures)
  */
 async function fetchTreasuryFromContract(daoId: string): Promise<Partial<TreasuryData>> {
   try {
@@ -112,57 +128,81 @@ async function fetchTreasuryFromContract(daoId: string): Promise<Partial<Treasur
     const governanceAddress = process.env.MTAA_GOVERNANCE_ADDRESS;
 
     if (!vaultAddress || !governanceAddress) {
-      logger.warn('[Treasury] Contract addresses not configured. Using mock data.');
-      return generateMockTreasuryData(daoId);
+      logger.warn('[Treasury] Contract addresses not configured; returning unavailable status.');
+      return buildUnavailableTreasuryData(daoId, 'On-chain MultiAssetVault or governance contract address is not configured.');
     }
 
     // ✅ Verify contract bytecode exists
     const vaultCode = await provider.getCode(vaultAddress);
     if (vaultCode === '0x') {
-      logger.warn(`[Treasury] No contract at ${vaultAddress}. Using mock data.`);
-      return generateMockTreasuryData(daoId);
+      logger.warn(`[Treasury] No contract at ${vaultAddress}; returning unavailable status.`);
+      return buildUnavailableTreasuryData(daoId, `No deployed contract bytecode found at ${vaultAddress}.`);
     }
 
     const vaultContract = new ethers.Contract(vaultAddress, MULTI_ASSET_VAULT_ABI, provider);
     const governanceContract = new ethers.Contract(governanceAddress, MTAA_GOVERNANCE_ABI, provider);
 
-    // Fetch data in parallel
-    const [totalAssets, holdings, governanceWeight] = await Promise.all([
-      vaultContract.getTotalValueLocked().catch(() => ethers.toBeHex(48500000e8)), // Fallback
+    const valuationIssues: string[] = [];
+
+    // Fetch data in parallel without hardcoded numeric fallbacks
+    const [totalAssetsRaw, holdingsResult, governanceWeight] = await Promise.all([
+      vaultContract.getTotalValueLocked().catch((err: any) => {
+        valuationIssues.push(`Vault TVL read failed: ${err?.message || 'RPC error'}`);
+        return null;
+      }),
       fetchTokenHoldings(vaultContract),
-      fetchGovernanceWeight(governanceContract),
+      fetchGovernanceWeight(governanceContract, vaultAddress),
     ]);
 
-    const treasuryUSD = Number(ethers.formatUnits(totalAssets, 8)); // Assuming 8 decimals for USD values
+    valuationIssues.push(...holdingsResult.issues);
+
+    const holdingsTotalUsd = holdingsResult.holdings.reduce((sum, h) => sum + h.value, 0);
+    const treasuryUSD =
+      totalAssetsRaw !== null
+        ? Number(ethers.formatUnits(totalAssetsRaw, 8))
+        : holdingsTotalUsd;
+
+    const valuationStatus: TreasuryData['valuationStatus'] =
+      valuationIssues.length > 0
+        ? holdingsResult.holdings.length === 0 && totalAssetsRaw === null
+          ? 'unavailable'
+          : 'degraded'
+        : 'healthy';
 
     return {
-      totalAssets: treasuryUSD,
-      tokenHoldings: holdings,
+      totalAssets: Number.isFinite(treasuryUSD) ? treasuryUSD : 0,
+      tokenHoldings: holdingsResult.holdings,
       governanceWeight,
       lastUpdated: new Date().toISOString(),
       daoId,
+      valuationStatus,
+      valuationIssues,
     };
-  } catch (error) {
+  } catch (error: any) {
     logger.error('[Treasury] Error fetching contract data:', error);
-    return generateMockTreasuryData(daoId);
+    return buildUnavailableTreasuryData(
+      daoId,
+      `Treasury contract query failed: ${error?.message || 'unknown RPC error'}`
+    );
   }
 }
 
 /**
  * Fetch token holdings from MultiAssetVault
  */
-async function fetchTokenHoldings(vaultContract: ethers.Contract): Promise<TokenHolding[]> {
+async function fetchTokenHoldings(
+  vaultContract: ethers.Contract
+): Promise<{ holdings: TokenHolding[]; issues: string[] }> {
+  const issues: string[] = [];
   try {
-    // Use configured RPC provider for token metadata lookups
     const provider = getProvider();
 
-    // Try to fetch assets from the vault contract
     let rawAssets: any[] = [];
     if (typeof vaultContract.getAssets === 'function') {
       try {
         rawAssets = await vaultContract.getAssets();
-      } catch (err) {
-        logger.debug('[Treasury] vaultContract.getAssets() failed, falling back to mock assets', { error: err });
+      } catch (err: any) {
+        issues.push(`Unable to read vault asset list: ${err?.message || 'RPC error'}`);
         rawAssets = [];
       }
     }
@@ -171,7 +211,6 @@ async function fetchTokenHoldings(vaultContract: ethers.Contract): Promise<Token
     let totalValue = 0;
 
     for (const assetObj of rawAssets) {
-      // Support both tuple and named returns
       const assetAddress: string =
         (assetObj && (assetObj.asset || assetObj.token || assetObj[0] || assetObj.address)) || '';
 
@@ -183,12 +222,10 @@ async function fetchTokenHoldings(vaultContract: ethers.Contract): Promise<Token
       let rawAmount: any = null;
 
       try {
-        // Prefer explicit getAssetBalance call
         if (typeof vaultContract.getAssetBalance === 'function') {
           rawAmount = await vaultContract.getAssetBalance(assetAddress).catch(() => null);
         }
 
-        // If token contract exists, query for metadata
         if (assetAddress && assetAddress !== '0x0000000000000000000000000000000000000000') {
           const tokenContract = new ethers.Contract(assetAddress, ERC20_ABI, provider);
           symbol = await tokenContract.symbol().catch(() => (assetObj && assetObj[1]) || symbol);
@@ -199,20 +236,42 @@ async function fetchTokenHoldings(vaultContract: ethers.Contract): Promise<Token
         logger.debug('[Treasury] Error reading token metadata:', { error: err });
       }
 
-      // If rawAmount is still null, try to pull from tuple fields
       if (rawAmount == null) {
         rawAmount = assetObj && (assetObj.balance || assetObj[3] || assetObj.amount) ? assetObj.balance || assetObj[3] || assetObj.amount : null;
       }
 
       const amount = rawAmount ? Number(ethers.formatUnits(rawAmount, decimals)) : 0;
 
-      const priceData = await priceOracle.getValuationPrice(symbol);
+      const circuit = priceOracle.getValuationCircuitStatus(symbol);
+      const priceData = await priceOracle.getValuationPrice(symbol).catch(() => null);
       const priceUsd = priceData?.haircutPriceUsd ?? priceData?.priceUsd;
-      if (!priceData || priceUsd === undefined || !Number.isFinite(priceUsd) || priceUsd <= 0) {
-        throw new Error(`Reliable valuation unavailable for treasury asset ${symbol}`);
-      }
-      const value = amount * priceUsd;
+      const priced =
+        Boolean(priceData) &&
+        !circuit.frozen &&
+        priceUsd !== undefined &&
+        Number.isFinite(priceUsd) &&
+        priceUsd > 0;
 
+      if (!priced) {
+        const note = circuit.frozen
+          ? `${symbol}: oracle circuit breaker frozen`
+          : `${symbol}: valuation oracle quorum unavailable`;
+        issues.push(note);
+        holdings.push({
+          symbol,
+          name,
+          amount,
+          value: 0,
+          allocation: 0,
+          decimals,
+          address: assetAddress,
+          priced: false,
+          valuationNote: note,
+        });
+        continue;
+      }
+
+      const value = amount * priceUsd!;
       holdings.push({
         symbol,
         name,
@@ -221,53 +280,23 @@ async function fetchTokenHoldings(vaultContract: ethers.Contract): Promise<Token
         allocation: 0,
         decimals,
         address: assetAddress,
+        priced: true,
       });
 
       totalValue += value;
     }
 
-    // If assets couldn't be read from contract, fallback to the previous mock set
-    if (holdings.length === 0) {
-      return [
-        {
-          symbol: 'ETH',
-          name: 'Ethereum',
-          amount: 15000,
-          value: 36750000,
-          allocation: 75.8,
-          decimals: 18,
-          address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
-        },
-        {
-          symbol: 'USDC',
-          name: 'USD Coin',
-          amount: 8000000,
-          value: 8000000,
-          allocation: 16.5,
-          decimals: 6,
-          address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-        },
-        {
-          symbol: 'DAO',
-          name: 'MTAA DAO Token',
-          amount: 300000,
-          value: 3750000,
-          allocation: 7.7,
-          decimals: 18,
-          address: process.env.MTAA_TOKEN_ADDRESS || '0x0000000000000000000000000000000000000000',
-        },
-      ];
-    }
-
-    // Calculate allocation
     for (const h of holdings) {
       h.allocation = totalValue > 0 ? (h.value / totalValue) * 100 : 0;
     }
 
-    return holdings;
-  } catch (error) {
+    return { holdings, issues };
+  } catch (error: any) {
     logger.error('[Treasury] Error fetching token holdings:', error);
-    return [];
+    return {
+      holdings: [],
+      issues: [`Token holdings query failed: ${error?.message || 'unknown error'}`],
+    };
   }
 }
 
@@ -309,8 +338,7 @@ async function fetchGovernanceWeight(governanceContract: ethers.Contract, vaultA
       }
     }
 
-    // Last-resort mock
-    return 42.3;
+    return 0;
   } catch (error) {
     logger.error('[Treasury] Error fetching governance weight:', error);
     return 0;
@@ -318,72 +346,14 @@ async function fetchGovernanceWeight(governanceContract: ethers.Contract, vaultA
 }
 
 /**
- * Generate mock treasury data (used when contracts not available)
+ * Fetch budget records (fail-closed zero until dedicated DAO budget ledger exists)
  */
-function generateMockTreasuryData(daoId: string): Partial<TreasuryData> {
+async function fetchBudgetData(_daoId: string): Promise<{ budget: number; spent: number; expenses: ExpenseRecord[] }> {
   return {
-    totalAssets: 48500000,
-    tokenHoldings: [
-      {
-        symbol: 'ETH',
-        name: 'Ethereum',
-        amount: 15000,
-        value: 36750000,
-        allocation: 75.8,
-        decimals: 18,
-        address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
-      },
-      {
-        symbol: 'USDC',
-        name: 'USD Coin',
-        amount: 8000000,
-        value: 8000000,
-        allocation: 16.5,
-        decimals: 6,
-        address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
-      },
-      {
-        symbol: 'DAO',
-        name: 'MTAA DAO Token',
-        amount: 300000,
-        value: 3750000,
-        allocation: 7.7,
-        decimals: 18,
-        address: process.env.MTAA_TOKEN_ADDRESS || '0x0000000000000000000000000000000000000000',
-      },
-    ],
-    governanceWeight: 42.3,
-    lastUpdated: new Date().toISOString(),
-    daoId,
+    budget: 0,
+    spent: 0,
+    expenses: [],
   };
-}
-
-/**
- * Fetch budget records from database
- */
-async function fetchBudgetData(daoId: string): Promise<{ budget: number; spent: number; expenses: ExpenseRecord[] }> {
-  try {
-    // TODO: Query actual budget from database
-    // For now, return mock data
-    const monthlyBudget = 500000;
-    const spentThisMonth = 287500;
-
-    const expenses: ExpenseRecord[] = [
-      { id: '1', name: 'Developer Grants', amount: 125000, date: '2026-05-20', category: 'grants' },
-      { id: '2', name: 'Marketing Campaign', amount: 75000, date: '2026-05-18', category: 'marketing' },
-      { id: '3', name: 'Infrastructure', amount: 50000, date: '2026-05-15', category: 'infrastructure' },
-      { id: '4', name: 'Security Audit', amount: 37500, date: '2026-05-10', category: 'audit' },
-    ];
-
-    return {
-      budget: monthlyBudget,
-      spent: spentThisMonth,
-      expenses,
-    };
-  } catch (error) {
-    logger.error('[Treasury] Error fetching budget data:', error);
-    return { budget: 0, spent: 0, expenses: [] };
-  }
 }
 
 // ============ ROUTES ============
@@ -426,6 +396,8 @@ router.get('/data/:daoId', isAuthenticated, async (req: any, res: Response) => {
       spentThisMonth: budgetData.spent,
       lastUpdated: treasuryData.lastUpdated || new Date().toISOString(),
       daoId,
+      valuationStatus: treasuryData.valuationStatus ?? 'unavailable',
+      valuationIssues: treasuryData.valuationIssues ?? [],
     };
 
     return res.json({
@@ -501,7 +473,7 @@ router.get('/budget/:daoId', isAuthenticated, async (req: any, res: Response) =>
         monthlyBudget: budgetData.budget,
         spentThisMonth: budgetData.spent,
         remaining: budgetData.budget - budgetData.spent,
-        usagePercentage: (budgetData.spent / budgetData.budget) * 100,
+        usagePercentage: budgetData.budget > 0 ? (budgetData.spent / budgetData.budget) * 100 : 0,
         expenses: budgetData.expenses,
       },
     });
@@ -571,8 +543,15 @@ router.get('/health/:daoId', isAuthenticated, async (req: any, res: Response) =>
     const treasuryData = await fetchTreasuryFromContract(daoId);
     const budgetData = await fetchBudgetData(daoId);
 
-    const budgetUsage = (budgetData.spent / budgetData.budget) * 100;
-    const alerts = [];
+    const budgetUsage = budgetData.budget > 0 ? (budgetData.spent / budgetData.budget) * 100 : 0;
+    const alerts: Array<{ severity: 'high' | 'medium' | 'low'; message: string }> = [];
+
+    if (treasuryData.valuationStatus !== 'healthy') {
+      alerts.push({
+        severity: 'high',
+        message: treasuryData.valuationIssues?.[0] || 'Treasury oracle valuation degraded',
+      });
+    }
 
     if (budgetUsage > 90) {
       alerts.push({ severity: 'high', message: 'Budget usage exceeds 90%' });
@@ -580,8 +559,8 @@ router.get('/health/:daoId', isAuthenticated, async (req: any, res: Response) =>
       alerts.push({ severity: 'medium', message: 'Budget usage over 70%' });
     }
 
-    // Check concentration risk
-    const topAllocation = Math.max(...(treasuryData.tokenHoldings || []).map(h => h.allocation));
+    const allocations = (treasuryData.tokenHoldings || []).map((h) => h.allocation);
+    const topAllocation = allocations.length > 0 ? Math.max(...allocations) : 0;
     if (topAllocation > 80) {
       alerts.push({ severity: 'medium', message: 'Treasury is concentrated in one asset' });
     }
@@ -589,8 +568,16 @@ router.get('/health/:daoId', isAuthenticated, async (req: any, res: Response) =>
     return res.json({
       success: true,
       data: {
-        healthScore: Math.max(0, 100 - budgetUsage + (topAllocation > 80 ? -10 : 0)),
+        healthScore: Math.max(
+          0,
+          100 -
+            budgetUsage +
+            (topAllocation > 80 ? -10 : 0) +
+            (treasuryData.valuationStatus === 'unavailable' ? -40 : treasuryData.valuationStatus === 'degraded' ? -20 : 0)
+        ),
         alerts,
+        valuationStatus: treasuryData.valuationStatus ?? 'unavailable',
+        valuationIssues: treasuryData.valuationIssues ?? [],
         lastChecked: new Date().toISOString(),
       },
     });

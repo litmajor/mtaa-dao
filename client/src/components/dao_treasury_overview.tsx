@@ -6,9 +6,18 @@ import { useToast } from '@/hooks/use-toast';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Plus } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertTriangle, Plus } from "lucide-react";
 import { VaultCreationWizard } from "./vault/VaultCreationWizard";
 import { RotationWidget } from "./RotationWidget";
+
+interface OracleHealthWarning {
+  degraded: boolean;
+  reasons: string[];
+  kesRate: number | null;
+  celoUsd: number | null;
+}
 
 // Optionally accept daoId as prop for multi-DAO support
 export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) {
@@ -21,6 +30,7 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
   const [vaults, setVaults] = useState<any[]>([]);
   const [pendingActions, setPendingActions] = useState<any[]>([]);
   const [signerSummary, setSignerSummary] = useState<any>({ total: 0, active: 0, offline: 0, threshold: 0, score: 0 });
+  const [oracleWarning, setOracleWarning] = useState<OracleHealthWarning>({ degraded: false, reasons: [], kesRate: null, celoUsd: null });
   const [highlightExecution, setHighlightExecution] = useState(false);
   const location = useLocation();
 
@@ -86,6 +96,31 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
           }
         } catch {}
 
+        // fetch oracle valuation / FX quorum health
+        try {
+          const ratesRes = await fetch('/api/v1/wallets/inflows/rates', { credentials: 'include' });
+          if (ratesRes.ok) {
+            const ratesJson = await ratesRes.json();
+            const d = ratesJson?.data || {};
+            const sources = d.sources || {};
+            const reasons: string[] = [];
+            if (sources.CELO?.frozen) {
+              reasons.push('CELO oracle circuit breaker is frozen');
+            } else if (d.rates?.CELO === null || sources.CELO?.confidence === 'none') {
+              reasons.push('CELO oracle valuation failed quorum or is unavailable');
+            }
+            if (d.kesError || d.rates?.KES === null) {
+              reasons.push(d.kesError ? `KES/USD oracle degraded: ${d.kesError}` : 'KES/USD FX oracle unavailable');
+            }
+            setOracleWarning({
+              degraded: reasons.length > 0,
+              reasons,
+              kesRate: typeof d.rates?.KES === 'number' ? d.rates.KES : null,
+              celoUsd: typeof d.rates?.CELO === 'number' ? d.rates.CELO : null,
+            });
+          }
+        } catch {}
+
         // fetch signer summary (multisig health)
         try {
           const s = await fetch(`/api/v1/daos/${daoId}/treasury/multisig/config`);
@@ -126,11 +161,20 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
       <RotationWidget daoId={daoId} />
 
       {/* Persistent Treasury Context Bar */}
-      <TreasuryContextBar treasury={treasury} signerSummary={signerSummary} pendingCount={pendingActions.length} loading={loading} />
+      <TreasuryContextBar treasury={treasury} signerSummary={signerSummary} pendingCount={pendingActions.length} loading={loading} oracleWarning={oracleWarning} />
 
-      <div className="grid grid-cols-12 gap-4">
+      {oracleWarning.degraded && (
+        <Alert className="border-amber-500/50 bg-amber-500/10 text-amber-200">
+          <AlertTriangle className="h-4 w-4 text-amber-400" />
+          <AlertDescription className="text-xs">
+            <strong>Oracle valuation degraded:</strong> {oracleWarning.reasons.join(' · ')}. Non-stablecoin asset conversions and FX totals may be paused until quorum recovers.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left: Financial state (larger) */}
-        <div className="col-span-8 space-y-4">
+        <div className="lg:col-span-8 space-y-4">
           <Card>
             <CardHeader>
               <CardTitle>Financial Snapshot</CardTitle>
@@ -140,22 +184,45 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
               {error && <p className="text-red-500">{error}</p>}
               {treasury && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                      <div className="text-xs text-muted-foreground">Net Worth</div>
-                      <div className="text-3xl font-semibold">${treasury.totalValueUsd?.toLocaleString() ?? '—'}</div>
+                      <div className="text-xs text-muted-foreground">Treasury Balance ({treasury.currency || 'cUSD'})</div>
+                      <div className="text-3xl font-semibold tabular-nums">
+                        {treasury.totalValueUsd !== undefined
+                          ? `$${Number(treasury.totalValueUsd).toLocaleString()}`
+                          : treasury.balances?.total !== undefined
+                            ? `${Number(treasury.balances.total).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${treasury.currency || 'cUSD'}`
+                            : '—'}
+                      </div>
+                      {oracleWarning.kesRate && treasury.balances?.available !== undefined && (
+                        <div className="text-xs text-muted-foreground tabular-nums mt-0.5">
+                          ≈ KSh {(Number(treasury.balances.available) * oracleWarning.kesRate).toLocaleString(undefined, { maximumFractionDigits: 0 })} available (@ {oracleWarning.kesRate.toFixed(2)} KES/USD)
+                        </div>
+                      )}
                     </div>
                     <div className="text-right">
-                      <div className="text-xs text-muted-foreground">Native Balance</div>
-                      <div className="font-medium">{treasury.nativeBalance?.toLocaleString()} CELO</div>
+                      <div className="text-xs text-muted-foreground">
+                        {treasury.nativeBalance !== undefined ? 'Native Balance' : 'Available / Pending'}
+                      </div>
+                      <div className="font-medium tabular-nums">
+                        {treasury.nativeBalance !== undefined
+                          ? `${treasury.nativeBalance?.toLocaleString()} CELO`
+                          : `${Number(treasury.balances?.available ?? 0).toLocaleString()} avail · ${Number(treasury.balances?.pending ?? 0).toLocaleString()} pending`}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="p-4 bg-gray-900 rounded">
                       <div className="flex items-center justify-between mb-2">
                         <h4 className="font-semibold">Vaults</h4>
-                        <Button variant="ghost" size="sm" onClick={() => setShowVaultWizard(true)} className="h-6 w-6 p-0 text-purple-400 hover:text-purple-300">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label="Create new vault"
+                          onClick={() => setShowVaultWizard(true)}
+                          className="h-6 w-6 p-0 text-[#FF7F3F] hover:text-[#E56D2E]"
+                        >
                           <Plus className="h-4 w-4" />
                         </Button>
                       </div>
@@ -216,7 +283,7 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
         </div>
 
         {/* Right: Operational state (smaller) */}
-        <div className="col-span-4 space-y-4">
+        <div className="lg:col-span-4 space-y-4">
           <Card>
             <CardHeader>
               <CardTitle>Treasury Security</CardTitle>
@@ -251,17 +318,30 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
   );
 }
 
-function TreasuryContextBar({ treasury, signerSummary, pendingCount, loading }: any) {
+function TreasuryContextBar({ treasury, signerSummary, pendingCount, loading, oracleWarning }: any) {
+  const headlineBalance =
+    treasury?.totalValueUsd !== undefined
+      ? `$${Number(treasury.totalValueUsd).toLocaleString()}`
+      : treasury?.balances?.total !== undefined
+        ? `${Number(treasury.balances.total).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${treasury.currency || 'cUSD'}`
+        : '—';
   return (
-    <div className="p-3 bg-gradient-to-r from-slate-900 to-slate-800 rounded-lg flex items-center justify-between">
+    <div className="p-3 bg-gradient-to-r from-slate-900 to-slate-800 rounded-lg flex flex-wrap items-center justify-between gap-3 border border-slate-700">
       <div>
-        <div className="text-xs text-gray-400">DAO Treasury</div>
-        <div className="text-xl font-semibold">${treasury?.totalValueUsd?.toLocaleString() ?? '—'}</div>
-        <div className="text-sm text-gray-300">Secured by {signerSummary?.active}/{signerSummary?.total} multisig • {pendingCount} pending</div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-gray-400">DAO Treasury</span>
+          {oracleWarning?.degraded && (
+            <Badge className="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px]">
+              Oracle Degraded
+            </Badge>
+          )}
+        </div>
+        <div className="text-xl font-semibold tabular-nums">{headlineBalance}</div>
+        <div className="text-sm text-gray-300 tabular-nums">Secured by {signerSummary?.active}/{signerSummary?.total} multisig • {pendingCount} pending</div>
       </div>
       <div className="flex items-center gap-4">
         <div className="text-sm text-gray-300">Last movement: {treasury?.lastUpdated ? new Date(treasury.lastUpdated).toLocaleString() : '—'}</div>
-        <div className={`px-2 py-1 rounded ${pendingCount > 0 ? 'bg-yellow-600 text-black' : 'bg-green-700 text-white'}`}>{pendingCount} Pending</div>
+        <div className={`px-2 py-1 rounded tabular-nums ${pendingCount > 0 ? 'bg-yellow-600 text-black font-medium' : 'bg-green-700 text-white'}`}>{pendingCount} Pending</div>
       </div>
     </div>
   );

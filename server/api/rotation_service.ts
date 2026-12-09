@@ -952,7 +952,15 @@ export async function getRotationStatus(daoId: string) {
     const pendingOnChainCycle = cycles.find((cycle) => cycle.status === 'pending_on_chain_confirmation');
     let onChainRotationStatus: 'not_configured' | 'not_initialized' | 'initialized' | 'unknown' =
       dao.chamaTreasuryAddress ? 'unknown' : 'not_configured';
-    let onChainRotationDetails: { monthlyContribution: string; currency: string; totalMembers: number } | null = null;
+    let onChainRotationDetails: {
+      monthlyContribution: string;
+      currency: string;
+      totalMembers: number;
+      chamaTreasuryAddress: string;
+      stablecoinAddress: string;
+      decimals: number;
+      chainId: number;
+    } | null = null;
     let onChainNextRotationDate: string | null = null;
     if (dao.chamaTreasuryAddress && process.env.ROTATION_MODULE_ADDRESS) {
       try {
@@ -965,10 +973,20 @@ export async function getRotationStatus(daoId: string) {
             getStablecoinSymbol(tokenAddress),
             getCurrentRotationCycleOnChain(dao.chamaTreasuryAddress),
           ]);
+          const inferredChainId = Number(
+            process.env.CELO_CHAIN_ID ||
+              ((process.env.CELO_RPC_URL || process.env.RPC_URL || '').toLowerCase().includes('alfajores')
+                ? 44787
+                : 42220)
+          );
           onChainRotationDetails = {
             monthlyContribution: ethers.formatUnits(BigInt(config.monthlyContribution), decimals),
             currency: symbol,
             totalMembers: Number(config.totalMembers),
+            chamaTreasuryAddress: dao.chamaTreasuryAddress,
+            stablecoinAddress: tokenAddress,
+            decimals,
+            chainId: Number.isFinite(inferredChainId) ? inferredChainId : 42220,
           };
           const nextDateSeconds = Number(currentCycle.nextDistributionDate);
           if (Number.isSafeInteger(nextDateSeconds) && nextDateSeconds > 0) {

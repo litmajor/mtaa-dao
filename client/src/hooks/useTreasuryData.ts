@@ -24,6 +24,8 @@ interface TokenHolding {
   allocation: number;
   decimals: number;
   address: string;
+  priced?: boolean;
+  valuationNote?: string;
 }
 
 export interface TreasuryData {
@@ -34,6 +36,8 @@ export interface TreasuryData {
   spentThisMonth: number;
   lastUpdated: string;
   daoId: string;
+  valuationStatus?: 'healthy' | 'degraded' | 'unavailable';
+  valuationIssues?: string[];
 }
 
 interface UseTreasuryDataOptions {

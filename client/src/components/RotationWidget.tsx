@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
+import { useAccount, useSwitchChain } from 'wagmi';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { RotateCw, TrendingUp, Users, Clock } from 'lucide-react';
+import { RotateCw, Clock, Wallet } from 'lucide-react';
 import { authClient } from '../utils/authClient';
 import { initiateMpesaContribution } from '../api/contributionsApi';
 
@@ -30,6 +31,10 @@ interface RotationStatus {
     monthlyContribution: string;
     currency: string;
     totalMembers: number;
+    chamaTreasuryAddress?: string;
+    stablecoinAddress?: string;
+    decimals?: number;
+    chainId?: number;
   } | null;
   pendingManualPayout?: {
     cycleId: string;
@@ -64,6 +69,8 @@ interface RotationWidgetProps {
 }
 
 export function RotationWidget({ daoId }: RotationWidgetProps) {
+  const { isConnected: walletConnected, chainId: walletChainId } = useAccount();
+  const { switchChainAsync, isPending: switchingChain } = useSwitchChain();
   const [status, setStatus] = useState<RotationStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +78,7 @@ export function RotationWidget({ daoId }: RotationWidgetProps) {
   const [monthlyContribution, setMonthlyContribution] = useState('');
   const [minimumParticipationBps, setMinimumParticipationBps] = useState('10000');
   const [contributionTransactionHash, setContributionTransactionHash] = useState('');
+  const [showManualTxInput, setShowManualTxInput] = useState(false);
   const [paymentReference, setPaymentReference] = useState('');
   const [contributionMessage, setContributionMessage] = useState<string | null>(null);
 
@@ -178,17 +186,74 @@ export function RotationWidget({ daoId }: RotationWidgetProps) {
       setProcessing(false);
     }
   };
-  const recordOnChainContribution = async () => {
+  const recordOnChainContribution = async (txHashOverride?: string) => {
+    const txHash = (txHashOverride ?? contributionTransactionHash).trim();
+    if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) return;
     setProcessing(true);
     setError(null);
     try {
       await authClient.post(`/api/dao/${daoId}/rotation/contributions`, {
-        transactionHash: contributionTransactionHash.trim(),
+        transactionHash: txHash,
       });
       setContributionTransactionHash('');
+      setContributionMessage('Stablecoin contribution verified and recorded on-chain.');
       await fetchRotationStatus();
     } catch (err) {
+      setContributionTransactionHash(txHash);
+      setShowManualTxInput(true);
       setError(err instanceof Error ? err.message : 'Failed to record stablecoin contribution');
+    } finally {
+      setProcessing(false);
+    }
+  };
+  const sendAndRecordOnChainContribution = async () => {
+    const details = status?.onChainRotationDetails;
+    if (!details?.stablecoinAddress || !details?.chamaTreasuryAddress || !details.monthlyContribution) {
+      setShowManualTxInput(true);
+      setError('On-chain treasury or token details are unavailable. Submit a transaction hash manually if you already paid.');
+      return;
+    }
+    if (!window.ethereum) {
+      setShowManualTxInput(true);
+      setError('No browser wallet detected. Connect MetaMask/Celo wallet or submit an existing transaction hash below.');
+      return;
+    }
+    const targetChainId = details.chainId ?? 42220;
+    setProcessing(true);
+    setError(null);
+    setContributionMessage(null);
+    try {
+      if (walletChainId && walletChainId !== targetChainId && switchChainAsync) {
+        await switchChainAsync({ chainId: targetChainId });
+      }
+      const { BrowserProvider, Contract, parseUnits } = await import('ethers');
+      const provider = new BrowserProvider(window.ethereum);
+      const network = await provider.getNetwork();
+      if (Number(network.chainId) !== targetChainId) {
+        throw new Error(`Switch your wallet to chain ${targetChainId} before paying.`);
+      }
+      const signer = await provider.getSigner();
+      const token = new Contract(
+        details.stablecoinAddress,
+        ['function transfer(address to, uint256 amount) returns (bool)'],
+        signer
+      );
+      const amountUnits = parseUnits(details.monthlyContribution, details.decimals ?? 18);
+      const tx = await token.getFunction('transfer')(details.chamaTreasuryAddress, amountUnits);
+      setContributionTransactionHash(tx.hash);
+      setContributionMessage(`Transfer submitted (${tx.hash.slice(0, 10)}...). Waiting for on-chain confirmation...`);
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) {
+        throw new Error(`Stablecoin transfer ${tx.hash} reverted on-chain.`);
+      }
+      await authClient.post(`/api/dao/${daoId}/rotation/contributions`, {
+        transactionHash: tx.hash,
+      });
+      setContributionTransactionHash('');
+      setContributionMessage(`Contribution confirmed and recorded (${tx.hash.slice(0, 10)}...).`);
+      await fetchRotationStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send stablecoin contribution');
     } finally {
       setProcessing(false);
     }
@@ -227,17 +292,17 @@ export function RotationWidget({ daoId }: RotationWidgetProps) {
         {/* Current Cycle */}
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Current Cycle</p>
-            <p className="text-2xl font-bold text-teal-600">
+            <p className="text-xs text-muted-foreground">Current Cycle</p>
+            <p className="text-2xl font-bold tabular-nums text-[#FF7F3F]">
               {status.currentCycle}/{status.totalCycles || '∞'}
             </p>
           </div>
           <div>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Treasury Balance</p>
-            <p className="text-2xl font-bold text-green-600">
+            <p className="text-xs text-muted-foreground">Treasury Balance</p>
+            <p className="text-2xl font-bold tabular-nums text-emerald-500">
               {parseFloat(status.treasuryBalance || '0').toLocaleString()}
             </p>
-            <p className="text-xs text-gray-500">{currency}</p>
+            <p className="text-xs text-muted-foreground">{currency}</p>
           </div>
         </div>
 
@@ -405,34 +470,101 @@ export function RotationWidget({ daoId }: RotationWidgetProps) {
         {(highValueOnChain || !status.rotationContributionAmountKes) &&
           !status.hasCurrentCycleKesContributions &&
           status.onChainRotationStatus === 'initialized' && (
-          <div className="space-y-2 rounded-lg border border-green-300 bg-green-50 p-3 dark:border-green-800 dark:bg-green-950/30">
-            <p className="text-xs text-green-700 dark:text-green-300">
-              On-chain rotation is initialized for {status.onChainRotationDetails?.totalMembers ?? 'the'} members.
-              Transfer exactly {status.onChainRotationDetails?.monthlyContribution ?? ''}{' '}
-              {status.onChainRotationDetails?.currency ?? 'stablecoin'} from your registered wallet to the
-              ChamaTreasury for cycle {status.currentCycle + 1}. This is a direct stablecoin payment, not a conversion of KES.
+          <div className="space-y-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
+            <p className="text-xs text-foreground">
+              On-chain rotation is initialized for{' '}
+              <span className="tabular-nums font-semibold">
+                {status.onChainRotationDetails?.totalMembers ?? 'the'}
+              </span>{' '}
+              members. Pay{' '}
+              <strong className="tabular-nums">
+                {status.onChainRotationDetails?.monthlyContribution ?? ''}{' '}
+                {status.onChainRotationDetails?.currency ?? 'stablecoin'}
+              </strong>{' '}
+              from your registered wallet directly to the ChamaTreasury for cycle{' '}
+              <span className="tabular-nums">{status.currentCycle + 1}</span>.
             </p>
-            <p className="text-xs text-green-700 dark:text-green-300">
+            <p className="text-xs text-muted-foreground tabular-nums">
               Verified contributions: {status.onChainPaidMembers || 0}/{status.totalMembers}.
             </p>
-            <label className="block text-xs" htmlFor={`rotation-contribution-tx-${daoId}`}>
-              Confirmed stablecoin transfer transaction hash
-            </label>
-            <input
-              id={`rotation-contribution-tx-${daoId}`}
-              value={contributionTransactionHash}
-              onChange={(event) => setContributionTransactionHash(event.target.value)}
-              className="w-full rounded border px-2 py-1 font-mono text-xs dark:bg-gray-900"
-              placeholder="0x..."
-            />
-            <Button
-              size="sm"
-              className="w-full"
-              onClick={recordOnChainContribution}
-              disabled={processing || !/^0x[0-9a-fA-F]{64}$/.test(contributionTransactionHash.trim())}
+
+            {status.onChainRotationDetails?.chainId &&
+              walletConnected &&
+              walletChainId !== status.onChainRotationDetails.chainId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  disabled={switchingChain}
+                  onClick={() =>
+                    void switchChainAsync?.({
+                      chainId: status.onChainRotationDetails!.chainId!,
+                    })
+                  }
+                >
+                  {switchingChain
+                    ? 'Switching network...'
+                    : `Switch Wallet to Chain ${status.onChainRotationDetails.chainId}`}
+                </Button>
+              )}
+
+            {status.onChainRotationDetails?.stablecoinAddress &&
+              status.onChainRotationDetails?.chamaTreasuryAddress && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  className="w-full"
+                  onClick={sendAndRecordOnChainContribution}
+                  disabled={processing}
+                >
+                  <Wallet className="w-4 h-4 mr-2" />
+                  {processing
+                    ? 'Signing & verifying...'
+                    : `Pay ${status.onChainRotationDetails.monthlyContribution} ${status.onChainRotationDetails.currency} from Wallet`}
+                </Button>
+              )}
+
+            <button
+              type="button"
+              onClick={() => setShowManualTxInput((prev) => !prev)}
+              className="text-xs text-[#FF7F3F] hover:underline font-medium"
             >
-              {processing ? 'Verifying deposit...' : 'Verify and record contribution'}
-            </Button>
+              {showManualTxInput
+                ? 'Hide manual transaction hash input'
+                : 'Already transferred from another wallet? Submit transaction hash'}
+            </button>
+
+            {(showManualTxInput ||
+              !status.onChainRotationDetails?.stablecoinAddress ||
+              !status.onChainRotationDetails?.chamaTreasuryAddress) && (
+              <div className="space-y-2 pt-1 border-t border-border/50">
+                <label className="block text-xs" htmlFor={`rotation-contribution-tx-${daoId}`}>
+                  Confirmed stablecoin transfer transaction hash
+                </label>
+                <input
+                  id={`rotation-contribution-tx-${daoId}`}
+                  value={contributionTransactionHash}
+                  onChange={(event) => setContributionTransactionHash(event.target.value)}
+                  className="w-full rounded border border-border bg-background px-2 py-1 font-mono text-xs text-foreground"
+                  placeholder="0x..."
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => void recordOnChainContribution()}
+                  disabled={
+                    processing ||
+                    !/^0x[0-9a-fA-F]{64}$/.test(contributionTransactionHash.trim())
+                  }
+                >
+                  {processing ? 'Verifying deposit...' : 'Verify and record contribution'}
+                </Button>
+              </div>
+            )}
           </div>
         )}
 

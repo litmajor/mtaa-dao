@@ -9,10 +9,26 @@ interface TreasuryData {
     amount: number;
     value: number;
     allocation: number;
+    priced?: boolean;
+    valuationNote?: string;
   }>;
   governanceWeight: number;
   monthlyBudget: number;
   spentThisMonth: number;
+  valuationStatus?: 'healthy' | 'degraded' | 'unavailable';
+  valuationIssues?: string[];
+}
+
+function formatUsdCompact(amount: number): string {
+  if (!Number.isFinite(amount)) return '—';
+  if (Math.abs(amount) >= 1_000_000) {
+    return `$${(amount / 1_000_000).toFixed(2)}M`;
+  }
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 2,
+  }).format(amount);
 }
 
 interface TreasuryModeProps {
@@ -39,29 +55,58 @@ export const TreasuryMode: React.FC<TreasuryModeProps> = ({ exchanges }) => {
   });
 
   // No fabricated figures: show zeros until real treasury data arrives.
-  const treasury = treasuryDataFromContract || {
+  const treasury: TreasuryData = treasuryDataFromContract || {
     totalAssets: 0,
-    tokenHoldings: [] as { symbol: string; amount: number; value: number; allocation: number }[],
+    tokenHoldings: [],
     governanceWeight: 0,
     monthlyBudget: 0,
     spentThisMonth: 0,
+    valuationStatus: 'unavailable',
+    valuationIssues: [],
   };
 
   const budgetRemaining = treasury.monthlyBudget - treasury.spentThisMonth;
   const budgetUsage = treasury.monthlyBudget > 0 ? (treasury.spentThisMonth / treasury.monthlyBudget) * 100 : 0;
+  const valuationIssues = treasury.valuationIssues || [];
+  const isValuationDegraded =
+    !error &&
+    (treasury.valuationStatus === 'degraded' ||
+      treasury.valuationStatus === 'unavailable' ||
+      valuationIssues.length > 0);
 
   return (
     <div className="min-h-screen bg-slate-900 text-white">
       {/* Data Loading Indicator */}
       {loading && (
-        <div className="fixed top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-purple-500 animate-pulse" />
+        <div className="fixed top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#FF7F3F] to-amber-500 motion-safe:animate-pulse" />
       )}
 
       {/* Error Alert */}
       {error && (
         <div className="bg-red-900/30 border border-red-500 rounded-lg p-3 m-4 flex items-center gap-2 text-sm">
-          <AlertCircle className="h-4 w-4 text-red-400" />
+          <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
           <span className="text-red-200">Treasury data is unavailable right now. Figures below are not live.</span>
+        </div>
+      )}
+
+      {/* Oracle / Valuation Degraded Alert */}
+      {isValuationDegraded && (
+        <div className="bg-amber-950/60 border border-amber-500/60 rounded-lg p-3 m-4 space-y-1 text-sm">
+          <div className="flex items-center gap-2 font-semibold text-amber-300">
+            <AlertCircle className="h-4 w-4 text-amber-400 shrink-0" />
+            <span>
+              {treasury.valuationStatus === 'unavailable'
+                ? 'On-chain treasury valuation is currently unavailable'
+                : 'Partial treasury valuation: one or more oracle feeds failed quorum or are frozen'}
+            </span>
+          </div>
+          {valuationIssues.length > 0 && (
+            <ul className="list-disc pl-6 text-xs text-amber-200/90 space-y-0.5">
+              {valuationIssues.map((issue, idx) => (
+                <li key={idx}>{issue}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -74,8 +119,8 @@ export const TreasuryMode: React.FC<TreasuryModeProps> = ({ exchanges }) => {
             </h1>
             <div className="text-right">
               <p className="text-slate-400 text-sm">Total Assets</p>
-              <p className="text-3xl font-bold text-green-400">
-                ${(treasury.totalAssets / 1000000).toFixed(1)}M
+              <p className="text-3xl font-bold tabular-nums text-emerald-400">
+                {treasury.valuationStatus === 'unavailable' ? 'Unavailable' : formatUsdCompact(treasury.totalAssets)}
               </p>
               {lastUpdated && (
                 <p className="text-xs text-slate-500 mt-1">
@@ -86,15 +131,15 @@ export const TreasuryMode: React.FC<TreasuryModeProps> = ({ exchanges }) => {
           </div>
 
           {/* Tabs */}
-          <div className="flex gap-2 border-t border-slate-700 pt-4">
+          <div className="flex flex-wrap gap-2 border-t border-slate-700 pt-4">
             {(['portfolio', 'budget', 'governance', 'transfers'] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setSelectedTab(tab)}
-                className={`px-4 py-2 rounded transition-colors ${
+                className={`px-4 py-2 rounded transition-colors font-medium ${
                   selectedTab === tab
-                    ? 'bg-purple-600 text-white'
-                    : 'text-slate-400 hover:text-slate-300'
+                    ? 'bg-[#FF7F3F] text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 {tab === 'portfolio' && '🏦 Portfolio'}
@@ -122,12 +167,12 @@ export const TreasuryMode: React.FC<TreasuryModeProps> = ({ exchanges }) => {
                     {treasury.tokenHoldings.map((holding) => (
                       <div
                         key={holding.symbol}
-                        className={`flex items-center justify-center text-xs font-bold text-white ${
+                        className={`flex items-center justify-center text-xs font-bold ${
                           holding.symbol === 'ETH'
-                            ? 'bg-blue-600'
-                            : holding.symbol === 'USDC'
-                            ? 'bg-green-600'
-                            : 'bg-purple-600'
+                            ? 'bg-sky-600 text-white'
+                            : holding.symbol === 'USDC' || holding.symbol === 'cUSD'
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-[#FF7F3F] text-slate-950'
                         }`}
                         style={{ width: `${holding.allocation}%` }}
                       >
@@ -139,44 +184,66 @@ export const TreasuryMode: React.FC<TreasuryModeProps> = ({ exchanges }) => {
 
                 {/* Holdings Table */}
                 <div className="space-y-3">
-                  {treasury.tokenHoldings.map((holding) => (
-                    <div
-                      key={holding.symbol}
-                      className="bg-slate-700/50 rounded p-4 flex items-center justify-between"
-                    >
-                      <div>
-                        <p className="font-bold text-lg">{holding.symbol}</p>
-                        <p className="text-sm text-slate-400">
-                          {holding.amount.toLocaleString()} tokens
-                        </p>
+                  {treasury.tokenHoldings.length === 0 ? (
+                    <p className="text-sm text-slate-400">No on-chain token holdings reported.</p>
+                  ) : (
+                    treasury.tokenHoldings.map((holding) => (
+                      <div
+                        key={holding.symbol}
+                        className="bg-slate-700/50 rounded p-4 flex items-center justify-between"
+                      >
+                        <div>
+                          <p className="font-bold text-lg">{holding.symbol}</p>
+                          <p className="text-sm text-slate-400 tabular-nums">
+                            {holding.amount.toLocaleString()} tokens
+                          </p>
+                          {holding.priced === false && (
+                            <p className="text-xs text-amber-400 mt-0.5">
+                              {holding.valuationNote || 'Oracle price unavailable'}
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-right">
+                          <p className="font-bold text-lg tabular-nums text-emerald-400">
+                            {holding.priced === false ? 'Unpriced' : formatUsdCompact(holding.value)}
+                          </p>
+                          <p className="text-sm text-slate-400 tabular-nums">{holding.allocation.toFixed(1)}%</p>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <p className="font-bold text-lg text-green-400">
-                          ${(holding.value / 1000000).toFixed(2)}M
-                        </p>
-                        <p className="text-sm text-slate-400">{holding.allocation.toFixed(1)}%</p>
-                      </div>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               </div>
 
-              {/* Rebalancing Recommendations */}
+              {/* Health Alerts */}
               <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
                 <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                  <TrendingUp className="h-5 w-5 text-blue-400" />
-                  Rebalancing Suggestions
+                  <TrendingUp className="h-5 w-5 text-[#FF7F3F]" />
+                  Treasury &amp; Oracle Diagnostics
                 </h3>
                 <div className="space-y-2 text-sm">
-                  <p className="text-slate-300">
-                    ✓ ETH allocation is healthy at 75.8%
-                  </p>
-                  <p className="text-yellow-400">
-                    ⚠ USDC is underallocated - consider increasing stablecoin buffer to 25%
-                  </p>
-                  <p className="text-slate-300">
-                    ✓ DAO token position supports governance weight
-                  </p>
+                  {health?.alerts && health.alerts.length > 0 ? (
+                    health.alerts.map((alertItem, idx) => (
+                      <p
+                        key={idx}
+                        className={
+                          alertItem.severity === 'high'
+                            ? 'text-red-400'
+                            : alertItem.severity === 'medium'
+                            ? 'text-amber-400'
+                            : 'text-slate-300'
+                        }
+                      >
+                        • {alertItem.message}
+                      </p>
+                    ))
+                  ) : (
+                    <p className="text-slate-400">
+                      {treasury.valuationStatus === 'healthy'
+                        ? 'All connected asset oracles and concentration checks are healthy.'
+                        : 'Configure MultiAssetVault & oracle feeds to inspect live concentration alerts.'}
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -185,7 +252,7 @@ export const TreasuryMode: React.FC<TreasuryModeProps> = ({ exchanges }) => {
             <div className="space-y-4">
               <div className="bg-slate-800 rounded-lg border border-slate-700 p-4">
                 <p className="text-slate-400 text-sm">Governance Weight</p>
-                <p className="text-2xl font-bold text-purple-400 mt-2">
+                <p className="text-2xl font-bold tabular-nums text-[#FF7F3F] mt-2">
                   {treasury.governanceWeight.toFixed(1)}%
                 </p>
                 <p className="text-xs text-slate-400 mt-2">
@@ -195,19 +262,21 @@ export const TreasuryMode: React.FC<TreasuryModeProps> = ({ exchanges }) => {
 
               <div className="bg-slate-800 rounded-lg border border-slate-700 p-4">
                 <p className="text-slate-400 text-sm">Market Value</p>
-                <p className="text-2xl font-bold text-green-400 mt-2">
-                  ${(treasury.totalAssets / 1000000).toFixed(1)}M
+                <p className="text-2xl font-bold tabular-nums text-emerald-400 mt-2">
+                  {treasury.valuationStatus === 'unavailable' ? 'Unavailable' : formatUsdCompact(treasury.totalAssets)}
                 </p>
-                <p className="text-xs text-green-400 mt-2">
-                  ↑ 12.5% vs last quarter
+                <p className="text-xs text-slate-400 mt-2">
+                  Status: {treasury.valuationStatus || 'unknown'}
                 </p>
               </div>
 
               <div className="bg-slate-800 rounded-lg border border-slate-700 p-4">
-                <p className="text-slate-400 text-sm">Diversification Score</p>
-                <div className="text-2xl font-bold text-blue-400 mt-2">8.2/10</div>
+                <p className="text-slate-400 text-sm">Health Score</p>
+                <div className="text-2xl font-bold tabular-nums text-sky-400 mt-2">
+                  {health ? `${Math.round(health.score)}/100` : '—'}
+                </div>
                 <p className="text-xs text-slate-400 mt-2">
-                  Well-balanced across assets
+                  Based on live oracle &amp; concentration checks
                 </p>
               </div>
             </div>

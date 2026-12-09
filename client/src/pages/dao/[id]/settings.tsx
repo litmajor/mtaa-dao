@@ -9,6 +9,7 @@ import { authClient } from '@/utils/authClient';
 import { Settings, Activity, Users, Shield, DollarSign, TrendingUp, AlertCircle, Wallet } from 'lucide-react';
 import TreasuryManagement from '@/components/TreasuryManagement';
 import UnifiedMultisigTreasuryFlow from '@/components/treasury/UnifiedMultisigFlow';
+import TimelockGovernancePanel from '@/components/treasury/TimelockGovernancePanel';
 import styles from './settings.module.css';
 
 interface DAOSettings {
@@ -644,9 +645,10 @@ export default function DAOSettingsPage() {
           </Card>
         </TabsContent>
 
-        {/* Treasury Management - PHASE 2 */}
+        {/* Treasury Management - PHASE 2 & PHASE 5 */}
         <TabsContent value="treasury" className="space-y-6">
           {daoId && <UnifiedMultisigTreasuryFlow daoId={daoId} />}
+          {daoId && <TimelockGovernancePanel daoId={daoId} />}
           <TreasuryManagement daoId={daoId!} userRole={userRole} />
         </TabsContent>
       </Tabs>
