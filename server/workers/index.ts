@@ -16,6 +16,7 @@ import { recoverPendingDeployments } from '../services/treasuryDeploymentService
 import { refreshOpenActions } from '../services/treasurySignerService';
 import { refreshOpenWithdrawals } from '../services/treasuryWithdrawalService';
 import { refreshOpenActivations } from '../services/treasuryActivationService';
+import { refreshSignerChanges } from '../services/treasurySignerChangeService';
 import { logger } from '../utils/logger';
 
 /**
@@ -78,6 +79,13 @@ export async function initializeWorkers(): Promise<void> {
       const syncActivations = () => refreshOpenActivations().catch((err) =>
         logger.error('[Workers] Activation sync failed:', err));
       setInterval(syncActivations, 30_000).unref();
+      const syncSignerChanges = () => refreshSignerChanges().catch((err) =>
+        logger.error('[Workers] Signer change sync failed:', err));
+      setInterval(syncSignerChanges, 30_000).unref();
+      // Signers can change the set without the platform; look for that every 10 minutes.
+      const checkSignerDrift = () => refreshSignerChanges({ drift: true }).catch((err) =>
+        logger.error('[Workers] Signer drift check failed:', err));
+      setInterval(checkSignerDrift, 600_000).unref();
       logger.info('[Workers] Treasury deployment recovery scheduled');
     }
 

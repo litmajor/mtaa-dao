@@ -325,7 +325,7 @@ describe.skipIf(!solc || !ganache)('ChamaTreasury v2', () => {
     });
 
     test('a removed signer no longer counts: their earlier approval cannot carry a proposal', async () => {
-      const t = await newTreasury({ signers: [1, 2, 3, 4], threshold: 3 });
+      const t = await newTreasury({ signers: [1, 2, 3, 4, 5], threshold: 3 });
       const id = await propose(t, A());
       await (await as(t, D()).confirmProposal(id)).wait(); // A + D = 2 of 3
       await runAdmin(t, AdminAction.REMOVE_SIGNER, addr[4]);
@@ -355,10 +355,25 @@ describe.skipIf(!solc || !ganache)('ChamaTreasury v2', () => {
       const t = await newTreasury();
       await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_THRESHOLD, Z, Z, 1, 0, 0, ''), 'InvalidThreshold');
       await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_THRESHOLD, Z, Z, 4, 0, 0, ''), 'InvalidThreshold');
+      // equal to the signer count is refused too: one lost wallet would freeze the treasury
+      await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_THRESHOLD, Z, Z, 3, 0, 0, ''), 'InvalidThreshold');
       await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_TIMELOCKS, Z, Z, 0, 0, DAY, ''), 'InvalidDelay');
       await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_TIMELOCKS, Z, Z, 0, HOUR, 31 * DAY, ''), 'InvalidDelay');
-      await runAdmin(t, AdminAction.SET_THRESHOLD, Z, Z, 3n);
-      expect(await t.requiredSignatures()).toBe(3n);
+      const four = await newTreasury({ signers: [1, 2, 3, 4] });
+      await runAdmin(four, AdminAction.SET_THRESHOLD, Z, Z, 3n);
+      expect(await four.requiredSignatures()).toBe(3n);
+      const id = await propose(four, A());
+      expect((await four.getProposalMeta(id)).required).toBe(3n);
+    });
+
+    test('a threshold equal to the signer count is refused at creation and by removals', async () => {
+      await expect(newTreasury({ signers: [1, 2, 3], threshold: 3 })).rejects.toBeTruthy();
+      const t = await newTreasury({ signers: [1, 2, 3, 4], threshold: 3 });
+      // removing one would leave 3 signers with a threshold of 3
+      await revertsWith(sc(t, A()).proposeAdmin(AdminAction.REMOVE_SIGNER, addr[4], Z, 0, 0, 0, ''), 'InvalidThreshold');
+      // adding a signer is always allowed, so a group can widen its safety margin
+      await runAdmin(t, AdminAction.ADD_SIGNER, addr[5], Z, 0n, 0n, 0n, 'Eve');
+      expect((await t.getSigners()).length).toBe(5);
       const id = await propose(t, A());
       expect((await t.getProposalMeta(id)).required).toBe(3n);
     });

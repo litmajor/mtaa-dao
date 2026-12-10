@@ -327,6 +327,11 @@ export async function runDeployment(
       await setFailed(row.id, 'deployment record has no expected signers or threshold');
       return { status: 'failed', reason: 'missing expectation' };
     }
+    if (threshold >= signers.length) {
+      // The contract refuses this too: one lost wallet would freeze the treasury.
+      await setFailed(row.id, `threshold ${threshold} needs more than ${signers.length} signers: add a signer or lower the threshold`);
+      return { status: 'failed', reason: 'threshold not below signer count' };
+    }
     const timelockConfig = (row.postDeployConfig as PostDeployConfig | null)?.timelockConfig ?? null;
     const expected: ReadBackExpectation = {
       chainId: row.chainId,

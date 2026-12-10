@@ -22,6 +22,7 @@ import vaultsRouter from './vaults';
 import onchainRouter from './onchain';
 import settlementsRouter from './settlements';
 import activationRouter from './activation';
+import signersRouter from './signers';
 
 const router = express.Router({ mergeParams: true });
 
@@ -52,6 +53,7 @@ router.use('/vaults', vaultsRouter);
 router.use('/onchain', onchainRouter);
 router.use('/settlements', settlementsRouter);
 router.use('/activation', activationRouter);
+router.use('/signers', signersRouter);
 
 /**
  * Health check endpoint (unprotected within DAO context)

@@ -506,6 +506,12 @@ export async function daoDeployHandler(req: Request, res: Response) {
     } else if (!factoryConfigured) {
       logger.warn('CHAMA_FACTORY_CONTRACT_ADDRESS not set: DAO uses application-level approvals until a factory is configured.');
     }
+    // The contract refuses a threshold equal to the signer count (one lost wallet would freeze it).
+    // A group that asked for N-of-N is deployed as (N-1)-of-N, and can add signers later.
+    const deployThreshold = wantOnchain ? Math.max(2, Math.min(requiredSignatures, signerUsers.length - 1)) : requiredSignatures;
+    if (wantOnchain && deployThreshold < requiredSignatures) {
+      logger.warn(`DAO ${daoId}: threshold lowered from ${requiredSignatures} to ${deployThreshold} so it stays below the signer count (${signerUsers.length}).`);
+    }
     const expectedSigners = signerWallets.map((address, i) => ({
       address: ethers.getAddress(address),
       name: i === 0 ? 'Founder' : `Elder ${i}`,
@@ -677,7 +683,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
         address: null,
         status: wantOnchain ? 'deployment_pending' : 'not_deployed',
         controlType: 'application_approval',
-        requiredSignatures,
+        requiredSignatures: deployThreshold,
         totalSigners: signers.length,
         legacyMultisigWalletId: multisig.id,
         expectedSigners: wantOnchain ? expectedSigners : null,
