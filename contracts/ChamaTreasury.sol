@@ -329,7 +329,8 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     function initialize(InitParams calldata p) external initializer {
         uint256 n = p.signers.length;
         if (n < MIN_SIGNERS || n > MAX_SIGNERS) revert InvalidSignerCount();
-        if (p.threshold < MIN_THRESHOLD || p.threshold > n) revert InvalidThreshold();
+        // The threshold must leave room for one unavailable signer, or one lost wallet freezes the funds.
+        if (p.threshold < MIN_THRESHOLD || p.threshold > n - 1) revert InvalidThreshold();
         if (p.stablecoin == address(0) || p.registry == address(0)) revert ZeroAddress();
         if (p.signerNames.length != n) revert NamesLengthMismatch();
         _checkDelays(p.smallTransferDelay, p.largeTransferDelay);
@@ -571,13 +572,13 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         } else if (action == AdminAction.REMOVE_SIGNER) {
             if (!isSigner[target]) revert NotSigner();
             if (n - 1 < MIN_SIGNERS) revert InvalidSignerCount();
-            if (requiredSignatures > n - 1) revert InvalidThreshold();
+            if (requiredSignatures > n - 2) revert InvalidThreshold(); // keep one signer of slack
         } else if (action == AdminAction.SWAP_SIGNER) {
             if (!isSigner[target]) revert NotSigner();
             if (target2 == address(0)) revert ZeroAddress();
             if (isSigner[target2]) revert AlreadySigner();
         } else if (action == AdminAction.SET_THRESHOLD) {
-            if (a < MIN_THRESHOLD || a > n) revert InvalidThreshold();
+            if (a < MIN_THRESHOLD || a > n - 1) revert InvalidThreshold();
         } else if (action == AdminAction.SET_TIMELOCKS) {
             _checkDelays(b, c); // the small limit has no bounds of its own
         } else if (action == AdminAction.ACTIVATE_LIVE) {

@@ -343,8 +343,8 @@ describe.skipIf(!solc || !ganache)('going live on the real contract (local chain
   test('an unrelated admin proposal with a similar text is never linked to the activation', async () => {
     const d = await ledgerDao();
     const act = await requestActivation({ daoId: d.daoId, userId: d.officers[1], governanceProposalId: await seedVote(d.daoId, d.founder) }, ac());
-    // A signer proposes a different admin action (change the threshold) under the activation's text.
-    await signerSends(d, 0, 'proposeAdmin', { action: 3, a: 3, text: `mtaadao:activation:${act.id}` });
+    // A signer proposes a different admin action (a pause) under the activation's text.
+    await signerSends(d, 0, 'proposeAdmin', { action: 6, a: 3600, text: `mtaadao:activation:${act.id}` });
     await refreshOpenActivations({ daoId: d.daoId, chain: ac() });
     expect((await actRow(act.id)).status).toBe('requested');
     expect((await actRow(act.id)).onchainProposalId).toBeNull();

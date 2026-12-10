@@ -5623,3 +5623,37 @@ export const treasuryActivations = pgTable("treasury_activations", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
   activatedAt: timestamp("activated_at"),
 });
+
+export type TreasurySignerChangeKind = 'swap' | 'add' | 'remove' | 'threshold';
+export type TreasurySignerChangeStatus = 'requested' | 'proposed' | 'executed' | 'cancelled' | 'expired' | 'stale' | 'reconciliation_required';
+export const treasurySignerChanges = pgTable("treasury_signer_changes", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  daoId: uuid("dao_id").notNull().references(() => daos.id, { onDelete: "cascade" }),
+  kind: text("kind").$type<TreasurySignerChangeKind>().notNull(),
+  reason: text("reason").notNull(),
+  status: text("status").$type<TreasurySignerChangeStatus>().notNull(),
+  requestedBy: text("requested_by"),
+  governanceProposalId: uuid("governance_proposal_id").references(() => proposals.id),
+  treasuryAddress: text("treasury_address").notNull(),
+  chainId: integer("chain_id").notNull(),
+  oldAddress: text("old_address"),
+  newAddress: text("new_address"),
+  newUserId: text("new_user_id"),
+  signerName: text("signer_name"),
+  newThreshold: integer("new_threshold"),
+  signersBefore: jsonb("signers_before").$type<string[]>().notNull().default([]),
+  thresholdBefore: integer("threshold_before").notNull(),
+  signersAfter: jsonb("signers_after").$type<string[] | null>(),
+  thresholdAfter: integer("threshold_after"),
+  impact: jsonb("impact").$type<Record<string, unknown>>().notNull().default({}),
+  onchainProposalId: text("onchain_proposal_id"),
+  proposalTxHash: text("proposal_tx_hash"),
+  proposalBlock: bigint("proposal_block", { mode: "number" }),
+  executionTxHash: text("execution_tx_hash"),
+  executionBlock: bigint("execution_block", { mode: "number" }),
+  executedOutsidePlatform: boolean("executed_outside_platform").notNull().default(false),
+  failureReason: text("failure_reason"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  executedAt: timestamp("executed_at"),
+});
