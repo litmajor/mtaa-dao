@@ -25,6 +25,7 @@ import {
   daos,
   proposalExecutionQueue,
   proposals,
+  treasuryActivations,
   treasuryOnchainActions,
   treasuryWithdrawals,
   users,
@@ -60,6 +61,7 @@ const MAX_FEE_BPS = 100n; // the treasury caps its fee at 1%
 // Chain reads
 
 export interface ChainProposal {
+  kind: number; // 0 withdrawal, 1 admin
   status: number; // 0 pending, 1 approved, 2 executed, 3 cancelled
   confirmations: number;
   required: number;
@@ -112,6 +114,7 @@ export function createEthersWithdrawalChain(): WithdrawalChain {
       try {
         const [pr, meta] = await Promise.all([k.getFunction('getProposal')(id), k.getFunction('getProposalMeta')(id)]);
         return {
+          kind: Number(meta.kind),
           status: Number(pr.status),
           confirmations: Number(pr.confirmations),
           required: Number(meta.required),
@@ -234,16 +237,23 @@ export async function createWithdrawal(
     idempotencyKey: `withdrawal:${input.proposalId}`,
     actor: input.createdBy,
   });
-  if (op.status === 'initiated') {
-    await financialOperationService.transitionOperation(op.id, 'authorized', {
-      actor: input.createdBy,
-      details: { proposalId: input.proposalId, mode },
-    });
-    await financialOperationService.transitionOperation(op.id, 'settlement_pending', {
-      actor: input.createdBy,
-      details: { proposalId: input.proposalId, mode },
-    });
-  }
+  // Two requests for the same proposal share one operation. If the other one moves it first, that is fine.
+  const ORDER = ['initiated', 'awaiting_authorization', 'authorized', 'settlement_pending'];
+  const advanceTo = async (target: 'authorized' | 'settlement_pending') => {
+    const current = await financialOperationService.getOperation(op.id);
+    if (ORDER.indexOf(current.status) >= ORDER.indexOf(target)) return;
+    try {
+      await financialOperationService.transitionOperation(op.id, target, {
+        actor: input.createdBy,
+        details: { proposalId: input.proposalId, mode },
+      });
+    } catch (err) {
+      const after = await financialOperationService.getOperation(op.id);
+      if (ORDER.indexOf(after.status) < ORDER.indexOf(target)) throw err;
+    }
+  };
+  await advanceTo('authorized');
+  await advanceTo('settlement_pending');
 
   const [row] = await db
     .insert(treasuryWithdrawals)
@@ -304,6 +314,14 @@ export async function settleLedger(
   if (w.settlementMode !== 'ledger') {
     throw new WithdrawalError(409, 'This withdrawal settles on chain and cannot be settled in the ledger.', 'WRONG_MODE');
   }
+  const [live] = await db
+    .select({ id: treasuryActivations.id })
+    .from(treasuryActivations)
+    .where(and(eq(treasuryActivations.daoId, w.daoId), eq(treasuryActivations.status, 'activated')))
+    .limit(1);
+  if (live && w.state !== 'settled') {
+    throw new WithdrawalError(409, 'This DAO\'s treasury is live; payouts settle on chain, not in the ledger.', 'LIVE_ACTIVATED');
+  }
   if (w.state === 'settled') {
     // Retrying with the same evidence is fine; different evidence is not.
     if (w.evidenceReference === ref) return w;
@@ -350,6 +368,19 @@ export async function settleLedger(
 // ---------------------------------------------------------------------------
 // Accounting: safe to repeat
 
+const OP_ORDER = ['settlement_pending', 'settled', 'accounting_pending', 'completed'];
+/** Move an operation forward; if a concurrent run already got it there or further, carry on. */
+async function advanceOperation(operationId: string, target: string, actor: string, details?: Record<string, unknown>) {
+  const current = await financialOperationService.getOperation(operationId);
+  if (OP_ORDER.indexOf(current.status) >= OP_ORDER.indexOf(target)) return;
+  try {
+    await financialOperationService.transitionOperation(operationId, target as any, { actor, ...(details ? { details } : {}) });
+  } catch (err) {
+    const after = await financialOperationService.getOperation(operationId);
+    if (OP_ORDER.indexOf(after.status) < OP_ORDER.indexOf(target)) throw err;
+  }
+}
+
 export async function finalizeAccounting(id: string): Promise<void> {
   const w = await load(id);
   if (!['settled', 'reconciled'].includes(w.state) || w.accountedAt || !w.operationId) return;
@@ -358,13 +389,7 @@ export async function finalizeAccounting(id: string): Promise<void> {
   const evidenceReference = w.settlementMode === 'onchain' ? `${w.chainId}:${w.executionTxHash}` : w.evidenceReference;
   const actor = w.settledBy || 'system';
 
-  let op = await financialOperationService.getOperation(w.operationId);
-  if (op.status === 'settlement_pending') {
-    op = await financialOperationService.transitionOperation(op.id, 'settled', {
-      actor,
-      details: { evidenceType, evidenceReference },
-    });
-  }
+  await advanceOperation(w.operationId, 'settled', actor, { evidenceType, evidenceReference });
 
   const [vault] = await db.select({ id: vaults.id }).from(vaults).where(eq(vaults.daoId, w.daoId)).limit(1);
   if (!vault) throw new WithdrawalError(500, 'DAO has no vault record to account against', 'NO_VAULT');
@@ -377,17 +402,21 @@ export async function finalizeAccounting(id: string): Promise<void> {
     accountingUser = d?.founderId ?? null;
   }
   if (!accountingUser) throw new WithdrawalError(500, 'No user to account the withdrawal against', 'NO_USER');
-  let [vt] = await db
-    .select({ id: vaultTransactions.id })
-    .from(vaultTransactions)
-    .where(sql`${vaultTransactions.metadata}->>'withdrawalId' = ${w.id}`)
-    .limit(1);
-  if (!vt) {
-    [vt] = await db
+  // One booking per withdrawal, even when several workers finish it at the same moment: the lock
+  // makes the check and the insert one step.
+  const vt = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'withdrawal-booking:' + w.id}, 0))`);
+    const [existing] = await tx
+      .select({ id: vaultTransactions.id })
+      .from(vaultTransactions)
+      .where(sql`${vaultTransactions.metadata}->>'withdrawalId' = ${w.id}`)
+      .limit(1);
+    if (existing) return existing;
+    const [created] = await tx
       .insert(vaultTransactions)
       .values({
         vaultId: vault.id,
-        userId: accountingUser,
+        userId: accountingUser!,
         transactionType: 'withdrawal',
         tokenSymbol: w.currency,
         amount: String(w.amount),
@@ -398,17 +427,14 @@ export async function finalizeAccounting(id: string): Promise<void> {
         metadata: { withdrawalId: w.id, proposalId: w.proposalId, mode: w.settlementMode, evidenceReference, recipient: w.recipient },
       } as any)
       .returning({ id: vaultTransactions.id });
-  }
+    return created;
+  });
 
-  if (op.status === 'settled') {
-    op = await financialOperationService.transitionOperation(op.id, 'accounting_pending', { actor });
-  }
-  if (op.status === 'accounting_pending') {
-    await financialOperationService.linkRecord(op.id, 'vault_transaction', vt.id, actor).catch(() => undefined);
-    await financialOperationService.linkRecord(op.id, 'proposal', w.proposalId, actor).catch(() => undefined);
-    if (hash) await financialOperationService.linkRecord(op.id, 'blockchain_transaction', `${w.chainId}:${hash}`, actor).catch(() => undefined);
-    await financialOperationService.transitionOperation(op.id, 'completed', { actor });
-  }
+  await advanceOperation(w.operationId, 'accounting_pending', actor);
+  await financialOperationService.linkRecord(w.operationId, 'vault_transaction', vt.id, actor).catch(() => undefined);
+  await financialOperationService.linkRecord(w.operationId, 'proposal', w.proposalId, actor).catch(() => undefined);
+  if (hash) await financialOperationService.linkRecord(w.operationId, 'blockchain_transaction', `${w.chainId}:${hash}`, actor).catch(() => undefined);
+  await advanceOperation(w.operationId, 'completed', actor);
 
   // The internal proposal becomes executed only now that the money is settled.
   const now = new Date();

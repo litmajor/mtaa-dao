@@ -5598,3 +5598,28 @@ export const treasuryWithdrawals = pgTable("treasury_withdrawals", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
+
+
+// A one-way switch of a treasury from ledger mode to live mode, with the vote and chain proposal behind it.
+export type TreasuryActivationStatus = 'requested' | 'proposed' | 'activated' | 'cancelled' | 'failed';
+export const treasuryActivations = pgTable("treasury_activations", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  daoId: uuid("dao_id").notNull().references(() => daos.id, { onDelete: "cascade" }),
+  status: text("status").$type<TreasuryActivationStatus>().notNull(),
+  requestedBy: text("requested_by").notNull(),
+  governanceProposalId: uuid("governance_proposal_id").notNull().references(() => proposals.id),
+  treasuryAddress: text("treasury_address").notNull(),
+  chainId: integer("chain_id").notNull(),
+  onchainProposalId: text("onchain_proposal_id"),
+  proposalTxHash: text("proposal_tx_hash"),
+  proposalBlock: bigint("proposal_block", { mode: "number" }),
+  activationTxHash: text("activation_tx_hash"),
+  activationBlock: bigint("activation_block", { mode: "number" }),
+  activatedOutsidePlatform: boolean("activated_outside_platform").notNull().default(false),
+  readiness: jsonb("readiness").$type<Record<string, unknown>>().notNull().default({}),
+  ledgerBalanceSnapshot: text("ledger_balance_snapshot"),
+  failureReason: text("failure_reason"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  activatedAt: timestamp("activated_at"),
+});

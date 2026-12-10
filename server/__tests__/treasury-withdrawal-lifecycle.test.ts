@@ -246,6 +246,21 @@ describe('ledger mode, end to end', () => {
     expect(p.status).toBe('executed');
   });
 
+  test('the accounting step run by several workers at once books the payout once and does not fail', async () => {
+    const s = await seedDao();
+    const { proposalId } = await seedApprovedProposal(s.daoId, s.founder);
+    const w = await createWithdrawal({ daoId: s.daoId, proposalId, recipient: 'r', amount: '12', currency: 'cUSD', createdBy: s.founder }, noChain);
+    await db.update(treasuryWithdrawals).set({
+      state: 'settled', evidenceType: 'manual', evidenceReference: 'CONC-1', settledBy: s.founder, settledAt: new Date(),
+    }).where(eq(treasuryWithdrawals.id, w.id));
+    const results = await Promise.allSettled([finalizeAccounting(w.id), finalizeAccounting(w.id), finalizeAccounting(w.id), finalizeAccounting(w.id)]);
+    expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+    const vts = await db.select().from(vaultTransactions).where(sql`${vaultTransactions.metadata}->>'withdrawalId' = ${w.id}`);
+    expect(vts).toHaveLength(1);
+    const [op] = await db.select().from(financialOperations).where(eq(financialOperations.id, w.operationId!));
+    expect(op.status).toBe('completed');
+  });
+
   test('a deployed treasury that is still in ledger-only mode uses the ledger path', async () => {
     const s = await seedDao({ deployment: { chainId: 42220, address: ethers.getAddress(wallet()) } });
     const { proposalId } = await seedApprovedProposal(s.daoId, s.founder);
