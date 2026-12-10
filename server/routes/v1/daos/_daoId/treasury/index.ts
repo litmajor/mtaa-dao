@@ -21,6 +21,7 @@ import multisigRouter from './multisig-unified';
 import vaultsRouter from './vaults';
 import onchainRouter from './onchain';
 import settlementsRouter from './settlements';
+import activationRouter from './activation';
 
 const router = express.Router({ mergeParams: true });
 
@@ -50,6 +51,7 @@ router.use('/multisig', multisigRouter);
 router.use('/vaults', vaultsRouter);
 router.use('/onchain', onchainRouter);
 router.use('/settlements', settlementsRouter);
+router.use('/activation', activationRouter);
 
 /**
  * Health check endpoint (unprotected within DAO context)

@@ -15,6 +15,7 @@ import {
 import { recoverPendingDeployments } from '../services/treasuryDeploymentService';
 import { refreshOpenActions } from '../services/treasurySignerService';
 import { refreshOpenWithdrawals } from '../services/treasuryWithdrawalService';
+import { refreshOpenActivations } from '../services/treasuryActivationService';
 import { logger } from '../utils/logger';
 
 /**
@@ -74,6 +75,9 @@ export async function initializeWorkers(): Promise<void> {
       const reconcileWithdrawals = () => refreshOpenWithdrawals().catch((err) =>
         logger.error('[Workers] Withdrawal reconciliation failed:', err));
       setInterval(reconcileWithdrawals, 30_000).unref();
+      const syncActivations = () => refreshOpenActivations().catch((err) =>
+        logger.error('[Workers] Activation sync failed:', err));
+      setInterval(syncActivations, 30_000).unref();
       logger.info('[Workers] Treasury deployment recovery scheduled');
     }
 
