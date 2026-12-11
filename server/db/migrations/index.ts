@@ -108,6 +108,7 @@ import { migrateWalletVerificationAndFounderAdmin } from './069-wallet-verificat
 import { migrateTreasuryWithdrawals } from './070-treasury-withdrawals';
 import { migrateTreasuryActivations } from './071-treasury-activations';
 import { migrateTreasurySignerChanges } from './072-treasury-signer-changes';
+import { migratePayoutConfirmation } from './073-payout-confirmation';
 
 export interface MigrationResult {
   success: boolean;
@@ -529,6 +530,7 @@ export async function runAllMigrations(): Promise<MigrationResult> {
     try {
       await migrateTreasuryActivations();
       await migrateTreasurySignerChanges();
+      await migratePayoutConfirmation();
     } catch (err: any) {
       errors.push(`Treasury activations migration failed: ${err.message}`);
       throw err;

@@ -8,6 +8,11 @@ vi.mock('../db', () => ({
     transaction: vi.fn(),
   },
 }));
+// The rail guard has its own tests (settlement-interface.test.ts); here it is always open.
+vi.mock('../services/settlementService', () => ({
+  assertLedgerAllowed: vi.fn(async () => undefined),
+  SettlementError: class SettlementError extends Error { status = 409; code = 'LIVE_ACTIVATED'; },
+}));
 vi.mock('../services/rules-integration', () => ({
   evaluateRotationRules: vi.fn().mockResolvedValue({ approved: true, results: [] }),
   formatRuleRejectionMessage: vi.fn(),
