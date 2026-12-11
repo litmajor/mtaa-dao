@@ -218,10 +218,22 @@ export interface Disbursement {
   evidence: string | null;
   confirmation: 'confirmed' | 'pending' | 'disputed' | 'not_required';
   attention: 'disputed' | 'unconfirmed_too_long' | null;
+  /** Whether the person asking may confirm or dispute this payout, and in what capacity. */
+  viewer: { canConfirm: boolean; as: 'recipient' | 'second_officer' | null };
   at: Date;
 }
 
-export async function listDisbursements(daoId: string, now = new Date()): Promise<Disbursement[]> {
+async function viewerMayClose(w: WithdrawalRow, confirmation: Disbursement['confirmation'], viewerUserId?: string): Promise<Disbursement['viewer']> {
+  const none = { canConfirm: false, as: null } as const;
+  if (!viewerUserId || w.settlementMode !== 'ledger' || w.state !== 'settled' || !['pending', 'disputed'].includes(confirmation)) return none;
+  try {
+    return { canConfirm: true, as: await whoMayClose(w, viewerUserId) };
+  } catch {
+    return none;
+  }
+}
+
+export async function listDisbursements(daoId: string, now = new Date(), viewerUserId?: string): Promise<Disbursement[]> {
   const stale = new Date(now.getTime() - CONFIRM_AFTER_DAYS * 86_400_000);
   const withdrawals = await db.select().from(treasuryWithdrawals).where(eq(treasuryWithdrawals.daoId, daoId)).orderBy(desc(treasuryWithdrawals.createdAt)).limit(100);
   const cycles = await db
@@ -239,6 +251,7 @@ export async function listDisbursements(daoId: string, now = new Date()): Promis
       source: 'proposal', id: w.id, mode: w.settlementMode as 'ledger' | 'onchain', state: w.state, recipient: w.recipient,
       amount: String(w.amount), currency: w.currency, evidence: w.evidenceReference ?? w.executionTxHash ?? null, confirmation,
       attention: confirmation === 'disputed' ? 'disputed' : confirmation === 'pending' && w.settledAt && w.settledAt < stale ? 'unconfirmed_too_long' : null,
+      viewer: await viewerMayClose(w, confirmation, viewerUserId),
       at: w.createdAt,
     });
   }
@@ -249,6 +262,7 @@ export async function listDisbursements(daoId: string, now = new Date()): Promis
       source: 'rotation_cycle', id: c.id, mode: c.status === 'pending_on_chain_confirmation' ? 'onchain' : 'ledger', state: String(c.status),
       recipient: c.recipientUserId, amount: String(c.amountDistributed ?? '0'), currency: 'KES', evidence: c.paymentReference ?? null, confirmation,
       attention: confirmation === 'disputed' ? 'disputed' : confirmation === 'pending' && c.distributedAt && c.distributedAt < stale ? 'unconfirmed_too_long' : null,
+      viewer: { canConfirm: !!viewerUserId && paid && !c.recipientConfirmedAt && c.recipientUserId === viewerUserId, as: !!viewerUserId && c.recipientUserId === viewerUserId ? 'recipient' : null },
       at: c.createdAt as Date,
     });
   }

@@ -6,13 +6,18 @@ import { DaoTreasuryOverview } from "@/components/dao_treasury_overview";
 import UnifiedMultisigTreasuryFlow from "@/components/treasury/UnifiedMultisigFlow";
 import WithdrawalSettlementsPanel from "@/components/treasury/WithdrawalSettlementsPanel";
 import TimelockGovernancePanel from "@/components/treasury/TimelockGovernancePanel";
+import GoLivePanel from "@/components/treasury/GoLivePanel";
+import SignerManagementPanel from "@/components/treasury/SignerManagementPanel";
+import PayoutConfirmationPanel, { PayoutConfirmationBanner } from "@/components/treasury/PayoutConfirmationPanel";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-type TreasuryTab = "overview" | "settlements" | "multisig";
+type TreasuryTab = "overview" | "settlements" | "multisig" | "golive" | "signers";
 
 function resolveTabFromHash(hash: string): TreasuryTab {
   if (hash === "#settlements") return "settlements";
   if (hash === "#multisig" || hash === "#timelocks") return "multisig";
+  if (hash === "#golive") return "golive";
+  if (hash === "#signers") return "signers";
   return "overview";
 }
 
@@ -22,6 +27,7 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
     resolveTabFromHash(location.hash)
   );
   const [multisigRefreshKey, setMultisigRefreshKey] = useState(0);
+  const refreshAll = () => setMultisigRefreshKey((k) => k + 1);
 
   useEffect(() => {
     const targetTab = resolveTabFromHash(location.hash);
@@ -42,6 +48,14 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
         </p>
       </div>
 
+      {daoId && (
+        <PayoutConfirmationBanner
+          key={`banner-${multisigRefreshKey}`}
+          daoId={daoId}
+          onOpen={() => setActiveTab("settlements")}
+        />
+      )}
+
       {daoId ? (
         <Tabs
           value={activeTab}
@@ -52,6 +66,8 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
             <TabsTrigger value="overview">Overview &amp; Rotation</TabsTrigger>
             <TabsTrigger value="settlements">Withdrawal Settlements</TabsTrigger>
             <TabsTrigger value="multisig">Multisig &amp; Timelocks</TabsTrigger>
+            <TabsTrigger value="golive">Go Live</TabsTrigger>
+            <TabsTrigger value="signers">Signers</TabsTrigger>
           </TabsList>
 
           <TabsContent value="overview" className="space-y-6">
@@ -62,7 +78,12 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
             <WithdrawalSettlementsPanel
               daoId={daoId}
               onJumpToMultisig={() => setActiveTab("multisig")}
-              onSettlementChanged={() => setMultisigRefreshKey((k) => k + 1)}
+              onSettlementChanged={refreshAll}
+            />
+            <PayoutConfirmationPanel
+              key={`payouts-${multisigRefreshKey}`}
+              daoId={daoId}
+              onChanged={refreshAll}
             />
           </TabsContent>
 
@@ -77,6 +98,14 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
               daoId={daoId}
               onProposalSubmitted={() => setMultisigRefreshKey((k) => k + 1)}
             />
+          </TabsContent>
+
+          <TabsContent value="golive" className="space-y-6">
+            <GoLivePanel daoId={daoId} onChanged={refreshAll} />
+          </TabsContent>
+
+          <TabsContent value="signers" className="space-y-6">
+            <SignerManagementPanel daoId={daoId} onChanged={refreshAll} />
           </TabsContent>
         </Tabs>
       ) : (
