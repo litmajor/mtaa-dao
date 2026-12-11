@@ -35,7 +35,7 @@ export default function AdvancedSearchPage() {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pagination, setPagination] = useState({ limit: 20, offset: 0, total: 0 });
+  const [pagination, setPagination] = useState<{ limit: number; offset: number; total: number; pages?: number }>({ limit: 20, offset: 0, total: 0, pages: 0 });
   const [expandedResult, setExpandedResult] = useState<string | null>(null);
 
   const performSearch = async () => {
@@ -279,7 +279,7 @@ export default function AdvancedSearchPage() {
             </div>
 
             {/* Pagination */}
-            {pagination.pages > 1 && (
+            {(pagination.pages ?? 0) > 1 && (
               <div className={styles.pagination}>
                 <button
                   onClick={() => setPagination({ ...pagination, offset: Math.max(0, pagination.offset - pagination.limit) })}
@@ -288,7 +288,7 @@ export default function AdvancedSearchPage() {
                   ← Previous
                 </button>
                 <span className={styles.pageInfo}>
-                  Page {Math.floor(pagination.offset / pagination.limit) + 1} of {pagination.pages}
+                  Page {Math.floor(pagination.offset / pagination.limit) + 1} of {pagination.pages ?? 1}
                 </span>
                 <button
                   onClick={() => setPagination({ ...pagination, offset: pagination.offset + pagination.limit })}

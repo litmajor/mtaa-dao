@@ -176,8 +176,6 @@ export default function TreasuryManagement({ daoId, userRole }: TreasuryManageme
 
       // Prefer on-device wallet signing when available
       if (walletConnected && typeof window !== 'undefined' && (window as any).ethereum) {
-        const { BrowserProvider } = await import('ethers');
-        const provider = new BrowserProvider((window as any).ethereum as any);
         const message = `MtaaDAO Multisig Approval\napprovalId:${approvalId}\ndaoId:${daoId}\napprover:${walletAddress}\ntimestamp:${Date.now()}`;
         const signature = await (window as any).ethereum.request({
           method: 'personal_sign',

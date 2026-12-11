@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import ConfirmDialog from '../../src/components/ConfirmDialog';
 import { Helmet } from 'react-helmet-async';
 import { useNavigate, useParams } from 'react-router-dom';
-import { useAuth } from '../../src/pages/hooks/useAuth';
+import { useAuth } from '../../src/hooks/useAuth';
 import styles from './voting.module.css';
 
 interface VotingConfig {

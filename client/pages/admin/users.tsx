@@ -4,7 +4,7 @@ import AdminTable from '../../components/admin/AdminTable';
 import { Search, Plus } from 'lucide-react';
 import styles from './users.module.css';
 
-interface User {
+type User = {
   id: string;
   email: string;
   firstName: string;
@@ -14,7 +14,7 @@ interface User {
   isBanned: boolean;
   createdAt: string;
   lastLoginAt: string;
-}
+};
 
 const AdminUsers: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);

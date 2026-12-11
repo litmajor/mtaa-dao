@@ -34,67 +34,90 @@ export default defineConfig({
         main: path.resolve(__dirname, "client/index.html"),
       },
       output: {
-        manualChunks: (id) => {
-          if (!id.includes('node_modules')) return undefined;
+        strictExecutionOrder: true,
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            // ─── Framework core (highest priority so library chunks never pull React/ReactDOM in) ───
+            {
+              name: 'react-core',
+              test: /[\\/]node_modules[\\/](react|react-dom|react-is|react-router|react-router-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
 
-          // ─── NEVER bundle these entirely ───
-          // Viem is 500KB+ — must be tree-shaken at import level
-          if (id.includes('viem') && !id.includes('viem/chains')) {
-            return 'web3-core';
-          }
-          // Only bundle chains you actually use
-          if (id.includes('viem/chains')) {
-            return 'web3-chains';
-          }
+            // ─── Web3 (split lazy account/chain subpaths before core viem) ───
+            {
+              name: 'web3-accounts',
+              test: /[\\/]node_modules[\\/](viem[\\/]_esm[\\/]accounts|@scure[\\/](bip39|bip32)|scrypt-js)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'web3-chains',
+              test: /[\\/]node_modules[\\/]viem[\\/]_esm[\\/]chains[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'web3-react',
+              test: /[\\/]node_modules[\\/](wagmi|@wagmi)[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'web3-core',
+              test: /[\\/]node_modules[\\/]viem[\\/]/,
+              priority: 10,
+            },
 
-          if (id.includes('wagmi') || id.includes('@wagmi')) {
-            return 'web3-react';
-          }
+            // ─── UI — Radix split by component ───
+            {
+              name: 'ui-dialog',
+              test: /[\\/]node_modules[\\/]@radix-ui[\\/]react-(dialog|alert-dialog)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'ui-select',
+              test: /[\\/]node_modules[\\/]@radix-ui[\\/](react-select|react-dropdown-menu)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'ui-radix',
+              test: /[\\/]node_modules[\\/]@radix-ui[\\/]/,
+              priority: 15,
+            },
 
-          if (id.includes('ethers')) {
-            return 'web3-legacy';
-          }
+            // ─── Utils ───
+            {
+              name: 'realtime',
+              test: /[\\/]node_modules[\\/](socket\.io-client|engine\.io-client)[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'query-client',
+              test: /[\\/]node_modules[\\/]@tanstack[\\/](react-query|query-core)[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'date-utils',
+              test: /[\\/]node_modules[\\/]date-fns[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'lodash',
+              test: /[\\/]node_modules[\\/]lodash/,
+              priority: 15,
+            },
 
-          // ─── Framework core (stable, cacheable) ───
-          if (id.includes('/react/') || id.includes('/react-dom/') || 
-              id.includes('react-router') ||
-              id.includes('/scheduler/')) {
-            return 'react-core';
-          }
-
-          // ─── Charts — split by library ───
-          if (id.includes('chart.js') || id.includes('react-chartjs')) {
-            return 'charts-chartjs';
-          }
-
-          // ─── UI — Radix is heavy, split by component ───
-          if (id.includes('@radix-ui/react-dialog') || id.includes('@radix-ui/react-alert-dialog')) {
-            return 'ui-dialog';
-          }
-          if (id.includes('@radix-ui/react-select') || id.includes('@radix-ui/react-dropdown-menu')) {
-            return 'ui-select';
-          }
-          if (id.includes('@radix-ui')) {
-            return 'ui-radix';
-          }
-          // Avoid forcing all `lucide-react` into a single chunk; prefer
-          // tree-shaking or compile-time icons (unplugin-icons) instead.
-
-          // ─── Utils ───
-          if (id.includes('socket.io-client')) {
-            return 'realtime';
-          }
-          if (id.includes('@tanstack/react-query') || id.includes('@tanstack/query-core')) {
-            return 'query-client';
-          }
-          if (id.includes('date-fns')) {
-            return 'date-utils';
-          }
-          if (id.includes('lodash')) {
-            return 'lodash'; // or better: use lodash-es + specific imports
-          }
-
-          return undefined;
+            // ─── Charts — split by library (lowest priority; share react-core rather than capturing it) ───
+            {
+              name: 'charts-recharts',
+              test: /[\\/]node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor|react-smooth)[\\/]/,
+              priority: 5,
+            },
+            {
+              name: 'charts-chartjs',
+              test: /[\\/]node_modules[\\/](chart\.js|react-chartjs[^\\/]*)[\\/]/,
+              priority: 5,
+            },
+          ],
         },
       },
     },

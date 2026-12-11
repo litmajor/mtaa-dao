@@ -16,8 +16,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogT
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "../ui/select";
 import QRCode from "react-qr-code";
-import { useAccount, useBalance } from "wagmi"; // For Celo integration
+import { useAccount } from "wagmi"; // For Celo integration
 import { currentNetwork } from "@/lib/blockchain";
+import { resolveCeloToken, useCeloAssetBalance } from "@/hooks/useCeloBalance";
 import { PINVerificationModal } from "./PINVerificationModal";
 
 // Multi-chain network definitions
@@ -158,14 +159,10 @@ function VaultBalanceCard() {
   const queryClient = useQueryClient();
   const { address: wagmiAddress } = useAccount();
 
-  const { data: celoBalance, isLoading: celoLoading } = useBalance({
-    address: wagmiAddress,
-  });
-
-  const { data: cusdBalance, isLoading: cusdLoading } = useBalance({
-    address: wagmiAddress,
-    token: Number(currentNetwork.id) === 42220 ? "0x765DE816845861e75A25fCA122bb6898B8B1282a" as `0x${string}` : "0x874069Fa1Eb16D44d622F2e0Ca25eeA172369bC1" as `0x${string}`,
-  });
+  const celoBalance = useCeloAssetBalance(wagmiAddress, "CELO");
+  const cusdBalance = useCeloAssetBalance(wagmiAddress, "cUSD");
+  const celoLoading = celoBalance.isLoading;
+  const cusdLoading = cusdBalance.isLoading;
 
   const containerVariants = {
     hidden: { opacity: 0, y: 20 },
@@ -197,6 +194,7 @@ function VaultBalanceCard() {
               variants={itemVariants}
               onClick={async () => {
                 await refreshBalances();
+                await Promise.all([celoBalance.refetch(), cusdBalance.refetch()]);
                 queryClient.invalidateQueries({ queryKey: ["celo-balance"] });
                 queryClient.invalidateQueries({ queryKey: ["cusd-balance"] });
               }}
@@ -390,7 +388,8 @@ function VaultSendCard() {
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState<"cUSD" | "CELO" | "cEUR" | "cREAL" | "USDC">("cUSD"); // Added 2025 currencies
-  const { data: balance } = useBalance({ address: address as `0x${string}`, token: currency === 'CELO' ? undefined : getTokenAddress(currency) as `0x${string}` });
+  const senderAddress = /^0x[a-fA-F0-9]{40}$/.test(address) ? (address as `0x${string}`) : undefined;
+  const balance = useCeloAssetBalance(senderAddress, currency);
   // Gas estimate simplified - approximately 0.01 cELO (~$0.001)
   const estimatedGas = new BigNumber('0.01');
 
@@ -451,14 +450,7 @@ function VaultSendCard() {
 
 // Helper for token addresses (2025 Celo mainnet/testnet)
 function getTokenAddress(currency: string): `0x${string}` | undefined {
-  const addresses: Record<string, string> = {
-    cUSD: Number(currentNetwork.id) === 42220 ? "0x765DE816845861e75A25fCA122bb6898B8B1282a" : "0x874069Fa1Eb16D44d622F2e0Ca25eeA172369bC1",
-    cEUR: Number(currentNetwork.id) === 42220 ? "0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73" : "0x10c1B6f768e13c624A4A23337f1a5bA5c9BE0E3f",
-    cREAL: "0xE8537a3d056DA446E5300949d9dF6Cf186EEdfCB",
-    USDC: "0xcebA9f184Be8F5FeCd024c9aDfef7B9D67d98491",
-  };
-  const addr = addresses[currency];
-  return addr ? addr as `0x${string}` : undefined;
+  return resolveCeloToken(currency)?.address;
 }
 
 function VaultDepositModal() {

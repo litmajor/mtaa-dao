@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useParams } from 'react-router-dom';
-import { useAuth } from '../../src/pages/hooks/useAuth';
+import { useAuth } from '../../src/hooks/useAuth';
 import ConfirmDialog from '../../src/components/ConfirmDialog';
 import styles from './members.module.css';
 

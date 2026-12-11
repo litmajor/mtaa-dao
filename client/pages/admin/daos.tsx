@@ -5,7 +5,7 @@ import { Search, AlertTriangle } from 'lucide-react';
 // @ts-ignore: CSS module types not declared in this workspace
 import styles from './daos.module.css';
 
-interface DAO {
+type DAO = {
   id: string;
   name: string;
   description: string;
@@ -13,7 +13,7 @@ interface DAO {
   plan: string;
   createdAt: string;
   updatedAt: string;
-}
+};
 
 const AdminDAOs: React.FC = () => {
   const [daos, setDaos] = useState<DAO[]>([]);

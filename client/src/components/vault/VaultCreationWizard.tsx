@@ -23,7 +23,9 @@ import {
   Plus,
   DollarSign
 } from 'lucide-react';
-import { useAccount, useBalance } from 'wagmi';
+import { useAccount } from 'wagmi';
+import { parseUnits } from 'viem';
+import { useCeloAssetBalance } from '@/hooks/useCeloBalance';
 
 interface VaultFormData {
   name: string;
@@ -123,7 +125,7 @@ export function VaultCreationWizard({
   });
 
   const { address } = useAccount();
-  const { data: balance } = useBalance({ address, token: formData.primaryCurrency === 'CELO' ? undefined : '0x...' }); // Add token addresses
+  const balance = useCeloAssetBalance(address, formData.primaryCurrency);
 
   const updateField = (field: keyof VaultFormData, value: any) => {
     setFormData(prev => ({ ...prev, [field]: value }));
@@ -205,8 +207,8 @@ export function VaultCreationWizard({
       setError('Please connect your wallet');
       return;
     }
-    if (balance && balance.value < BigInt('10000000000000000')) { // 0.01 CELO/ETH in wei
-      setError('Insufficient balance for gas/fees');
+    if (balance?.value !== undefined && balance.value < parseUnits('0.01', balance.decimals)) {
+      setError(`Insufficient ${formData.primaryCurrency} balance for minimum fee/deposit`);
       return;
     }
 

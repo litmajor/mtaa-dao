@@ -1,4 +1,4 @@
-import { Wallet, type HDNodeWallet } from 'ethers';
+import type { HDAccount, PrivateKeyAccount } from 'viem/accounts';
 
 /**
  * ⚠️ ASSUMPTION FLAGGED, NOT CONFIRMED: this treats `passphrase` as the real
@@ -16,7 +16,7 @@ const SESSION_TIMEOUT_MS = 10 * 60 * 1000; // 10 min — tune based on your risk
 const LOCAL_KEYSTORE_KEY = 'mtaa_wallet_keystore';
 const BACKUP_ITERATIONS = 600000;
 
-type SessionSigner = Wallet | HDNodeWallet;
+type SessionSigner = PrivateKeyAccount | HDAccount;
 
 let sessionSigner: SessionSigner | null = null;
 let sessionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -74,9 +74,17 @@ export async function createAndBackupWallet(
   userId: string,
   opts: { currency?: string; walletType?: string } = {}
 ): Promise<{ address: string; walletId: string; mnemonic: string }> {
-  const wallet = Wallet.createRandom();
+  const [{ generateMnemonic, mnemonicToAccount, english }, { encryptKeystoreV3 }] = await Promise.all([
+    import('viem/accounts'),
+    import('./keystoreV3'),
+  ]);
+  const mnemonic = generateMnemonic(english, 128);
+  const wallet = mnemonicToAccount(mnemonic);
   const address = wallet.address;
-  const mnemonic = wallet.mnemonic!.phrase;
+  const privateKey = wallet.getHdKey().privateKey;
+  if (!privateKey) {
+    throw new Error('Failed to derive wallet private key');
+  }
 
   // Register the address first — if this fails, nothing sensitive has left
   // the browser yet.
@@ -93,7 +101,7 @@ export async function createAndBackupWallet(
   }
 
   const { data: challenge } = await challengeResp.json();
-  const signature = await wallet.signMessage(challenge.message);
+  const signature = await wallet.signMessage({ message: challenge.message });
   const registerResp = await fetch('/api/v1/wallets/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -116,7 +124,7 @@ export async function createAndBackupWallet(
 
   // Encrypt (scrypt — expect 2-3s) and persist locally FIRST, so the user
   // has a working wallet even if the backup call below fails.
-  const encryptedBlob = JSON.parse(await wallet.encrypt(passphrase));
+  const encryptedBlob = await encryptKeystoreV3(privateKey, address, passphrase);
   await setStoredKeystore({ walletId, address, encryptedBlob });
 
   // Now back up server-side. This can fail without the user being
@@ -185,7 +193,15 @@ export async function unlockWallet(passphrase: string): Promise<{ address: strin
 
   let wallet: SessionSigner;
   try {
-    wallet = (await Wallet.fromEncryptedJson(JSON.stringify(local.encryptedBlob), passphrase)) as unknown as SessionSigner;
+    const [{ privateKeyToAccount }, { decryptKeystoreV3 }] = await Promise.all([
+      import('viem/accounts'),
+      import('./keystoreV3'),
+    ]);
+    const { privateKey } = await decryptKeystoreV3(
+      local.encryptedBlob as Record<string, any>,
+      passphrase
+    );
+    wallet = privateKeyToAccount(privateKey);
   } catch {
     throw new Error('INCORRECT_PASSPHRASE');
   }
@@ -220,7 +236,8 @@ export async function restoreFromServerBackup(
   const data = await resp.json();
   if (!data.backupExists || !data.blob) throw new Error('NO_BACKUP_FOUND: no server backup exists for this account');
   const mnemonic = await decryptMnemonicBackup(data.blob, passphrase);
-  const wallet = Wallet.fromPhrase(mnemonic) as unknown as SessionSigner;
+  const { mnemonicToAccount } = await import('viem/accounts');
+  const wallet = mnemonicToAccount(mnemonic);
 
   sessionSigner = wallet;
   armSessionTimeout();

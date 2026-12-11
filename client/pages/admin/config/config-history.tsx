@@ -40,7 +40,7 @@ export default function ConfigHistoryPage() {
   const [showRollbackConfirm, setShowRollbackConfirm] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<number | null>(null);
   const [rollbackReason, setRollbackReason] = useState('');
-  const [pagination, setPagination] = useState({ limit: 20, offset: 0 });
+  const [pagination, setPagination] = useState<{ limit: number; offset: number; total?: number; pages?: number }>({ limit: 20, offset: 0, total: 0, pages: 0 });
 
   // Fetch configuration history
   const fetchHistory = async () => {
@@ -314,7 +314,7 @@ export default function ConfigHistoryPage() {
           )}
 
           {/* Pagination */}
-          {pagination.pages > 1 && (
+          {(pagination.pages ?? 0) > 1 && (
             <div className={styles.pagination}>
               <button
                 onClick={() => setPagination({ ...pagination, offset: Math.max(0, pagination.offset - pagination.limit) })}
@@ -324,12 +324,12 @@ export default function ConfigHistoryPage() {
               </button>
               
               <span className={styles.pageInfo}>
-                Page {Math.floor(pagination.offset / pagination.limit) + 1} of {pagination.pages}
+                Page {Math.floor(pagination.offset / pagination.limit) + 1} of {pagination.pages ?? 1}
               </span>
               
               <button
                 onClick={() => setPagination({ ...pagination, offset: pagination.offset + pagination.limit })}
-                disabled={pagination.offset + pagination.limit >= pagination.total}
+                disabled={pagination.offset + pagination.limit >= (pagination.total ?? 0)}
               >
                 Next →
               </button>

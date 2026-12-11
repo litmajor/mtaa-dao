@@ -129,10 +129,11 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
     setLoading(true);
     try {
       // Do not send raw private keys to the server. Request a server challenge, sign it locally, then submit.
-      const pk = privateKey.trim();
-      const { Wallet: EthersWallet } = await import('ethers');
-      const wallet = new EthersWallet(pk);
-      const address = await wallet.getAddress();
+      const rawPk = privateKey.trim();
+      const pk = (rawPk.startsWith('0x') ? rawPk : `0x${rawPk}`) as `0x${string}`;
+      const { privateKeyToAccount } = await import('viem/accounts');
+      const wallet = privateKeyToAccount(pk);
+      const address = wallet.address;
 
       // Request server challenge (nonce + message)
       const chalResp = await fetch('/api/v1/wallets/register/challenge', {
@@ -146,7 +147,7 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
       const message = chalData.data.message;
 
       // Sign server challenge locally
-      const signature = await wallet.signMessage(message);
+      const signature = await wallet.signMessage({ message });
 
       // Register only the public address and signed challenge; private key stays in this browser.
       const response = await fetch('/api/v1/wallets/register', {

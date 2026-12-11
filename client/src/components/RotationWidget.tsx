@@ -226,31 +226,31 @@ export function RotationWidget({ daoId }: RotationWidgetProps) {
       if (walletChainId && walletChainId !== targetChainId && switchChainAsync) {
         await switchChainAsync({ chainId: targetChainId });
       }
-      const { BrowserProvider, Contract, parseUnits } = await import('ethers');
-      const provider = new BrowserProvider(window.ethereum);
-      const network = await provider.getNetwork();
-      if (Number(network.chainId) !== targetChainId) {
-        throw new Error(`Switch your wallet to chain ${targetChainId} before paying.`);
-      }
-      const signer = await provider.getSigner();
-      const token = new Contract(
-        details.stablecoinAddress,
-        ['function transfer(address to, uint256 amount) returns (bool)'],
-        signer
-      );
+      const [{ getBrowserSignerClient }, { parseAbi, parseUnits }] = await Promise.all([
+        import('@/utils/viemBrowser'),
+        import('viem'),
+      ]);
+      const { publicClient, walletClient, accountAddress } = await getBrowserSignerClient(targetChainId);
       const amountUnits = parseUnits(details.monthlyContribution, details.decimals ?? 18);
-      const tx = await token.getFunction('transfer')(details.chamaTreasuryAddress, amountUnits);
-      setContributionTransactionHash(tx.hash);
-      setContributionMessage(`Transfer submitted (${tx.hash.slice(0, 10)}...). Waiting for on-chain confirmation...`);
-      const receipt = await tx.wait();
-      if (!receipt || receipt.status !== 1) {
-        throw new Error(`Stablecoin transfer ${tx.hash} reverted on-chain.`);
+      const hash = await walletClient.writeContract({
+        account: accountAddress,
+        chain: null,
+        address: details.stablecoinAddress as `0x${string}`,
+        abi: parseAbi(['function transfer(address to, uint256 amount) returns (bool)']),
+        functionName: 'transfer',
+        args: [details.chamaTreasuryAddress as `0x${string}`, amountUnits],
+      });
+      setContributionTransactionHash(hash);
+      setContributionMessage(`Transfer submitted (${hash.slice(0, 10)}...). Waiting for on-chain confirmation...`);
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (!receipt || receipt.status !== 'success') {
+        throw new Error(`Stablecoin transfer ${hash} reverted on-chain.`);
       }
       await authClient.post(`/api/dao/${daoId}/rotation/contributions`, {
-        transactionHash: tx.hash,
+        transactionHash: hash,
       });
       setContributionTransactionHash('');
-      setContributionMessage(`Contribution confirmed and recorded (${tx.hash.slice(0, 10)}...).`);
+      setContributionMessage(`Contribution confirmed and recorded (${hash.slice(0, 10)}...).`);
       await fetchRotationStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send stablecoin contribution');

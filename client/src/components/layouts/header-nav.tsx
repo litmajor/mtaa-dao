@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { Input, Button, Icon } from '../ui';
+import { Input } from '../ui/input';
+import { Button } from '../ui/button';
+import { Icon } from '../ui/icon-design';
 
 export interface HeaderNavItem {
   id: string;

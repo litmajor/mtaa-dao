@@ -14,12 +14,13 @@ interface RecurringPaymentFormProps {
 
 export const RecurringPaymentForm: React.FC<RecurringPaymentFormProps> = ({ onSuccess }) => {
   const {
-    simulatePaymentSettlement: simulateRecurringPayment,
+    simulateRecurringPaymentSetup,
     executePayment,
     simulationError,
     executionError,
     currentSimulation,
-    isSimulating: hookIsSimulating,
+    isSimulationModalOpen,
+    handleSimulationCancel,
     lastSuccessNotification,
   } = usePaymentSimulation();
 
@@ -72,23 +73,28 @@ export const RecurringPaymentForm: React.FC<RecurringPaymentFormProps> = ({ onSu
 
     setIsSimulating(true);
     try {
-      await simulateRecurringPayment({
+      const normalizedFrequency = formData.frequency.toLowerCase() as
+        | 'weekly'
+        | 'biweekly'
+        | 'monthly'
+        | 'quarterly'
+        | 'annual';
+      const parsedStartDate = formData.startDate ? new Date(formData.startDate).getTime() : NaN;
+      const startTimestamp = Number.isFinite(parsedStartDate)
+        ? parsedStartDate
+        : Date.now() + 24 * 60 * 60 * 1000;
+      const parsedCycles = parseInt(formData.maxPayments, 10);
+
+      await simulateRecurringPaymentSetup({
+        recipientId: formData.recipientId || formData.recipientEmail,
         amount: parseFloat(formData.amount),
-        currency: formData.currency,
-        frequency: formData.frequency,
-        recipientId: formData.recipientId,
-        recipientEmail: formData.recipientEmail,
-        description: formData.description,
-        startDate: formData.startDate,
-        endDate: formData.endDate,
-        maxPayments: parseInt(formData.maxPayments),
-        autoRenew: formData.autoRenew,
+        frequency: normalizedFrequency,
+        startDate: startTimestamp,
+        cycles: Number.isFinite(parsedCycles) && parsedCycles > 0 ? parsedCycles : undefined,
+        userBalance: 0,
       });
 
-      if (currentSimulation) {
-        setSimulation(currentSimulation);
-        setShowModal(true);
-      }
+      setShowModal(true);
     } catch (err) {
       console.error('Simulation failed:', err);
     } finally {
@@ -100,16 +106,16 @@ export const RecurringPaymentForm: React.FC<RecurringPaymentFormProps> = ({ onSu
     if (!currentSimulation) return;
 
     try {
-      await executePayment('recurring-payment', currentSimulation, {
+      await executePayment('payment_recurring', currentSimulation, {
         amount: parseFloat(formData.amount),
         currency: formData.currency,
-        frequency: formData.frequency,
-        recipientId: formData.recipientId,
+        frequency: formData.frequency.toLowerCase(),
+        recipientId: formData.recipientId || formData.recipientEmail,
         recipientEmail: formData.recipientEmail,
         description: formData.description,
         startDate: formData.startDate,
         endDate: formData.endDate,
-        maxPayments: parseInt(formData.maxPayments),
+        cycles: parseInt(formData.maxPayments, 10) || undefined,
         autoRenew: formData.autoRenew,
       });
 
@@ -424,13 +430,16 @@ export const RecurringPaymentForm: React.FC<RecurringPaymentFormProps> = ({ onSu
       </div>
 
       {/* Modal */}
-      {simulation && (
+      {(currentSimulation || simulation) && (
         <PaymentSimulationModal
-          isOpen={showModal}
-          simulation={simulation}
+          isOpen={showModal || isSimulationModalOpen}
+          simulation={currentSimulation || simulation}
           isLoading={isSimulating}
           onConfirm={handleConfirm}
-          onCancel={() => setShowModal(false)}
+          onCancel={() => {
+            setShowModal(false);
+            handleSimulationCancel();
+          }}
           actionType="recurring-payment"
         />
       )}

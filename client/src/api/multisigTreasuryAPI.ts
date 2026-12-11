@@ -198,22 +198,27 @@ export class MultisigTreasuryAPI {
   }
 
   private async getTreasurySigner(chainId: number, treasuryAddress: string) {
-    if (!window.ethereum) {
-      throw new Error('Connect a supported wallet to submit on-chain treasury transactions');
-    }
-    const { BrowserProvider, Contract } = await import('ethers');
-    const provider = new BrowserProvider(window.ethereum);
-    const network = await provider.getNetwork();
-    if (Number(network.chainId) !== chainId) {
-      throw new Error(`Switch your wallet to chain ${chainId} before continuing`);
-    }
-    const signer = await provider.getSigner();
-    const signerAddress = await signer.getAddress();
-    const treasury = new Contract(treasuryAddress, CHAMA_TREASURY_ABI, signer);
-    if (!(await treasury.getFunction('isSigner')(signerAddress))) {
+    const [{ getBrowserSignerClient }, { parseAbi }] = await Promise.all([
+      import('@/utils/viemBrowser'),
+      import('viem'),
+    ]);
+    const {
+      publicClient,
+      walletClient,
+      accountAddress: signerAddress,
+    } = await getBrowserSignerClient(chainId);
+    const abi = parseAbi(CHAMA_TREASURY_ABI);
+    const contractAddress = treasuryAddress as `0x${string}`;
+    const isAuthorized = await publicClient.readContract({
+      address: contractAddress,
+      abi,
+      functionName: 'isSigner',
+      args: [signerAddress],
+    });
+    if (!isAuthorized) {
       throw new Error('Connected wallet is not an authorized on-chain treasury signer');
     }
-    return { signerAddress, treasury };
+    return { signerAddress, publicClient, walletClient, contractAddress, abi };
   }
 
   /**
@@ -305,11 +310,9 @@ export class MultisigTreasuryAPI {
       if (config.mode !== 'LIVE_VAULT') {
         throw new Error('Activate the treasury in LIVE_VAULT mode before proposing a withdrawal');
       }
-      const { treasury, signerAddress } = await this.getTreasurySigner(
-        config.chainId,
-        config.chamaTreasuryAddress
-      );
-      const { parseUnits } = await import('ethers');
+      const { signerAddress, publicClient, walletClient, contractAddress, abi } =
+        await this.getTreasurySigner(config.chainId, config.chamaTreasuryAddress);
+      const { parseUnits } = await import('viem');
       const amount = parseUnits(request.amount, 18);
 
       const response = await fetch(
@@ -339,16 +342,23 @@ export class MultisigTreasuryAPI {
         throw new Error('Connected wallet does not match the proposal signer linked to your account');
       }
 
-      const tx = await treasury.getFunction('proposeWithdrawal')(
-        request.recipient,
-        amount,
-        0n,
-        request.purpose,
-        0,
-        0n
-      );
-      const receipt = await tx.wait();
-      if (!receipt || receipt.status !== 1) {
+      const hash = await walletClient.writeContract({
+        account: signerAddress,
+        chain: null,
+        address: contractAddress,
+        abi,
+        functionName: 'proposeWithdrawal',
+        args: [
+          request.recipient as `0x${string}`,
+          amount,
+          0n,
+          request.purpose,
+          0,
+          0n,
+        ],
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (!receipt || receipt.status !== 'success') {
         throw new Error('Treasury proposal transaction was not confirmed');
       }
 
@@ -357,13 +367,13 @@ export class MultisigTreasuryAPI {
         {
           method: 'POST',
           headers: this.getHeaders(),
-          body: JSON.stringify({ transactionHash: tx.hash }),
+          body: JSON.stringify({ transactionHash: hash }),
         }
       );
       const linkedPayload = await linked.json();
       if (!linked.ok) {
         throw new Error(
-          `${linkedPayload?.error || 'Failed to link the proposal'}; on-chain transaction ${tx.hash} may already exist`
+          `${linkedPayload?.error || 'Failed to link the proposal'}; on-chain transaction ${hash} may already exist`
         );
       }
       return { ...draft, status: 'submitted', onChainProposalId: linkedPayload.onChainProposalId };
@@ -449,10 +459,8 @@ export class MultisigTreasuryAPI {
       if (!approval.contractAddress || !approval.onChainProposalId || !approval.chainId) {
         throw new Error('This approval has not been submitted to the DAO treasury contract');
       }
-      const { treasury, signerAddress } = await this.getTreasurySigner(
-        approval.chainId,
-        approval.contractAddress
-      );
+      const { signerAddress, publicClient, walletClient, contractAddress, abi } =
+        await this.getTreasurySigner(approval.chainId, approval.contractAddress);
       const proposerAddress = approval.metadata?.proposedByAddress;
       if (
         typeof proposerAddress === 'string' &&
@@ -465,9 +473,16 @@ export class MultisigTreasuryAPI {
       )) {
         throw new Error('Connected wallet has already confirmed this proposal');
       }
-      const tx = await treasury.getFunction('confirmProposal')(BigInt(approval.onChainProposalId));
-      const receipt = await tx.wait();
-      if (!receipt || receipt.status !== 1) {
+      const hash = await walletClient.writeContract({
+        account: signerAddress,
+        chain: null,
+        address: contractAddress,
+        abi,
+        functionName: 'confirmProposal',
+        args: [BigInt(approval.onChainProposalId)],
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (!receipt || receipt.status !== 'success') {
         throw new Error('Treasury confirmation transaction was not confirmed');
       }
 
@@ -476,7 +491,7 @@ export class MultisigTreasuryAPI {
         {
           method: 'POST',
           headers: this.getHeaders(),
-          body: JSON.stringify({ transactionHash: tx.hash, comment }),
+          body: JSON.stringify({ transactionHash: hash, comment }),
         }
       );
 
@@ -505,10 +520,8 @@ export class MultisigTreasuryAPI {
       throw new Error(`This approval is ${approval.status} and cannot be cancelled`);
     }
 
-    const { treasury, signerAddress } = await this.getTreasurySigner(
-      approval.chainId,
-      approval.contractAddress
-    );
+    const { signerAddress, publicClient, walletClient, contractAddress, abi } =
+      await this.getTreasurySigner(approval.chainId, approval.contractAddress);
     const proposerAddress = approval.metadata?.proposedByAddress;
     if (
       approval.status === 'approved' &&
@@ -518,9 +531,16 @@ export class MultisigTreasuryAPI {
       throw new Error('Only the original proposer can cancel an approved proposal');
     }
 
-    const tx = await treasury.getFunction('cancelProposal')(BigInt(approval.onChainProposalId));
-    const receipt = await tx.wait();
-    if (!receipt || receipt.status !== 1) {
+    const hash = await walletClient.writeContract({
+      account: signerAddress,
+      chain: null,
+      address: contractAddress,
+      abi,
+      functionName: 'cancelProposal',
+      args: [BigInt(approval.onChainProposalId)],
+    });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    if (!receipt || receipt.status !== 'success') {
       throw new Error('Treasury cancellation transaction was not confirmed');
     }
 
@@ -529,13 +549,13 @@ export class MultisigTreasuryAPI {
       {
         method: 'POST',
         headers: this.getHeaders(),
-        body: JSON.stringify({ transactionHash: tx.hash, reason }),
+        body: JSON.stringify({ transactionHash: hash, reason }),
       }
     );
     const payload = await response.json();
     if (!response.ok) {
       throw new Error(
-        `${payload?.error || 'Failed to record cancellation'}; on-chain transaction ${tx.hash} may already exist`
+        `${payload?.error || 'Failed to record cancellation'}; on-chain transaction ${hash} may already exist`
       );
     }
     return payload;
@@ -560,10 +580,18 @@ export class MultisigTreasuryAPI {
       if (!approval.contractAddress || !approval.onChainProposalId || !approval.chainId) {
         throw new Error('This approval has not been submitted to the DAO treasury contract');
       }
-      const { treasury } = await this.getTreasurySigner(approval.chainId, approval.contractAddress);
-      const tx = await treasury.getFunction('executeProposal')(BigInt(approval.onChainProposalId));
-      const receipt = await tx.wait();
-      if (!receipt || receipt.status !== 1) {
+      const { signerAddress, publicClient, walletClient, contractAddress, abi } =
+        await this.getTreasurySigner(approval.chainId, approval.contractAddress);
+      const hash = await walletClient.writeContract({
+        account: signerAddress,
+        chain: null,
+        address: contractAddress,
+        abi,
+        functionName: 'executeProposal',
+        args: [BigInt(approval.onChainProposalId)],
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (!receipt || receipt.status !== 'success') {
         throw new Error('Treasury execution transaction was not confirmed');
       }
 
@@ -572,7 +600,7 @@ export class MultisigTreasuryAPI {
         {
           method: 'POST',
           headers: this.getHeaders(),
-          body: JSON.stringify({ transactionHash: tx.hash }),
+          body: JSON.stringify({ transactionHash: hash }),
         }
       );
 
@@ -662,7 +690,8 @@ export class MultisigTreasuryAPI {
       throw new Error('Deploy the DAO ChamaTreasury before updating timelocks');
     }
 
-    const { signerAddress: proposerAddress, treasury } = await this.getTreasurySigner(chainId, treasuryAddress);
+    const { signerAddress: proposerAddress, publicClient, walletClient, contractAddress, abi } =
+      await this.getTreasurySigner(chainId, treasuryAddress);
 
     const prepareRes = await fetch(
       `${this.baseUrl}/${daoId}/treasury/multisig/timelocks/prepare`,
@@ -679,17 +708,24 @@ export class MultisigTreasuryAPI {
     const prepared = await prepareRes.json();
 
     const [action, target, target2, limitWei, smallDelay, largeDelay, reason] = prepared.transaction.args;
-    const tx = await treasury.getFunction('proposeAdmin')(
-      action,
-      target,
-      target2,
-      BigInt(limitWei),
-      BigInt(smallDelay),
-      BigInt(largeDelay),
-      reason
-    );
-    const receipt = await tx.wait();
-    if (!receipt || receipt.status !== 1) {
+    const hash = await walletClient.writeContract({
+      account: proposerAddress,
+      chain: null,
+      address: contractAddress,
+      abi,
+      functionName: 'proposeAdmin',
+      args: [
+        Number(action),
+        target as `0x${string}`,
+        target2 as `0x${string}`,
+        BigInt(limitWei),
+        BigInt(smallDelay),
+        BigInt(largeDelay),
+        String(reason),
+      ],
+    });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    if (!receipt || receipt.status !== 'success') {
       throw new Error('On-chain timelock proposal transaction failed to confirm');
     }
 
@@ -699,7 +735,7 @@ export class MultisigTreasuryAPI {
         method: 'POST',
         headers: this.getHeaders(),
         body: JSON.stringify({
-          transactionHash: tx.hash,
+          transactionHash: hash,
           proposerAddress,
           smallTransferLimitWei: prepared.resolvedConfig.smallTransferLimitWei,
           smallTransferDelaySeconds: prepared.resolvedConfig.smallTransferDelaySeconds,

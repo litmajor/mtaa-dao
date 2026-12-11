@@ -1,5 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Input, Button, Card, Icon } from '../ui';
+import { Input } from '../ui/input';
+import { Button } from '../ui/button';
+import { Card } from '../ui/card';
+import { Icon } from '../ui/icon-design';
 
 export interface ListLayoutProps {
   // Metadata

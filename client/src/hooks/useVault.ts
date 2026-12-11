@@ -2,7 +2,8 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAccount } from "wagmi";
-// ethers is imported dynamically in query functions to reduce initial bundle size
+import { parseEther, publicClient } from "@/lib/blockchain";
+// viem publicClient/parseEther avoid bundling ethers on the client
 import { toast } from "sonner";
 
 // Temporarily disable the contract import to fix loading issues
@@ -53,10 +54,11 @@ export function useVaultInfo(vaultAddress: string) {
     queryKey,
     queryFn: async () => {
       if (!contract) return undefined;
-      const { ethers } = await import('ethers');
-      const provider = ethers.getDefaultProvider();
-      const c = new ethers.Contract(contract.address as string, contract.abi as any, provider);
-      return await c['getVaultInfo']();
+      return (await publicClient.readContract({
+        address: contract.address as `0x${string}`,
+        abi: contract.abi as any,
+        functionName: 'getVaultInfo',
+      })) as [bigint, bigint, bigint, bigint, boolean];
     },
     enabled: !!contract,
   }) as unknown as {
@@ -86,10 +88,12 @@ export function useVaultBalance(userAddress: string, vaultAddress: string) {
     queryKey: ["vaultShares", String(contract?.address), String(userAddress)],
     queryFn: async () => {
       if (!contract || !userAddress) return undefined;
-      const { ethers } = await import('ethers');
-      const provider = ethers.getDefaultProvider();
-      const c = new ethers.Contract(contract.address as string, contract.abi as any, provider);
-      return (await c['balanceOf'](userAddress as string)) as bigint;
+      return (await publicClient.readContract({
+        address: contract.address as `0x${string}`,
+        abi: contract.abi as any,
+        functionName: 'balanceOf',
+        args: [userAddress as `0x${string}`],
+      })) as bigint;
     },
     enabled: !!contract && !!userAddress,
   });
@@ -98,10 +102,12 @@ export function useVaultBalance(userAddress: string, vaultAddress: string) {
     queryKey: ["vaultAssets", String(contract?.address), String(sharesQuery.data ?? '')],
     queryFn: async () => {
       if (!contract || !sharesQuery.data) return undefined;
-      const { ethers } = await import('ethers');
-      const provider = ethers.getDefaultProvider();
-      const c = new ethers.Contract(contract.address as string, contract.abi as any, provider);
-      return (await c['convertToAssets'](sharesQuery.data || BigInt(0))) as bigint;
+      return (await publicClient.readContract({
+        address: contract.address as `0x${string}`,
+        abi: contract.abi as any,
+        functionName: 'convertToAssets',
+        args: [sharesQuery.data || BigInt(0)],
+      })) as bigint;
     },
     enabled: !!contract && !!sharesQuery.data,
   });
@@ -125,18 +131,20 @@ export function useTokenBalance(userAddress: string, tokenAddress?: string) {
     return useQuery({
       queryKey: ["tokenBalance", String(tokenAddress), String(userAddress)],
       queryFn: async () => {
-        const { ethers } = await import('ethers');
-        const provider = ethers.getDefaultProvider();
-        const c = new ethers.Contract(tokenAddress as string, [
-          {
-            name: "balanceOf",
-            type: "function",
-            stateMutability: "view",
-            inputs: [{ name: "account", type: "address" }],
-            outputs: [{ name: "", type: "uint256" }],
-          },
-        ], provider);
-        return (await c['balanceOf'](userAddress as string)) as bigint;
+        return (await publicClient.readContract({
+          address: tokenAddress as `0x${string}`,
+          abi: [
+            {
+              name: "balanceOf",
+              type: "function",
+              stateMutability: "view",
+              inputs: [{ name: "account", type: "address" }],
+              outputs: [{ name: "", type: "uint256" }],
+            },
+          ] as const,
+          functionName: "balanceOf",
+          args: [userAddress as `0x${string}`],
+        })) as bigint;
       },
       enabled: !!userAddress && !!tokenAddress,
     });
@@ -148,21 +156,23 @@ export function useTokenApproval(userAddress: string, amount: string, tokenAddre
       ? useQuery({
           queryKey: ["tokenAllowance", String(tokenAddress), String(userAddress), String(vaultAddress)],
           queryFn: async () => {
-            const { ethers } = await import('ethers');
-            const provider = ethers.getDefaultProvider();
-            const c = new ethers.Contract(tokenAddress as string, [
-              {
-                name: "allowance",
-                type: "function",
-                stateMutability: "view",
-                inputs: [
-                  { name: "owner", type: "address" },
-                  { name: "spender", type: "address" }
-                ],
-                outputs: [{ name: "", type: "uint256" }],
-              },
-            ], provider);
-            return (await c['allowance'](userAddress as string, vaultAddress as string)) as bigint;
+            return (await publicClient.readContract({
+              address: tokenAddress as `0x${string}`,
+              abi: [
+                {
+                  name: "allowance",
+                  type: "function",
+                  stateMutability: "view",
+                  inputs: [
+                    { name: "owner", type: "address" },
+                    { name: "spender", type: "address" }
+                  ],
+                  outputs: [{ name: "", type: "uint256" }],
+                },
+              ] as const,
+              functionName: "allowance",
+              args: [userAddress as `0x${string}`, vaultAddress as `0x${string}`],
+            })) as bigint;
         },
         enabled: !!userAddress && !!tokenAddress && !!vaultAddress,
       }).data
@@ -179,7 +189,6 @@ export function useTokenApproval(userAddress: string, amount: string, tokenAddre
     ],
     queryFn: async () => {
       if (!allowance || !amount) return false;
-      const { parseEther } = await import('ethers');
       return allowance < parseEther(amount);
     },
     enabled: !!allowance && !!amount,

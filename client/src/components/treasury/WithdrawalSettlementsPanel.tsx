@@ -416,46 +416,43 @@ export default function WithdrawalSettlementsPanel({
         await switchChainAsync({ chainId: prepared.chainId });
       }
 
-      const { BrowserProvider } = await import('ethers');
-      const provider = new BrowserProvider(window.ethereum);
-      const network = await provider.getNetwork();
-      if (Number(network.chainId) !== prepared.chainId) {
-        throw new Error(`Switch your wallet to chain ${prepared.chainId} before signing.`);
-      }
-      const signer = await provider.getSigner();
-      const signerAddress = await signer.getAddress();
+      const { getBrowserSignerClient } = await import('@/utils/viemBrowser');
+      const { publicClient, walletClient, accountAddress: signerAddress } =
+        await getBrowserSignerClient(prepared.chainId);
       if (signerAddress.toLowerCase() !== prepared.from.toLowerCase()) {
         throw new Error(
           `Switch wallet to your verified signer address (${truncateMiddle(prepared.from)}) to propose this withdrawal.`
         );
       }
 
-      const tx = await signer.sendTransaction({
-        to: prepared.to,
-        data: prepared.data,
+      const hash = await walletClient.sendTransaction({
+        account: signerAddress,
+        chain: null,
+        to: prepared.to as `0x${string}`,
+        data: prepared.data as `0x${string}`,
         value: BigInt(prepared.value || '0x0'),
       });
       toast({
         title: 'Transaction submitted',
-        description: `Waiting for on-chain confirmation (${truncateMiddle(tx.hash, 10, 8)})...`,
+        description: `Waiting for on-chain confirmation (${truncateMiddle(hash, 10, 8)})...`,
       });
-      const receipt = await tx.wait();
-      if (!receipt || receipt.status !== 1) {
-        throw new Error(`On-chain transaction ${tx.hash} reverted before confirming.`);
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (!receipt || receipt.status !== 'success') {
+        throw new Error(`On-chain transaction ${hash} reverted before confirming.`);
       }
 
       const recordRes = await fetch(`/api/v1/daos/${daoId}/treasury/onchain/record`, {
         method: 'POST',
         headers,
         credentials: 'include',
-        body: JSON.stringify({ txHash: tx.hash }),
+        body: JSON.stringify({ txHash: hash }),
       });
       const recordJson = await recordRes.json();
       if (!recordRes.ok) {
         throw new Error(
           recordJson?.error
-            ? `${recordJson.error} (tx ${tx.hash} confirmed on-chain)`
-            : `Failed to record confirmed tx ${tx.hash}`
+            ? `${recordJson.error} (tx ${hash} confirmed on-chain)`
+            : `Failed to record confirmed tx ${hash}`
         );
       }
 

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getBalance, connectWallet, currentNetwork, publicClient } from '@/lib/blockchain';
-// NOTE: ethers is large; import it dynamically where needed to reduce initial bundle size
+// viem utilities are imported dynamically where needed to keep initial bundle lean
 
 declare global {
   interface Window {
@@ -230,7 +230,7 @@ export const useWallet = () => {
       let txParams;
 
       if (tokenAddress) {
-        // ERC-20 token transfer using ethers utils for precise encoding
+        // ERC-20 token transfer using viem ABI encoding
         const abi = [
           {
             inputs: [
@@ -242,10 +242,13 @@ export const useWallet = () => {
             stateMutability: 'nonpayable',
             type: 'function',
           },
-        ];
-        const { Interface, parseUnits } = await import('ethers');
-        const iface = new Interface(abi as any);
-        const transferData = iface.encodeFunctionData('transfer', [to as `0x${string}`, parseUnits(amount, 18)]);
+        ] as const;
+        const { encodeFunctionData, parseUnits } = await import('viem');
+        const transferData = encodeFunctionData({
+          abi,
+          functionName: 'transfer',
+          args: [to as `0x${string}`, parseUnits(amount, 18)],
+        });
 
         txParams = {
           from: walletState.address,
@@ -255,7 +258,7 @@ export const useWallet = () => {
         };
       } else {
         // Native CELO transfer using viem for precise conversion
-        const { parseUnits } = await import('ethers');
+        const { parseUnits } = await import('viem');
         const value = parseUnits(amount, 18);
         // `parseUnits` returns a bigint; convert to hex string for the RPC payload
         const hex = '0x' + value.toString(16);

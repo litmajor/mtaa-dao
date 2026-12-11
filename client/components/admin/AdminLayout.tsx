@@ -1,4 +1,4 @@
-import React, { ReactNode, useEffect, useState } from 'react';
+import React, { useEffect, useState, type ReactNode } from 'react';
 // @ts-ignore: CSS module without type declarations
 import styles from './AdminLayout.module.css';
 import {

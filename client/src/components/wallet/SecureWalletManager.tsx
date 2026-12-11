@@ -62,42 +62,41 @@ export default function SecureWalletManager({ userId, onWalletCreated }: SecureW
     setLoading(true);
     setWalletSecurityState('GENERATING');
     try {
-      // Generate entropy for requested mnemonic length using Web Crypto
-      const entropyBytes = wordCount === 24 ? 32 : 16; // 256-bit for 24 words, 128-bit for 12 words
-      const arr = new Uint8Array(entropyBytes);
-      crypto.getRandomValues(arr);
-
-      const { HDNodeWallet, Mnemonic } = await import('ethers');
-      const entropyHex = '0x' + Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
-      const mnem = Mnemonic.entropyToPhrase(entropyHex);
-      const wallet = HDNodeWallet.fromPhrase(mnem);
+      // Generate mnemonic using viem/accounts (WebCrypto CSPRNG under the hood)
+      const { generateMnemonic, mnemonicToAccount, english } = await import('viem/accounts');
+      const mnem = generateMnemonic(english, wordCount === 24 ? 256 : 128);
+      const wallet = mnemonicToAccount(mnem);
+      const address = wallet.address;
 
       setMnemonic(mnem);
-      setWalletAddress(await wallet.getAddress());
+      setWalletAddress(address);
 
       // Create encrypted keystore if password provided (recommended)
       if (useEncryption && password) {
-        const keystore = await wallet.encrypt(password);
+        const pkBytes = wallet.getHdKey().privateKey;
+        if (!pkBytes) throw new Error('Failed to derive wallet private key');
+        const { encryptKeystoreV3 } = await import('../../utils/keystoreV3');
+        const keystore = JSON.stringify(await encryptKeystoreV3(pkBytes, address, password));
         setEncryptedKeystore(keystore);
         // send only address and keystore to server (server should never see raw mnemonic/privateKey)
         await fetch('/api/v1/wallets/setup/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(await authClient.getAuthHeaders()) },
-          body: JSON.stringify({ address: await wallet.getAddress(), keystore })
+          body: JSON.stringify({ address, keystore })
         });
       } else {
         // Without encryption, still do not send raw private key. Send only address to the server.
         await fetch('/api/v1/wallets/setup/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(await authClient.getAuthHeaders()) },
-          body: JSON.stringify({ address: await wallet.getAddress() })
+          body: JSON.stringify({ address })
         });
       }
 
       setStep('backup');
       setWalletSecurityState('UNBACKED');
       toast({ title: 'Wallet Created', description: 'Your wallet is ready. Please back up your recovery phrase.' });
-      onWalletCreated?.({ address: await wallet.getAddress() });
+      onWalletCreated?.({ address });
     } catch (error) {
       console.error('Wallet creation error:', error);
       toast({
@@ -118,10 +117,10 @@ export default function SecureWalletManager({ userId, onWalletCreated }: SecureW
 
     setLoading(true);
     try {
-      const { Wallet } = await import('ethers');
+      const { mnemonicToAccount } = await import('viem/accounts');
       // Recover wallet locally from mnemonic
-      const wallet = Wallet.fromPhrase(mnemonic.trim());
-      const address = await wallet.getAddress();
+      const wallet = mnemonicToAccount(mnemonic.trim());
+      const address = wallet.address;
 
       // Register only the public address; the mnemonic stays in the browser.
       const response = await fetch('/api/v1/wallets/setup/register', {
@@ -154,10 +153,11 @@ export default function SecureWalletManager({ userId, onWalletCreated }: SecureW
     setLoading(true);
     try {
       // Normalize and validate private key locally
-      const pk = privateKey.trim();
-      const { Wallet } = await import('ethers');
-      const wallet = new Wallet(pk);
-      const address = await wallet.getAddress();
+      const rawPk = privateKey.trim();
+      const pk = (rawPk.startsWith('0x') ? rawPk : `0x${rawPk}`) as `0x${string}`;
+      const { privateKeyToAccount } = await import('viem/accounts');
+      const wallet = privateKeyToAccount(pk);
+      const address = wallet.address;
 
       // Create a signed challenge message with timestamp and nonce to prevent replay
       const ts = Date.now();
@@ -166,7 +166,7 @@ export default function SecureWalletManager({ userId, onWalletCreated }: SecureW
       const nonce = nonceArr[0];
       const message = `MtaaDAO wallet import verification\naddress: ${address}\ntimestamp: ${ts}\nnonce: ${nonce}`;
 
-      const signature = await wallet.signMessage(message);
+      const signature = await wallet.signMessage({ message });
 
       const response = await fetch('/api/v1/wallets/setup/import', {
         method: 'POST',
@@ -256,9 +256,14 @@ export default function SecureWalletManager({ userId, onWalletCreated }: SecureW
 
       // Otherwise try to build a keystore from available secrets and provided password
       if (mnemonic && password) {
-        const { Wallet } = await import('ethers');
-        const wallet = Wallet.fromPhrase(mnemonic.trim());
-        const keystore = await wallet.encrypt(password);
+        const [{ mnemonicToAccount }, { encryptKeystoreV3 }] = await Promise.all([
+          import('viem/accounts'),
+          import('../../utils/keystoreV3'),
+        ]);
+        const wallet = mnemonicToAccount(mnemonic.trim());
+        const pkBytes = wallet.getHdKey().privateKey;
+        if (!pkBytes) throw new Error('Failed to derive private key from mnemonic');
+        const keystore = JSON.stringify(await encryptKeystoreV3(pkBytes, wallet.address, password));
         const element = document.createElement('a');
         const file = new Blob([keystore], { type: 'application/json' });
         element.href = URL.createObjectURL(file);
@@ -271,9 +276,14 @@ export default function SecureWalletManager({ userId, onWalletCreated }: SecureW
       }
 
       if (privateKey && password) {
-        const { Wallet } = await import('ethers');
-        const wallet = new Wallet(privateKey.trim());
-        const keystore = await wallet.encrypt(password);
+        const rawPk = privateKey.trim();
+        const pk = (rawPk.startsWith('0x') ? rawPk : `0x${rawPk}`) as `0x${string}`;
+        const [{ privateKeyToAccount }, { encryptKeystoreV3 }] = await Promise.all([
+          import('viem/accounts'),
+          import('../../utils/keystoreV3'),
+        ]);
+        const wallet = privateKeyToAccount(pk);
+        const keystore = JSON.stringify(await encryptKeystoreV3(pk, wallet.address, password));
         const element = document.createElement('a');
         const file = new Blob([keystore], { type: 'application/json' });
         element.href = URL.createObjectURL(file);

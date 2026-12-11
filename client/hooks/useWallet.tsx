@@ -8,7 +8,6 @@
 'use client'; // For Next.js
 
 import { useState, useCallback, useEffect, useContext, createContext } from 'react';
-import type Web3 from 'web3';
 import { getChainConfig } from './chains';
 import { portfolioService, type PortfolioState } from '../services/portfolioService';
 
@@ -38,7 +37,7 @@ export interface WalletState {
   balanceEth: number | null;
   isLoading: boolean;
   error: string | null;
-  web3: Web3 | null;
+  web3: unknown | null;
   account: Account | null;
 }
 
@@ -105,21 +104,20 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const chainIdHex = (await ethereum.request({ method: 'eth_chainId' })) as string;
       const chainId = parseInt(chainIdHex, 16);
 
-      // Initialize Web3 (dynamic import to avoid bundling it into main chunk)
-      const Web3Module = await import('web3');
-      // Support both ESM default and CJS exports
-      // @ts-ignore
-      const Web3Ctor: typeof Web3 = Web3Module.default || Web3Module;
-      // @ts-ignore
-      const web3 = new Web3Ctor(ethereum);
-      // MetaMask returns an address, not a private key. Do NOT attempt to
-      // derive an account from a private key. Store the address instead.
+      // Get balance via EIP-1193 RPC + viem formatEther (avoids loading web3.js)
+      const [{ createWalletClient, custom, formatEther }] = await Promise.all([
+        import('viem'),
+      ]);
+      const web3 = createWalletClient({ transport: custom(ethereum as any) });
       const address = Array.isArray(accounts) ? accounts[0] : (accounts as unknown as string);
       const account = { address } as Account;
 
-      // Get balance
-      const balance = await web3.eth.getBalance(accounts[0]);
-      const balanceEth = Number(web3.utils.fromWei(balance, 'ether'));
+      const balanceHex = (await ethereum.request({
+        method: 'eth_getBalance',
+        params: [accounts[0], 'latest'],
+      })) as string;
+      const balance = BigInt(balanceHex || '0x0');
+      const balanceEth = Number(formatEther(balance));
 
       setState({
         isConnected: true,
@@ -198,13 +196,14 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         const chainIdHex = (await ethereum.request({ method: 'eth_chainId' })) as string;
         const chainId = parseInt(chainIdHex, 16);
 
-        const Web3Module = await import('web3');
-        // @ts-ignore
-        const Web3Ctor: typeof Web3 = Web3Module.default || Web3Module;
-        // @ts-ignore
-        const web3 = new Web3Ctor(ethereum as any);
-        const balance = await web3.eth.getBalance(arr[0]);
-        const balanceEth = Number(web3.utils.fromWei(balance, 'ether'));
+        const { createWalletClient, custom, formatEther } = await import('viem');
+        const web3 = createWalletClient({ transport: custom(ethereum as any) });
+        const balanceHex = (await ethereum.request({
+          method: 'eth_getBalance',
+          params: [arr[0], 'latest'],
+        })) as string;
+        const balance = BigInt(balanceHex || '0x0');
+        const balanceEth = Number(formatEther(balance));
 
         setState(prev => ({
           ...prev,
@@ -308,13 +307,19 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
    * Get current balance
    */
   const getBalance = useCallback(async (): Promise<string> => {
-    if (!state.web3 || !state.address) {
+    const ethereum = typeof window !== 'undefined' ? (window as any).ethereum : null;
+    if (!ethereum || !state.address) {
       throw new Error('Wallet not connected');
     }
 
     try {
-      const balance = await state.web3.eth.getBalance(state.address);
-      const balanceEth = Number(state.web3.utils.fromWei(balance, 'ether'));
+      const { formatEther } = await import('viem');
+      const balanceHex = (await ethereum.request({
+        method: 'eth_getBalance',
+        params: [state.address, 'latest'],
+      })) as string;
+      const balance = BigInt(balanceHex || '0x0');
+      const balanceEth = Number(formatEther(balance));
       
       setState(prev => ({
         ...prev,
@@ -326,7 +331,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       throw new Error(`Failed to get balance: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [state.web3, state.address]);
+  }, [state.address]);
 
   /**
    * Clear state
