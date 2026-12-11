@@ -6,6 +6,11 @@
  *   GET  /:id                   One withdrawal with its chain and ledger state
  *   POST /:id/settle-ledger     Record a payout made outside the contract (ledger mode only)
  *   POST /:id/reopen            Start a new on-chain attempt after a failure, cancellation or expiry
+ *   GET  /route                 Which rail this DAO's payouts use now, and why
+ *   GET  /disbursements         Proposal payouts and rotation payouts in one list, with what needs attention
+ *   POST /:id/confirm-receipt   Close a ledger payout: the person paid confirms (or a second officer for an outside payee)
+ *   POST /:id/dispute           Say a ledger payout did not arrive or is wrong (accounting is not reversed; officers review)
+ *   POST /rotation/:cycleId/confirm-receipt | /dispute   The same for a rotation cycle, by its recipient
  *
  * On-chain withdrawals are not settled here: signers act from their own wallets through /onchain.
  */
@@ -23,6 +28,15 @@ import {
   reopenWithdrawal,
   settleLedger,
 } from '../../../../../services/treasuryWithdrawalService';
+import {
+  SettlementError,
+  confirmReceipt,
+  confirmRotationReceipt,
+  disputeReceipt,
+  disputeRotationReceipt,
+  listDisbursements,
+  routeFor,
+} from '../../../../../services/settlementService';
 
 const router = express.Router({ mergeParams: true });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,7 +65,9 @@ async function requireMember(req: Request, res: Response): Promise<{ daoId: stri
 }
 
 function fail(res: Response, err: unknown) {
-  if (err instanceof WithdrawalError) return res.status(err.status).json({ success: false, error: err.message, code: err.code });
+  if (err instanceof WithdrawalError || err instanceof SettlementError) {
+    return res.status(err.status).json({ success: false, error: err.message, code: err.code });
+  }
   return res.status(500).json({ success: false, error: 'Withdrawal request failed' });
 }
 
@@ -63,6 +79,50 @@ router.get('/', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
   } catch (err) {
     fail(res, err);
   }
+});
+
+router.get('/route', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  try { res.json({ success: true, route: await routeFor(ctx.daoId) }); } catch (err) { fail(res, err); }
+});
+
+router.get('/disbursements', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  try { res.json({ success: true, disbursements: await listDisbursements(ctx.daoId) }); } catch (err) { fail(res, err); }
+});
+
+router.post('/rotation/:cycleId/confirm-receipt', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  try {
+    res.json({ success: true, cycle: await confirmRotationReceipt({ daoId: ctx.daoId, cycleId: String(req.params.cycleId), userId: ctx.userId }) });
+  } catch (err) { fail(res, err); }
+});
+
+router.post('/rotation/:cycleId/dispute', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  try {
+    res.json({ success: true, cycle: await disputeRotationReceipt({ daoId: ctx.daoId, cycleId: String(req.params.cycleId), userId: ctx.userId, reason: req.body?.reason }) });
+  } catch (err) { fail(res, err); }
+});
+
+router.post('/:id/confirm-receipt', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  try {
+    res.json({ success: true, withdrawal: await confirmReceipt({ daoId: ctx.daoId, withdrawalId: String(req.params.id), userId: ctx.userId }) });
+  } catch (err) { fail(res, err); }
+});
+
+router.post('/:id/dispute', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  try {
+    res.json({ success: true, withdrawal: await disputeReceipt({ daoId: ctx.daoId, withdrawalId: String(req.params.id), userId: ctx.userId, reason: req.body?.reason }) });
+  } catch (err) { fail(res, err); }
 });
 
 router.get('/:id', authenticate, rateLimitPerUser(60, 60), async (req, res) => {

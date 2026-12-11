@@ -347,6 +347,7 @@ export async function settleLedger(
   try {
     updated = await move(w.id, ['authorized'], {
       state: 'settled',
+      confirmationStatus: 'pending', // closed when the person paid (or a second officer) confirms
       evidenceType: input.evidenceType,
       evidenceReference: ref,
       settledBy: input.userId,

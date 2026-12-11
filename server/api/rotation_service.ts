@@ -32,6 +32,7 @@ import {
   initiateDarajaB2cPayout,
   MAX_B2C_AMOUNT_KES,
 } from '../services/mpesaB2cPayoutService';
+import { SettlementError, assertLedgerAllowed } from '../services/settlementService';
 
 const logger = new Logger('rotation-service');
 
@@ -1062,6 +1063,7 @@ export async function completeManualRotation(
   cycleId: string,
   confirmerUserId: string
 ) {
+  await assertLedgerAllowed(daoId);
   const result = await db.transaction(async (tx) => {
     const [cycle] = await tx
       .select()
@@ -1591,6 +1593,7 @@ export async function completeManualRotationHandler(req: Request, res: Response)
     const result = await completeManualRotation(daoId, cycleId, confirmerUserId);
     return res.json(result);
   } catch (err) {
+    if (err instanceof SettlementError) return res.status(err.status).json({ error: err.message, code: err.code });
     logger.error(`Handler error completing manual rotation: ${err}`);
     const message = err instanceof Error ? err.message : 'Failed to complete manual payout';
     const code = (err as { code?: string } | null)?.code;
@@ -1614,6 +1617,8 @@ export async function markRotationCyclePaid(
   confirmedByUserId: string,
   reference: string
 ) {
+  // Once the DAO's treasury is live this rail is closed: the same payout must not settle twice.
+  await assertLedgerAllowed(daoId);
   // Atomic operation to mark a ledger-mode cycle as paid, update contributions and schedule
   return db.transaction(async (tx) => {
     const [cycle] = await tx
@@ -1714,6 +1719,7 @@ export async function markCyclePaidHandler(req: Request, res: Response) {
         return res.json({ success: true, cycle: result.cycle });
     }
   } catch (err) {
+    if (err instanceof SettlementError) return res.status(err.status).json({ error: err.message, code: err.code });
     logger.error(`Handler error: ${err}`);
     return res.status(500).json({ error: 'Failed to mark cycle as paid' });
   }
