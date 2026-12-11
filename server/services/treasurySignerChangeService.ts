@@ -173,6 +173,8 @@ export interface SignerHealth {
   summary: string;
   replacements: Array<{ userId: string; address: string; name: string }>;
   canRemoveOne: boolean;
+  /** Everyone who can sign now, with the member each wallet belongs to when known. */
+  roster: Array<{ address: string; userId: string | null; name: string | null }>;
 }
 
 export async function signerHealth(daoId: string, chain: ActivationChain = createEthersActivationChain(), now = new Date()): Promise<SignerHealth> {
@@ -180,14 +182,16 @@ export async function signerHealth(daoId: string, chain: ActivationChain = creat
   const roster = await readRoster(dep, chain);
   const cutoff = new Date(now.getTime() - inactiveDays() * 86_400_000);
   const findings: Finding[] = [];
+  const people: SignerHealth['roster'] = [];
 
   for (const addr of roster.signers) {
     const [owner] = await db
-      .select({ id: users.id, lastLoginAt: users.lastLoginAt, banned: users.isBanned })
+      .select({ id: users.id, lastLoginAt: users.lastLoginAt, banned: users.isBanned, username: users.username })
       .from(users)
       .where(and(sql`lower(${users.walletAddress}) = ${addr.toLowerCase()}`, sql`${users.walletVerifiedAt} IS NOT NULL`))
       .limit(1);
 
+    people.push({ address: addr, userId: owner?.id ?? null, name: owner?.username ? String(owner.username) : null });
     if (!owner) {
       // The address is no longer anyone's verified wallet. A wallet the user retired points to a lost key.
       const [w] = await db.select({ userId: wallets.userId, isActive: wallets.isActive }).from(wallets)
@@ -264,6 +268,7 @@ export async function signerHealth(daoId: string, chain: ActivationChain = creat
   return {
     status, signers: n, threshold: roster.threshold, tolerance: n - roster.threshold, findings, summary, replacements,
     canRemoveOne: !rosterProblem({ signers: roster.signers.slice(1), threshold: roster.threshold }),
+    roster: people,
   };
 }
 

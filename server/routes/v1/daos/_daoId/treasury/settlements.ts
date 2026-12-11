@@ -90,7 +90,7 @@ router.get('/route', authenticate, rateLimitPerUser(60, 60), async (req, res) =>
 router.get('/disbursements', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
-  try { res.json({ success: true, disbursements: await listDisbursements(ctx.daoId) }); } catch (err) { fail(res, err); }
+  try { res.json({ success: true, disbursements: await listDisbursements(ctx.daoId, new Date(), ctx.userId) }); } catch (err) { fail(res, err); }
 });
 
 router.post('/rotation/:cycleId/confirm-receipt', authenticate, rateLimitPerUser(10, 60), async (req, res) => {

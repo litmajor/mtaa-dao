@@ -181,6 +181,9 @@ describe('requests, the vote that names the change, and signer health (database,
     let h = await signerHealth(g.daoId, fake(g.addrs));
     expect(h.status).toBe('ok');
     expect(h.tolerance).toBe(1);
+    // the screen lists every signer with the person behind the wallet
+    expect(h.roster.map((r) => r.address.toLowerCase()).sort()).toEqual(g.addrs.map((a: string) => a.toLowerCase()).sort());
+    expect(h.roster.every((r) => r.userId && r.name)).toBe(true);
 
     // one signer left the DAO: critical, but 2 of 3 can still sign
     await db.update(daoMemberships).set({ status: 'rejected' } as any).where(eq(daoMemberships.userId, g.signerUsers[2]));

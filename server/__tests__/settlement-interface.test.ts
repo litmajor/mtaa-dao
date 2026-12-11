@@ -54,6 +54,11 @@ describe('closing a ledger payout', () => {
     await rejected(confirmReceipt({ daoId: s.daoId, withdrawalId: w.id, userId: s.officers[2] }), 'NOT_THE_RECIPIENT');
     await rejected(confirmReceipt({ daoId: s.daoId, withdrawalId: w.id, userId: s.officers[1] }), 'NOT_THE_RECIPIENT');
     expect((await listDisbursements(s.daoId))[0].confirmation).toBe('pending');
+    // each person is told whether they may close it
+    const asViewer = async (u: string) => (await listDisbursements(s.daoId, new Date(), u))[0].viewer;
+    expect(await asViewer(payee)).toEqual({ canConfirm: true, as: 'recipient' });
+    expect(await asViewer(s.officers[2])).toEqual({ canConfirm: false, as: null });
+    expect(await asViewer(s.officers[1])).toEqual({ canConfirm: false, as: null });
 
     const closed = await confirmReceipt({ daoId: s.daoId, withdrawalId: w.id, userId: payee });
     expect(closed.confirmationStatus).toBe('confirmed');
