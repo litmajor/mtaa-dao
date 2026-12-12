@@ -3,6 +3,7 @@
  * Execute all database migrations to set up the database
  */
 
+import { pool } from '../../db';
 import { migrateCEXTables, rollbackCEXTables } from './004-cex-tables';
 import { migrateFuturesInfrastructure, rollbackFuturesInfrastructure } from './005-futures-infrastructure';
 import { migrateNotificationTables } from './001-notification-system';
@@ -110,6 +111,9 @@ import { migrateTreasuryActivations } from './071-treasury-activations';
 import { migrateTreasurySignerChanges } from './072-treasury-signer-changes';
 import { migratePayoutConfirmation } from './073-payout-confirmation';
 
+// Bump this when adding or changing migrations in this runner.
+const CURRENT_MIGRATION_REVISION = '073';
+
 export interface MigrationResult {
   success: boolean;
   timestamp: Date;
@@ -125,6 +129,26 @@ export async function runAllMigrations(): Promise<MigrationResult> {
   const errors: string[] = [];
 
   try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.schema_migration_state (
+        id SMALLINT PRIMARY KEY CHECK (id = 1),
+        revision TEXT NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    const state = await pool.query<{ revision: string }>(
+      'SELECT revision FROM public.schema_migration_state WHERE id = 1'
+    );
+    if (
+      state.rows[0]?.revision === CURRENT_MIGRATION_REVISION &&
+      process.env.FORCE_MIGRATIONS !== 'true'
+    ) {
+      const duration = Date.now() - startTime;
+      console.log(`[MIGRATIONS] Schema is current at revision ${CURRENT_MIGRATION_REVISION}; skipping`);
+      return { success: true, timestamp: new Date(), duration };
+    }
+
     console.log('🚀 Starting migration sequence...\n');
 
     // Run in order to respect dependencies
@@ -537,6 +561,15 @@ export async function runAllMigrations(): Promise<MigrationResult> {
     }
 
     const duration = Date.now() - startTime;
+    if (errors.length === 0) {
+      await pool.query(
+        `INSERT INTO public.schema_migration_state (id, revision, applied_at)
+         VALUES (1, $1, NOW())
+         ON CONFLICT (id) DO UPDATE
+         SET revision = EXCLUDED.revision, applied_at = EXCLUDED.applied_at`,
+        [CURRENT_MIGRATION_REVISION]
+      );
+    }
     console.log(`\n✅ All migrations completed in ${duration}ms`);
 
     return {

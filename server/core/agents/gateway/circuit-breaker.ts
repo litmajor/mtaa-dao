@@ -39,6 +39,10 @@ export class CircuitBreaker {
 
     if (this.state === "half-open") {
       this.successCount++;
+      console.log(
+        `[CircuitBreaker] ${this.name}: half-open probe succeeded ` +
+          `(${this.successCount}/${this.config.successThreshold})`
+      );
 
       if (this.successCount >= this.config.successThreshold) {
         this.transitionTo("closed");
@@ -60,6 +64,7 @@ export class CircuitBreaker {
     }
 
     if (this.state === "half-open") {
+      console.warn(`[CircuitBreaker] ${this.name}: half-open probe failed; reopening`);
       this.transitionTo("open");
     }
   }

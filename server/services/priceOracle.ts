@@ -163,7 +163,7 @@ const HARDCODED_NAMES: Record<string, string> = {
   WBTC: 'Wrapped Bitcoin',
 };
 
-const CEX_INCOMPATIBLE_STABLES = new Set(['CUSD', 'CEUR']);
+const CEX_INCOMPATIBLE_STABLES = new Set(['CUSD', 'CEUR', 'CKES']);
 
 // ─────────────────────────────────────────────────────────────
 // Small utilities

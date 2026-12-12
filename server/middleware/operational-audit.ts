@@ -74,61 +74,49 @@ export function auditLoggerCaptureRequest(req: AuditableRequest, res: Response, 
  * Middleware to log completed request to audit trail
  * Should be mounted after request processing
  */
-export async function auditLoggerRecordResponse(req: AuditableRequest, res: Response, next: NextFunction) {
-  try {
-    const auditLogger = getAuditLogger();
+export function auditLoggerRecordResponse(req: AuditableRequest, res: Response, next: NextFunction) {
+  const shouldLog =
+    req.path.includes('/api/admin/') ||
+    req.method !== 'GET' ||
+    req.query.audit === 'true';
 
-    // Only log admin/operational routes by default
-    const shouldLog =
-      req.path.includes('/api/admin/') ||
-      req.method !== 'GET' || // Log all write operations
-      req.query.audit === 'true'; // Explicit audit flag
+  if (!shouldLog) {
+    return next();
+  }
 
-    if (!shouldLog) {
-      return next();
-    }
+  res.once('finish', () => {
+    try {
+      const auditLogger = getAuditLogger();
+      const duration = req.auditStartTime ? Date.now() - req.auditStartTime : 0;
+      const actor = (req as any).user?.id || 'guest';
+      const statusCode = res.statusCode;
+      const isAuthenticationRequest = req.path.startsWith('/api/auth/');
 
-    const duration = req.auditStartTime ? Date.now() - req.auditStartTime : 0;
-    const actor = (req as any).user?.id || req.ip || 'unknown';
-    const statusCode = res.statusCode;
+      let actionDescription = `${req.method} ${req.path}`;
+      if (isAuthenticationRequest) {
+        actionDescription = `AUTHENTICATION: ${actionDescription}`;
+      } else if (req.path.includes('/admin/')) {
+        if (req.method === 'GET') actionDescription = `ADMIN_GET: ${req.path}`;
+        if (req.method === 'POST') actionDescription = `ADMIN_CREATE: ${req.path}`;
+        if (req.method === 'PUT') actionDescription = `ADMIN_UPDATE: ${req.path}`;
+        if (req.method === 'DELETE') actionDescription = `ADMIN_DELETE: ${req.path}`;
+      }
 
-    // Determine action type from request
-    let actionDescription = `${req.method} ${req.path}`;
-    if (req.path.includes('/admin/')) {
-      if (req.method === 'GET') actionDescription = `ADMIN_GET: ${req.path}`;
-      if (req.method === 'POST') actionDescription = `ADMIN_CREATE: ${req.path}`;
-      if (req.method === 'PUT') actionDescription = `ADMIN_UPDATE: ${req.path}`;
-      if (req.method === 'DELETE') actionDescription = `ADMIN_DELETE: ${req.path}`;
-    }
+      const action = isAuthenticationRequest
+        ? AuditActionType.AUTHENTICATION
+        : AuditActionType.CONFIG_CHANGED;
+      const newState = statusCode < 400
+        ? req.auditResponseBody
+        : { error: req.auditResponseBody?.error || 'Unknown error', statusCode };
 
-    // Log successful operations
-    if (statusCode < 400) {
-      await auditLogger.logEvent(
-        AuditActionType.CONFIG_CHANGED,
-        actor,
-        undefined, // targetService
-        req.path, // targetResource
-        req.auditRequestBody, // previousState (input)
-        req.auditResponseBody, // newState (output)
-        actionDescription,
-        {
-          method: req.method,
-          path: req.path,
-          statusCode,
-          duration,
-          remoteAddr: req.ip,
-        }
-      );
-    } else {
-      // Log errors too
-      await auditLogger.logEvent(
-        AuditActionType.CONFIG_CHANGED,
+      void auditLogger.logEvent(
+        action,
         actor,
         undefined,
         req.path,
         req.auditRequestBody,
-        { error: req.auditResponseBody?.error || 'Unknown error', statusCode },
-        `${actionDescription} - FAILED`,
+        newState,
+        statusCode < 400 ? actionDescription : `${actionDescription} - FAILED`,
         {
           method: req.method,
           path: req.path,
@@ -136,14 +124,15 @@ export async function auditLoggerRecordResponse(req: AuditableRequest, res: Resp
           duration,
           remoteAddr: req.ip,
         }
-      );
+      ).catch((error) => {
+        console.error('[AuditLogger] Error recording response:', error);
+      });
+    } catch (error) {
+      console.error('[AuditLogger] Error recording response:', error);
     }
+  });
 
-    next();
-  } catch (error) {
-    console.error('[AuditLogger] Error recording response:', error);
-    next();
-  }
+  next();
 }
 
 /**

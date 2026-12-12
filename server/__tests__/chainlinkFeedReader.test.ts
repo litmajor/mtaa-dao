@@ -72,6 +72,31 @@ describe('Chainlink feed configuration', () => {
 });
 
 describe('Chainlink Gateway adapter request compatibility', () => {
+  it('uses the existing valuation feed map when the legacy gateway map is absent', () => {
+    vi.stubEnv('CHAINLINK_FEED_MAP', '');
+    vi.stubEnv(
+      'CHAINLINK_VALUATION_FEEDS',
+      JSON.stringify({
+        CELO: {
+          chainId: 42220,
+          address: CELO_FEED,
+          heartbeatSeconds: 240,
+          expectedDescription: 'CELO / USD',
+          mode: 'quorum',
+        },
+      })
+    );
+
+    const adapter = new ChainlinkAdapter({
+      name: 'chainlink',
+      rpcUrl: 'http://localhost:8545',
+    });
+
+    expect(adapter.supportsDataType('price', { symbol: 'CELO' })).toBe(true);
+    expect(adapter.supportsDataType('price', { symbol: 'BNB' })).toBe(false);
+    expect(adapter.supportsDataType('risk')).toBe(false);
+  });
+
   it('accepts the Gateway single-symbol request shape without throwing a parameter error', async () => {
     const adapter = new ChainlinkAdapter({
       name: 'chainlink',

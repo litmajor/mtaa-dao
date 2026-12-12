@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/hooks/useAuth';
+import { authClient } from '@/utils/authClient';
 
 interface FeatureFlags {
   daos: boolean;
@@ -76,17 +77,12 @@ const defaultFlags: FeatureFlags = {
 };
 
 export function useFeatureFlags() {
-  const { user } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   
   const { data: response, isLoading, error } = useQuery<FeaturesResponse>({
     queryKey: ['features', user?.id],
-    queryFn: async () => {
-      const res = await fetch('/api/features');
-      if (!res.ok) {
-        throw new Error('Failed to fetch feature flags');
-      }
-      return res.json();
-    },
+    queryFn: () => authClient.get<FeaturesResponse>('/api/features/flags'),
+    enabled: !authLoading && isAuthenticated,
     staleTime: 5 * 60 * 1000, // 5 minutes cache
     gcTime: 10 * 60 * 1000, // 10 minutes before garbage collection
   });

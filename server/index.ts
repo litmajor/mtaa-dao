@@ -93,6 +93,7 @@ import analyzerRoutes from './routes/analyzer';
 import defenderRoutes from './routes/defender'; 
 import exchangeRoutes from './routes/exchanges'; 
 import featureAnalyticsRoutes from './routes/featureAnalytics';
+import featureRoutes from './routes/features';
 import graphPropagationRoutes from './routes/graph-propagation'; 
 import personasRouter from './routes/personas';
 import paymentRequestsRoutes from './routes/payment-requests';
@@ -632,30 +633,6 @@ notificationService.on('notification_created', (data: NotificationsWS.Notificati
 });
 
 app.locals.socketIO = io;
-
-// Injected Tracking Custom JSON Capture Logger Middleware
-app.use((req, res, next) => {
-  const start = Date.now();
-  const reqPath = req.path;
-  let capturedJsonResponse: Record<string, unknown> | undefined = undefined;
-  const originalResJson = res.json;
-
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
-
-  res.on("finish", () => {
-    const duration = Date.now() - start;
-    if (reqPath.startsWith("/api")) {
-      let logLine = `${req.method} ${req.url} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      if (logLine.length > 80) logLine = logLine.slice(0, 79) + "…";
-      logger.info(logLine);
-    }
-  });
-  next();
-});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PUBLIC-ONLY early router
@@ -1687,6 +1664,7 @@ process.on('uncaughtException', (error) => {
     } else {
       console.log('[STARTUP] Skipping duplicate mount: /api/exchanges (handled by registerRoutes)');
     }
+    app.use('/api/features', featureRoutes); // User feature visibility and gating
     app.use('/api/features', isAuthenticated, requireRole('super_admin'), featureAnalyticsRoutes); // Feature tracking and analytics
     if (!(app as any).locals?.routesRegistered) {
       app.use('/api/propagation', isAuthenticated, requireRole('super_admin'), graphPropagationRoutes); // Graph Propagation Engine (Phase B & C)

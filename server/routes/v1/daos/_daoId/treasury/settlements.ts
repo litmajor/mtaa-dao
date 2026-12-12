@@ -71,7 +71,7 @@ function fail(res: Response, err: unknown) {
   return res.status(500).json({ success: false, error: 'Withdrawal request failed' });
 }
 
-router.get('/', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
+router.get('/', authenticate, rateLimitPerUser('treasury-settlements-list', 60, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -81,19 +81,19 @@ router.get('/', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
   }
 });
 
-router.get('/route', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
+router.get('/route', authenticate, rateLimitPerUser('treasury-settlements-route', 60, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, route: await routeFor(ctx.daoId) }); } catch (err) { fail(res, err); }
 });
 
-router.get('/disbursements', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
+router.get('/disbursements', authenticate, rateLimitPerUser('treasury-settlements-disbursements', 60, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, disbursements: await listDisbursements(ctx.daoId, new Date(), ctx.userId) }); } catch (err) { fail(res, err); }
 });
 
-router.post('/rotation/:cycleId/confirm-receipt', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+router.post('/rotation/:cycleId/confirm-receipt', authenticate, rateLimitPerUser('treasury-settlements-rotation-confirm', 10, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -101,7 +101,7 @@ router.post('/rotation/:cycleId/confirm-receipt', authenticate, rateLimitPerUser
   } catch (err) { fail(res, err); }
 });
 
-router.post('/rotation/:cycleId/dispute', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+router.post('/rotation/:cycleId/dispute', authenticate, rateLimitPerUser('treasury-settlements-rotation-dispute', 10, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -109,7 +109,7 @@ router.post('/rotation/:cycleId/dispute', authenticate, rateLimitPerUser(10, 60)
   } catch (err) { fail(res, err); }
 });
 
-router.post('/:id/confirm-receipt', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+router.post('/:id/confirm-receipt', authenticate, rateLimitPerUser('treasury-settlements-confirm', 10, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -117,7 +117,7 @@ router.post('/:id/confirm-receipt', authenticate, rateLimitPerUser(10, 60), asyn
   } catch (err) { fail(res, err); }
 });
 
-router.post('/:id/dispute', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+router.post('/:id/dispute', authenticate, rateLimitPerUser('treasury-settlements-dispute', 10, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -125,7 +125,7 @@ router.post('/:id/dispute', authenticate, rateLimitPerUser(10, 60), async (req, 
   } catch (err) { fail(res, err); }
 });
 
-router.get('/:id', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
+router.get('/:id', authenticate, rateLimitPerUser('treasury-settlements-detail', 60, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -135,7 +135,7 @@ router.get('/:id', authenticate, rateLimitPerUser(60, 60), async (req, res) => {
   }
 });
 
-router.post('/:id/settle-ledger', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+router.post('/:id/settle-ledger', authenticate, rateLimitPerUser('treasury-settlements-ledger-settle', 10, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -152,7 +152,7 @@ router.post('/:id/settle-ledger', authenticate, rateLimitPerUser(10, 60), async 
   }
 });
 
-router.post('/:id/reopen', authenticate, rateLimitPerUser(10, 60), async (req, res) => {
+router.post('/:id/reopen', authenticate, rateLimitPerUser('treasury-settlements-reopen', 10, '1min'), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {

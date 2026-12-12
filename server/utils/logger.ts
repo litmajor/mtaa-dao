@@ -131,6 +131,33 @@ export class Logger {
   private static fallbackDirEnsured = false;
   private static dbSinkUnavailableWarned = false;
 
+  private async writeFallbackLog(
+    level: string,
+    message: string,
+    metadata: Record<string, unknown>,
+    persistence = 'database-rate-limited'
+  ): Promise<void> {
+    try {
+      const fallbackDir = path.join(process.cwd(), 'logs');
+      if (!Logger.fallbackDirEnsured) {
+        await fs.promises.mkdir(fallbackDir, { recursive: true });
+        Logger.fallbackDirEnsured = true;
+      }
+      const fallbackPath = path.join(fallbackDir, 'db-fallback.log');
+      const payload = {
+        timestamp: new Date().toISOString(),
+        level,
+        service: this.service,
+        message,
+        metadata,
+        persistence,
+      };
+      await fs.promises.appendFile(fallbackPath, JSON.stringify(payload) + '\n');
+    } catch (error) {
+      console.error('[DBLog] Failed to write fallback log', redactSensitiveData(error));
+    }
+  }
+
   constructor(service: string = 'api', context: LogContext = {}) {
     this.service = service;
     this.context = context;
@@ -150,11 +177,16 @@ export class Logger {
     alreadySanitizedMeta: Record<string, unknown>
   ): Promise<void> {
     const isStartup = (globalThis as typeof globalThis & { isServerStarting?: boolean }).isServerStarting === true;
-    if (isStartup || Date.now() < Logger.dbLoggingDisabledUntil) {
+    if (isStartup) {
       return;
     }
 
     const now = Date.now();
+    if (now < Logger.dbLoggingDisabledUntil) {
+      await this.writeFallbackLog(level, message, alreadySanitizedMeta);
+      return;
+    }
+
     if (now - Logger.dbLogWindowStart > 60_000) {
       Logger.dbLogWindowStart = now;
       Logger.dbLogCount = 0;
@@ -163,6 +195,7 @@ export class Logger {
     if (Logger.dbLogCount >= Logger.DB_LOG_RATE_LIMIT) {
       Logger.dbLoggingDisabledUntil = now + 60_000;
       console.warn('[DBLog] Rate limit exceeded — temporarily disabling DB logging for 60s');
+      await this.writeFallbackLog(level, message, alreadySanitizedMeta);
       return;
     }
 
@@ -199,26 +232,10 @@ export class Logger {
       if (critical.test(errorMsg)) {
         Logger.dbLoggingDisabledUntil = Date.now() + 60_000;
         console.error('[DBLog] Critical database logging failure; disabling DB logging for 60s', errorContext);
-
-        try {
-          const fallbackDir = path.join(process.cwd(), 'logs');
-          if (!Logger.fallbackDirEnsured) {
-            await fs.promises.mkdir(fallbackDir, { recursive: true });
-            Logger.fallbackDirEnsured = true;
-          }
-          const fallbackPath = path.join(fallbackDir, 'db-fallback.log');
-          const payload = {
-            timestamp: new Date().toISOString(),
-            level,
-            service: this.service,
-            message,
-            metadata: alreadySanitizedMeta,
-            error: errorContext.error,
-          };
-          await fs.promises.appendFile(fallbackPath, JSON.stringify(payload) + '\n');
-        } catch (fsErr) {
-          console.error('[DBLog] Failed to write fallback log', redactSensitiveData(fsErr));
-        }
+        await this.writeFallbackLog(level, message, {
+          ...alreadySanitizedMeta,
+          dbError: errorContext.error,
+        }, 'database-failure');
       }
     }
   }
@@ -263,6 +280,15 @@ export class Logger {
     this.log('debug', message, meta);
   }
 
+  access(level: 'info' | 'warn' | 'error', message: string, meta: Record<string, unknown> = {}) {
+    const logData = redactSensitiveData({
+      service: this.service,
+      ...this.context,
+      ...meta,
+    });
+    winstonLogger.log(level, message, logData);
+  }
+
   async auditLog(action: string, resource: string, details: Record<string, unknown> = {}) {
     this.info(`Audit: ${action} on ${resource}`, { audit: true, action, resource, details });
   }
@@ -294,52 +320,28 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
   const reqLogger = logger.child({
     requestId,
     method: req.method,
-    url: req.url,
-    ipAddress: req.ip,
-    userAgent: req.get('User-Agent') || '',
+    path: req.path,
     userId: typeof userClaimsSub === 'string' ? userClaimsSub : undefined,
   });
 
   (req as RequestWithLogger).logger = reqLogger;
 
-  if (env.ENABLE_REQUEST_LOGGING === 'true') {
-    reqLogger.info('Request started', {
+  res.once('finish', () => {
+    const durationMs = Date.now() - start;
+    const level = res.statusCode >= 500
+      ? 'error'
+      : res.statusCode >= 400 || durationMs >= 1000
+        ? 'warn'
+        : 'info';
+
+    logger.access(level, 'HTTP request completed', {
+      requestId,
       method: req.method,
-      url: req.url,
-      query: req.query,
-      body: req.method !== 'GET' ? req.body : undefined,
+      path: req.path,
+      statusCode: res.statusCode,
+      durationMs,
     });
-  }
-
-  let logged = false;
-  const originalSend = res.send;
-  res.send = function (this: Response, body: unknown) {
-    if (!logged) {
-      logged = true;
-      const duration = Date.now() - start;
-      let responseSize = 0;
-      try {
-        responseSize = typeof body === 'string'
-          ? Buffer.byteLength(body)
-          : Buffer.isBuffer(body)
-            ? body.length
-            : JSON.stringify(body)?.length ?? 0;
-      } catch {
-        reqLogger.warn('Unable to calculate response size', {
-          requestId,
-          responseSizeCalculationFailed: true,
-        });
-        responseSize = 0;
-      }
-
-      reqLogger.info('Request completed', {
-        statusCode: res.statusCode,
-        duration,
-        responseSize,
-      });
-    }
-    return (originalSend as (this: Response, body?: unknown) => unknown).call(this, body);
-  } as typeof res.send;
+  });
 
   next();
 };

@@ -65,21 +65,22 @@ function fail(res: Response, err: unknown) {
   return res.status(500).json({ success: false, error: 'Request failed' });
 }
 
-const guard = (limit: number) => [authenticate, rateLimitPerUser(limit, 60)] as const;
+const guard = (operation: string, limit: number) =>
+  [authenticate, rateLimitPerUser(operation, limit, '1min')] as const;
 
-router.get('/health', ...guard(30), async (req, res) => {
+router.get('/health', ...guard('treasury-signers-health', 30), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, health: await signerHealth(ctx.daoId) }); } catch (err) { fail(res, err); }
 });
 
-router.get('/changes', ...guard(60), async (req, res) => {
+router.get('/changes', ...guard('treasury-signers-changes', 60), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, changes: await listChanges(ctx.daoId) }); } catch (err) { fail(res, err); }
 });
 
-router.post('/request', ...guard(5), async (req, res) => {
+router.post('/request', ...guard('treasury-signers-request', 5), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   const b = req.body || {};
@@ -98,7 +99,7 @@ router.post('/request', ...guard(5), async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
-router.post('/sync', ...guard(20), async (req, res) => {
+router.post('/sync', ...guard('treasury-signers-sync', 20), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -108,13 +109,13 @@ router.post('/sync', ...guard(20), async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
-router.post('/:id/prepare', ...guard(10), async (req, res) => {
+router.post('/:id/prepare', ...guard('treasury-signers-prepare', 10), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, transaction: await prepareChange({ changeId: String(req.params.id), daoId: ctx.daoId, userId: ctx.userId }) }); } catch (err) { fail(res, err); }
 });
 
-router.post('/:id/cancel', ...guard(10), async (req, res) => {
+router.post('/:id/cancel', ...guard('treasury-signers-cancel', 10), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, change: await cancelChange({ changeId: String(req.params.id), daoId: ctx.daoId, userId: ctx.userId }) }); } catch (err) { fail(res, err); }

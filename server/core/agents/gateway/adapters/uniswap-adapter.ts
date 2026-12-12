@@ -51,6 +51,7 @@
 
 import { BaseAdapter } from "./base-adapter";
 import { type AdapterResponse, type NormalizedData, type BaseAdapterConfig } from "../types";
+import { TokenRegistry } from "../../../../../shared/tokenRegistry";
 
 // Verified directly against docs.uniswap.org/api/subgraph/overview.
 // Each chain has its own dedicated V3 subgraph — there is no single
@@ -67,8 +68,30 @@ const V3_SUBGRAPH_IDS: Record<string, string> = {
 };
 
 export class UniswapAdapter extends BaseAdapter {
-  supportsDataType(dataType: string): boolean {
-    return dataType === "price" || dataType === "liquidity";
+  supportsDataType(dataType: string, params?: unknown): boolean {
+    if (dataType === "liquidity") {
+      const request = params && typeof params === "object" ? params as Record<string, unknown> : {};
+      const chain = typeof request.chain === "string" ? request.chain : "celo";
+      return V3_SUBGRAPH_IDS[chain] !== undefined;
+    }
+    if (dataType !== "price") return false;
+
+    const request = params && typeof params === "object" ? params as Record<string, unknown> : {};
+    const symbol = typeof request.symbol === "string"
+      ? request.symbol.trim().toUpperCase()
+      : "";
+    if (!symbol) return false;
+
+    const requestedChains = Array.isArray(request.chains)
+      ? request.chains.filter((chain): chain is string => typeof chain === "string")
+      : [typeof request.chain === "string" ? request.chain : "celo"];
+    const supportedChains = requestedChains.filter((chain) => V3_SUBGRAPH_IDS[chain] !== undefined);
+    if (supportedChains.length === 0) return false;
+
+    if (typeof request.tokenAddress === "string" && request.tokenAddress.trim()) return true;
+    return supportedChains.some(
+      (chain) => chain !== "celo" || TokenRegistry.getCeloDEXTokens().has(symbol)
+    );
   }
 
   constructor(config: BaseAdapterConfig) {

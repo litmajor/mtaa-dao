@@ -66,21 +66,22 @@ function fail(res: Response, err: unknown) {
   return res.status(500).json({ success: false, error: 'Request failed' });
 }
 
-const guard = (limit: number) => [authenticate, rateLimitPerUser(limit, 60)] as const;
+const guard = (operation: string, limit: number) =>
+  [authenticate, rateLimitPerUser(operation, limit, '1min')] as const;
 
-router.get('/readiness', ...guard(30), async (req, res) => {
+router.get('/readiness', ...guard('treasury-activation-readiness', 30), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, readiness: await checkReadiness(ctx.daoId) }); } catch (err) { fail(res, err); }
 });
 
-router.get('/', ...guard(60), async (req, res) => {
+router.get('/', ...guard('treasury-activation-list', 60), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, activations: await listActivations(ctx.daoId) }); } catch (err) { fail(res, err); }
 });
 
-router.post('/request', ...guard(5), async (req, res) => {
+router.post('/request', ...guard('treasury-activation-request', 5), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -89,7 +90,7 @@ router.post('/request', ...guard(5), async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
-router.post('/sync', ...guard(20), async (req, res) => {
+router.post('/sync', ...guard('treasury-activation-sync', 20), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try {
@@ -99,25 +100,25 @@ router.post('/sync', ...guard(20), async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
-router.post('/deposit/prepare', ...guard(20), async (req, res) => {
+router.post('/deposit/prepare', ...guard('treasury-activation-deposit-prepare', 20), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, ...(await prepareDeposit({ daoId: ctx.daoId, userId: ctx.userId, amount: String(req.body?.amount ?? '') })) }); } catch (err) { fail(res, err); }
 });
 
-router.post('/deposit/record', ...guard(20), async (req, res) => {
+router.post('/deposit/record', ...guard('treasury-activation-deposit-record', 20), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, ...(await recordDeposit({ daoId: ctx.daoId, userId: ctx.userId, txHash: String(req.body?.txHash || '') })) }); } catch (err) { fail(res, err); }
 });
 
-router.post('/:id/prepare', ...guard(10), async (req, res) => {
+router.post('/:id/prepare', ...guard('treasury-activation-prepare', 10), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, transaction: await prepareActivation({ activationId: String(req.params.id), daoId: ctx.daoId, userId: ctx.userId }) }); } catch (err) { fail(res, err); }
 });
 
-router.post('/:id/cancel', ...guard(10), async (req, res) => {
+router.post('/:id/cancel', ...guard('treasury-activation-cancel', 10), async (req, res) => {
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, activation: await cancelActivation({ activationId: String(req.params.id), daoId: ctx.daoId, userId: ctx.userId }) }); } catch (err) { fail(res, err); }

@@ -233,6 +233,11 @@ export class CCXTAggregator {
           apiKey: config.apiKey,
           secret: config.apiSecret,
         };
+        if (name === 'okx') {
+          exchangeConfig.options = {
+            fetchMarkets: { types: ['spot', 'future', 'swap'] },
+          };
+        }
         if (name === 'kraken' || name === 'okx') {
           exchangeConfig.password = process.env[`${name.toUpperCase()}_PASSPHRASE`];
         }
@@ -329,10 +334,20 @@ export class CCXTAggregator {
       // Add a per-exchange timeout to avoid permanently blocking callers if an exchange stalls.
       const LOAD_MARKETS_TIMEOUT_MS = this.getLoadMarketsTimeout(exchangeName);
       const loadOp = exchange.loadMarkets();
-      await Promise.race([
-        loadOp,
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`loadMarkets timeout after ${LOAD_MARKETS_TIMEOUT_MS}ms`)), LOAD_MARKETS_TIMEOUT_MS)),
-      ]);
+      let timeoutHandle: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          loadOp,
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(
+              () => reject(new Error(`loadMarkets timeout after ${LOAD_MARKETS_TIMEOUT_MS}ms`)),
+              LOAD_MARKETS_TIMEOUT_MS
+            );
+          }),
+        ]);
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      }
       logger.info(
         `[CCXTAggregator] loadMarkets complete for ${exchangeName} ` +
         `(${Object.keys(exchange.markets).length} markets, ${Date.now() - start}ms)`
@@ -378,12 +393,25 @@ export class CCXTAggregator {
       logger.info('[CCXTAggregator] Warmup: pre-loading markets for high-volume exchanges');
       const eager = this.EAGER_WARMUP_EXCHANGES.filter((name) => this.exchanges.has(name));
       const names = eager.length > 0 ? eager : Array.from(this.exchanges.keys());
-      await Promise.all(
-        names.map((n) => this.ensureMarketsLoaded(n).catch((err) => {
-          logger.warn(`[CCXTAggregator] Warmup failed for ${n}: ${err?.message || err}`);
-        }))
-      );
-      logger.info('[CCXTAggregator] Warmup complete');
+      const outcomes = await Promise.all(names.map(async (name) => {
+        const startedAt = Date.now();
+        try {
+          await this.ensureMarketsLoaded(name);
+          const marketCount = Object.keys(this.exchanges.get(name)?.markets || {}).length;
+          logger.info(
+            `[CCXTAggregator] Warmup ready for ${name} ` +
+            `(${marketCount} markets, ${Date.now() - startedAt}ms)`
+          );
+          return `${name}=ready`;
+        } catch (err: any) {
+          logger.warn(
+            `[CCXTAggregator] Warmup failed for ${name} ` +
+            `(${Date.now() - startedAt}ms): ${err?.message || err}`
+          );
+          return `${name}=failed`;
+        }
+      }));
+      logger.info(`[CCXTAggregator] Warmup complete: ${outcomes.join(', ')}`);
     } catch (err: any) {
       logger.warn('[CCXTAggregator] Warmup encountered errors:', err?.message || err);
     }

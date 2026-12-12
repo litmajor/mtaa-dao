@@ -840,7 +840,7 @@ router.post(
   authenticate,
   treasuryAdminGuard,
   holdAction('Vault ownership is not checked against the DAO'),
-  rateLimitPerUser('treasury-vaults-rebalance', 5, '1hour'),
+  rateLimitPerUser('treasury-vaults-rebalance', 5, '1h'),
   async (req: Request & { body: RebalanceVaultBody }, res: Response) => {
     try {
       const { daoId, vaultId } = req.params;

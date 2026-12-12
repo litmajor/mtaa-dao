@@ -66,7 +66,7 @@ router.post(
   authenticate,
   treasuryAdminGuard,
   holdAction('Returns success without saving the configuration'),
-  rateLimitPerUser('treasury-multisig-config-set', 5, '1hour'),
+  rateLimitPerUser('treasury-multisig-config-set', 5, '1h'),
   async (req: Request, res: Response) => {
     try {
       const { daoId } = req.params;
@@ -262,7 +262,7 @@ router.delete(
   authenticate,
   treasuryAdminGuard,
   holdAction('Reports removal without removing the signer'),
-  rateLimitPerUser('treasury-multisig-signers-delete', 5, '1hour'),
+  rateLimitPerUser('treasury-multisig-signers-delete', 5, '1h'),
   async (req: Request, res: Response) => {
     try {
       const { daoId, signerId } = req.params;

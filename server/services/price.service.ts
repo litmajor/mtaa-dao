@@ -25,6 +25,8 @@ const COINGECKO_IDS: Record<string, string> = {
   'ETH': 'ethereum',
   'USDC': 'usd-coin',
   'cUSD': 'celo-dollar',
+  'cKES': 'celo-kenyan-shilling',
+  'CKES': 'celo-kenyan-shilling',
   'USDT': 'tether',
   'DAI': 'dai',
   'BTC': 'bitcoin',
@@ -38,6 +40,8 @@ const COINGECKO_IDS: Record<string, string> = {
 const FALLBACK_PRICES: Record<string, number> = {
   'CELO': 0.75,
   'cUSD': 1.0,
+  'cKES': 0.00775,
+  'CKES': 0.00775,
   'USDC': 1.0,
   'cEUR': 1.08,
   'USDT': 1.0,

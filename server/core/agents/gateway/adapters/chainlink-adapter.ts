@@ -16,6 +16,7 @@
 import { ethers } from "ethers";
 import { BaseAdapter } from "./base-adapter";
 import type { AdapterResponse, NormalizedData, BaseAdapterConfig } from "../types";
+import { parseChainlinkFeedConfig } from "../../../../services/chainlinkFeedReader";
 
 // Minimal AggregatorV3Interface ABI — only what we need
 const AGGREGATOR_V3_ABI = [
@@ -39,8 +40,19 @@ const DEFAULT_STALE_FACTOR = 3; // allow up to 3x heartbeat before flagging stal
 const MIN_CONFIDENCE_STALE_PENALTY = 0.5;
  
 export class ChainlinkAdapter extends BaseAdapter {
-  supportsDataType(dataType: string): boolean {
-    return dataType === "price" || dataType === "risk";
+  supportsDataType(dataType: string, params?: unknown): boolean {
+    if (dataType !== "price") return false;
+    const request = params && typeof params === "object" ? params as Record<string, unknown> : {};
+    const requested = Array.isArray(request.symbols)
+      ? request.symbols
+      : typeof request.symbol === "string"
+        ? [request.symbol]
+        : [];
+    return requested.some(
+      (symbol) =>
+        typeof symbol === "string" &&
+        this.feedMap?.[symbol.trim().toUpperCase()] !== undefined
+    );
   }
 
   private rpcUrl: string;
@@ -63,7 +75,8 @@ export class ChainlinkAdapter extends BaseAdapter {
 
     if (Object.keys(this.feedMap).length === 0) {
       throw new Error(
-        "ChainlinkAdapter: no feed addresses configured. Set CHAINLINK_FEED_MAP env var or pass config.feedMap — " +
+        "ChainlinkAdapter: no Celo feed addresses configured. Set CHAINLINK_FEED_MAP, configure Celo entries in " +
+          "CHAINLINK_VALUATION_FEEDS, or pass config.feedMap — " +
           "refusing to start with an empty feed map to avoid silently returning no data."
       );
     }
@@ -82,12 +95,26 @@ export class ChainlinkAdapter extends BaseAdapter {
 
   private loadFeedMapFromEnv(): Record<string, FeedConfig> {
     const raw = process.env.CHAINLINK_FEED_MAP;
-    if (!raw) return {};
-    try {
-      return JSON.parse(raw);
-    } catch {
-      throw new Error("ChainlinkAdapter: CHAINLINK_FEED_MAP env var is not valid JSON");
+    if (raw?.trim()) {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        throw new Error("ChainlinkAdapter: CHAINLINK_FEED_MAP env var is not valid JSON");
+      }
     }
+
+    const valuationFeeds = process.env.CHAINLINK_VALUATION_FEEDS;
+    if (!valuationFeeds?.trim()) return {};
+
+    const parsed = parseChainlinkFeedConfig(valuationFeeds);
+    return Object.fromEntries(
+      [...parsed.feeds.values()]
+        .filter((feed) => feed.chainId === 42220 && feed.mode !== "off")
+        .map((feed) => [
+          feed.symbol,
+          { address: feed.address, heartbeatSeconds: feed.heartbeatSeconds },
+        ])
+    );
   }
 
   async fetch(

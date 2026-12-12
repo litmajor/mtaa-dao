@@ -248,11 +248,19 @@ export class SystemDiscovery extends EventEmitter {
       };
       this.markHealthCheckResult(service, status, Date.now() - startTime);
       if (statusChanged) {
-        logger.error('Service health check failed', error, {
+        const errorDetails = error instanceof Error
+          ? {
+              name: error.name,
+              message: error.message,
+              ...(axios.isAxiosError(error) && error.code ? { code: error.code } : {}),
+            }
+          : { message: String(error) };
+        logger.error('Service health check failed', undefined, {
           service: service.name,
           host: service.host,
           port: service.port,
           protocol: service.protocol,
+          error: errorDetails,
         });
       }
     }

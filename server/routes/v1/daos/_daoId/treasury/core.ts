@@ -583,7 +583,7 @@ router.post(
   '/contribution-types',
   authenticate,
   treasuryAdminGuard,
-  rateLimitPerUser('treasury-contrib-type-create', treasuryConfig.rateLimits.contributionTypes.limit, '1hour'),
+  rateLimitPerUser('treasury-contrib-type-create', treasuryConfig.rateLimits.contributionTypes.limit, '1h'),
   async (req: TreasuryRequest<{ daoId: string }, ContributionTypeBody>, res: Response) => {
     try {
       const { daoId } = req.params;

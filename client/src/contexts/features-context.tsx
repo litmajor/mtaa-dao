@@ -4,6 +4,8 @@
  */
 
 import { createContext, useContext, useEffect, useState, type ReactNode, useCallback } from 'react';
+import { useAuth } from './auth-context';
+import { authClient } from '../utils/authClient';
 
 export interface FeatureConfig {
   name: string;
@@ -31,21 +33,28 @@ const FeaturesContext = createContext<FeaturesContextType | undefined>(undefined
  * Feature Provider Component
  */
 export function FeaturesProvider({ children }: { children: ReactNode }) {
+  const { isAuthenticated, isLoading: authLoading, user } = useAuth();
   const [features, setFeatures] = useState<Record<string, FeatureConfig>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const fetchFeatures = useCallback(async () => {
+    if (authLoading) {
+      return;
+    }
+
+    if (!isAuthenticated) {
+      setFeatures({});
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       setError(null);
 
-      const response = await fetch('/api/features');
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await authClient.get<{ features?: Record<string, FeatureConfig> }>('/api/features');
       setFeatures(data.features || {});
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to load features';
@@ -54,7 +63,7 @@ export function FeaturesProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [authLoading, isAuthenticated, user?.id]);
 
   useEffect(() => {
     fetchFeatures();

@@ -8,6 +8,7 @@ const logger = Logger.getLogger();
 
 export class AdvancedOrderMonitor {
   private isRunning: boolean = false;
+  private isProcessing: boolean = false;
   private intervalId: NodeJS.Timeout | null = null;
   private checkIntervalMs: number = 10000; // Check every 10 seconds
 
@@ -28,6 +29,9 @@ export class AdvancedOrderMonitor {
   }
 
   private async processOrders() {
+    if (this.isProcessing) return;
+    this.isProcessing = true;
+
     try {
       // Fetch active orders
       const res = await pool.query(`
@@ -48,6 +52,8 @@ export class AdvancedOrderMonitor {
       }
     } catch (err: any) {
       logger.error(`[AdvancedOrderMonitor] Failed to fetch orders: ${err.message}`);
+    } finally {
+      this.isProcessing = false;
     }
   }
 

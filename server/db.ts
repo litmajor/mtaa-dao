@@ -67,6 +67,8 @@ export const db: NodePgDatabase<typeof schema> = drizzle(pool, { schema });
 
 // Emit pool metrics periodically to metricsCollector
 try {
+  let lastLoggedPoolStatus: string | null = null;
+
   // report every 10s
   setInterval(() => {
     try {
@@ -79,6 +81,9 @@ try {
       metricsCollector.reportDbPoolMetrics(total, idle, waiting);
 
       const poolStatus = `total=${total}, idle=${idle}, active=${active}, waiting=${waiting}`;
+      if (poolStatus === lastLoggedPoolStatus) return;
+      lastLoggedPoolStatus = poolStatus;
+
       if (waiting > 0 || idle <= 2 || active >= Math.max(1, DEFAULT_POOL_MAX - 2)) {
         console.warn(`[DB POOL] ${poolStatus}`);
       } else {
