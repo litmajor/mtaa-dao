@@ -253,7 +253,7 @@ describe.skipIf(!solc || !ganache)('going live on the real contract (local chain
     await rejected(requestActivation({ daoId: d.daoId, userId: officer, governanceProposalId: vote }, ac()), 'NOT_READY');
 
     // 2. The payout is settled; now nothing is open.
-    await settleLedger({ withdrawalId: w.id, daoId: d.daoId, userId: officer, evidenceType: 'manual', evidenceReference: 'ACT-1' });
+    await settleLedger({ withdrawalId: w.id, daoId: d.daoId, userId: officer, evidenceType: 'manual', evidenceReference: `ACT-1-${Math.random().toString(36).slice(2, 8)}` });
     const act = await requestActivation({ daoId: d.daoId, userId: officer, governanceProposalId: vote }, ac());
     expect(act.status).toBe('requested');
 

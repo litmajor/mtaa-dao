@@ -202,10 +202,15 @@ export async function initiateDarajaB2cPayout(input: {
   }
 
   if (!response.ok) {
+    // Only a client error is a definite refusal. A 5xx or gateway timeout can come back after Safaricom has
+    // queued the payment, and treating it as "not sent" would let the payout be requested a second time.
+    const definite = response.status >= 400 && response.status < 500;
     return {
       accepted: false,
-      ambiguous: false,
-      description: `Daraja rejected the B2C request with HTTP ${response.status}`,
+      ambiguous: !definite,
+      description: definite
+        ? `Daraja rejected the B2C request with HTTP ${response.status}`
+        : `Daraja answered HTTP ${response.status}; the payment may still have been queued`,
     };
   }
 

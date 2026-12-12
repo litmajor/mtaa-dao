@@ -18,7 +18,9 @@ import { db } from '../db';
 import {
   daoMemberships,
   daoRotationCycles,
+  daoRotationPayouts,
   daoTreasuryDeployments,
+  payoutAnomalies,
   treasuryWithdrawals,
   users,
 } from '../../shared/schema';
@@ -253,4 +255,52 @@ export async function listDisbursements(daoId: string, now = new Date()): Promis
     });
   }
   return out.sort((a, b) => b.at.getTime() - a.at.getTime());
+}
+
+
+// ---------------------------------------------------------------------------
+// M-Pesa payouts whose outcome needs a person
+
+export type PayoutReviewKind = 'outcome_unknown' | 'paid_but_marked_failed';
+
+export interface PayoutReviewItem {
+  kind: PayoutReviewKind;
+  payoutId: string | null;
+  cycleId: string | null;
+  amountKes: number | null;
+  status: string | null;
+  since: Date;
+  /** What an officer should do, in words. */
+  action: string;
+}
+
+/**
+ * Rotation payouts still unresolved well after they were requested, and successes reported for payouts marked
+ * failed. (A callback with no matching payout belongs to no DAO, so it is kept in `payout_anomalies` for platform
+ * operators, not shown to every DAO.) Nothing here is retried automatically: an officer checks the M-Pesa statement and resolves it.
+ */
+export async function listPayoutReview(daoId: string, now = new Date(), stuckAfterHours = Number(process.env.PAYOUT_STUCK_AFTER_HOURS || 2)): Promise<PayoutReviewItem[]> {
+  const cutoff = new Date(now.getTime() - stuckAfterHours * 3_600_000);
+  const payouts = await db.select().from(daoRotationPayouts).where(and(
+    eq(daoRotationPayouts.daoId, daoId),
+    inArray(daoRotationPayouts.status, ['initiating', 'unknown', 'accepted'])
+  ));
+  const anomalies = await db.select().from(payoutAnomalies).where(and(eq(payoutAnomalies.daoId, daoId), eq(payoutAnomalies.status, 'open')));
+
+  const out: PayoutReviewItem[] = [];
+  for (const p of payouts) {
+    const requested = new Date(p.requestedAt ?? p.createdAt ?? now);
+    if (requested > cutoff) continue;
+    out.push({
+      kind: 'outcome_unknown', payoutId: p.id, cycleId: p.cycleId, amountKes: p.amountKes, status: p.status, since: requested,
+      action: 'Check the M-Pesa statement. If the money left, record the receipt. If it did not, wait for the safety period and declare it not paid.',
+    });
+  }
+  for (const a of anomalies.filter((x) => x.kind === 'success_after_failed')) {
+    out.push({
+      kind: 'paid_but_marked_failed', payoutId: a.payoutId, cycleId: null, amountKes: null, status: 'failed', since: a.createdAt,
+      action: 'Safaricom reports this payout as paid although it was marked failed. Do not pay it again. Record the receipt to close the cycle.',
+    });
+  }
+  return out.sort((a, b) => b.since.getTime() - a.since.getTime());
 }

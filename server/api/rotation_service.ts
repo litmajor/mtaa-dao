@@ -7,6 +7,7 @@ import {
   daoRotationCycles,
   daoRotationPayoutConfirmations,
   daoRotationPayouts,
+  payoutAnomalies,
   daoContributionTypes,
   users,
 } from '../../shared/schema';
@@ -32,6 +33,7 @@ import {
   initiateDarajaB2cPayout,
   MAX_B2C_AMOUNT_KES,
 } from '../services/mpesaB2cPayoutService';
+import { findReferenceOwner, normalizeReference } from '../services/payoutReferenceGuard';
 import { SettlementError, assertLedgerAllowed } from '../services/settlementService';
 
 const logger = new Logger('rotation-service');
@@ -1371,6 +1373,84 @@ function callbackTokenMatches(suppliedToken: string | undefined): boolean {
   return expected.length === supplied.length && timingSafeEqual(expected, supplied);
 }
 
+type PayoutRow = typeof daoRotationPayouts.$inferSelect;
+
+/**
+ * Finishes a rotation cycle whose payout is confirmed paid: payout, contributions, cycle and schedule move
+ * together. Used by the verified Safaricom callback and by an officer resolving a stuck payout from the statement.
+ */
+async function applyPayoutSuccess(
+  tx: any,
+  payout: PayoutRow,
+  d: {
+    transactionId: string; receipt: string; amount: number; resultCode: number; resultDescription: string;
+    completedDateTime: unknown; resolvedBy?: string; note?: string; allowedCycleStatuses?: string[];
+  }
+) {
+  const [cycle] = await tx.select().from(daoRotationCycles)
+    .where(eq(daoRotationCycles.id, payout.cycleId))
+    .for('update')
+    .limit(1);
+  if (!cycle || !(d.allowedCycleStatuses ?? ['pending_b2c_payout']).includes(cycle.status)) {
+    throw new Error('B2C callback does not match a pending rotation cycle');
+  }
+  const [assigned] = await tx.select({ id: daoContributions.id })
+    .from(daoContributions)
+    .where(and(
+      eq(daoContributions.daoId, payout.daoId),
+      eq(daoContributions.status, 'rotation_pending'),
+      sql`${daoContributions.metadata}->>'rotationCycleId' = ${payout.cycleId}`
+    ))
+    .limit(1);
+  if (!assigned) throw new Error('No contributions are assigned to the B2C rotation payout');
+  const [dao] = await tx.select({ rotationFrequency: daos.rotationFrequency })
+    .from(daos)
+    .where(eq(daos.id, payout.daoId))
+    .limit(1);
+  if (!dao) throw new Error('DAO for the B2C payout no longer exists');
+
+  const completedAt = new Date();
+  await tx.update(daoRotationPayouts).set({
+    status: 'succeeded',
+    resultCode: d.resultCode,
+    resultDescription: d.resultDescription,
+    transactionId: d.transactionId,
+    callbackMetadata: {
+      transactionAmount: d.amount,
+      transactionReceipt: d.receipt,
+      transactionCompletedDateTime: d.completedDateTime,
+      ...(d.resolvedBy ? { resolvedManually: true } : {}),
+    },
+    resolvedBy: d.resolvedBy ?? null,
+    resolutionNote: d.note ?? null,
+    completedAt,
+    updatedAt: completedAt,
+  }).where(eq(daoRotationPayouts.id, payout.id));
+  await tx.update(daoContributions).set({
+    status: 'completed',
+    updatedAt: completedAt,
+  }).where(and(
+    eq(daoContributions.daoId, payout.daoId),
+    eq(daoContributions.status, 'rotation_pending'),
+    sql`${daoContributions.metadata}->>'rotationCycleId' = ${payout.cycleId}`
+  ));
+  await tx.update(daoRotationCycles).set({
+    status: 'completed',
+    paymentReference: d.receipt,
+    transactionHash: d.transactionId,
+    distributedAt: completedAt,
+    notes: `${cycle.notes || ''}\nSafaricom B2C payout confirmed: ${d.receipt}.${d.resolvedBy ? ' Resolved by an officer from the statement.' : ''}`.trim(),
+    updatedAt: completedAt,
+  }).where(eq(daoRotationCycles.id, payout.cycleId));
+  await tx.update(daos).set({
+    currentRotationCycle: cycle.cycleNumber,
+    nextRotationDate: calculateNextRotationDate(completedAt, dao.rotationFrequency || 'monthly'),
+    updatedAt: completedAt,
+  }).where(eq(daos.id, payout.daoId));
+  await tx.update(payoutAnomalies).set({ status: 'resolved', resolvedAt: completedAt, resolvedBy: d.resolvedBy ?? 'callback' })
+    .where(and(eq(payoutAnomalies.payoutId, payout.id), eq(payoutAnomalies.status, 'open')));
+}
+
 export async function reconcileRotationB2cCallback(
   payload: Record<string, unknown>,
   suppliedToken: string | undefined,
@@ -1406,8 +1486,32 @@ export async function reconcileRotationB2cCallback(
       ))
       .for('update')
       .limit(1);
-    if (!payout) throw new Error('B2C payout not found for callback conversation');
+    const evidence = {
+      ResultCode: Number.isInteger(resultCode) ? resultCode : null,
+      ResultDesc: resultDescription,
+      TransactionID: typeof result.TransactionID === 'string' ? result.TransactionID : null,
+      ResultParameters: parameters,
+      isTimeout,
+    };
+    if (!payout) {
+      // Money may have moved for a payout we have no correlation ids for (for example a crash between sending
+      // the request and saving the ids). Keep it for an officer to reconcile; answer 200 so Safaricom stops retrying.
+      await tx.insert(payoutAnomalies).values({
+        kind: 'orphan_callback', conversationId: conversationId ?? null, originatorConversationId: originatorConversationId ?? null, payload: evidence,
+      }).onConflictDoNothing();
+      logger.error('M-Pesa B2C callback matched no payout; recorded for reconciliation', { originatorConversationId, conversationId });
+      return { status: 'orphan' as const, duplicate: false, payoutId: null };
+    }
 
+    if (payout.status === 'failed' && !isTimeout && resultCode === 0) {
+      // We marked this payout failed, but Safaricom says it paid. Never retry it automatically and never ignore it.
+      await tx.insert(payoutAnomalies).values({
+        kind: 'success_after_failed', daoId: payout.daoId, payoutId: payout.id,
+        conversationId: conversationId ?? null, originatorConversationId: originatorConversationId ?? null, payload: evidence,
+      }).onConflictDoNothing();
+      logger.error('M-Pesa B2C success callback for a payout marked failed; recorded for reconciliation', { payoutId: payout.id });
+      return { status: 'failed' as const, duplicate: true, anomaly: true, payoutId: payout.id };
+    }
     if (payout.status === 'succeeded' || payout.status === 'failed') {
       return { status: payout.status, duplicate: true, payoutId: payout.id };
     }
@@ -1449,67 +1553,10 @@ export async function reconcileRotationB2cCallback(
     if (!transactionId || typeof receipt !== 'string' || !receipt || actualAmount !== payout.amountKes) {
       throw new Error('Successful B2C callback is missing the expected receipt or exact amount');
     }
-    const [cycle] = await tx.select().from(daoRotationCycles)
-      .where(eq(daoRotationCycles.id, payout.cycleId))
-      .for('update')
-      .limit(1);
-    if (!cycle || cycle.status !== 'pending_b2c_payout') {
-      throw new Error('B2C callback does not match a pending rotation cycle');
-    }
-    const [assigned] = await tx.select({ id: daoContributions.id })
-      .from(daoContributions)
-      .where(and(
-        eq(daoContributions.daoId, payout.daoId),
-        eq(daoContributions.status, 'rotation_pending'),
-        sql`${daoContributions.metadata}->>'rotationCycleId' = ${payout.cycleId}`
-      ))
-      .limit(1);
-    if (!assigned) throw new Error('No contributions are assigned to the B2C rotation payout');
-    const [dao] = await tx.select({ rotationFrequency: daos.rotationFrequency })
-      .from(daos)
-      .where(eq(daos.id, payout.daoId))
-      .limit(1);
-    if (!dao) throw new Error('DAO for the B2C payout no longer exists');
-
-    const completedAt = new Date();
-    await tx.update(daoRotationPayouts).set({
-      status: 'succeeded',
-      resultCode,
-      resultDescription,
-      transactionId,
-      callbackMetadata: {
-        transactionAmount: actualAmount,
-        transactionReceipt: receipt,
-        transactionCompletedDateTime: parameter('TransactionCompletedDateTime') ?? null,
-      },
-      completedAt,
-      updatedAt: completedAt,
-    }).where(eq(daoRotationPayouts.id, payout.id));
-    await tx.update(daoContributions).set({
-      status: 'completed',
-      updatedAt: completedAt,
-    }).where(and(
-      eq(daoContributions.daoId, payout.daoId),
-      eq(daoContributions.status, 'rotation_pending'),
-      sql`${daoContributions.metadata}->>'rotationCycleId' = ${payout.cycleId}`
-    ));
-    await tx.update(daoRotationCycles).set({
-      status: 'completed',
-      paymentReference: receipt,
-      transactionHash: transactionId,
-      distributedAt: completedAt,
-      notes: `${cycle.notes || ''}\nSafaricom B2C payout confirmed: ${receipt}.`.trim(),
-      updatedAt: completedAt,
-    }).where(and(
-      eq(daoRotationCycles.id, payout.cycleId),
-      eq(daoRotationCycles.status, 'pending_b2c_payout')
-    ));
-    await tx.update(daos).set({
-      currentRotationCycle: cycle.cycleNumber,
-      nextRotationDate: calculateNextRotationDate(completedAt, dao.rotationFrequency || 'monthly'),
-      updatedAt: completedAt,
-    }).where(eq(daos.id, payout.daoId));
-
+    await applyPayoutSuccess(tx, payout, {
+      transactionId, receipt, amount: actualAmount, resultCode, resultDescription,
+      completedDateTime: parameter('TransactionCompletedDateTime') ?? null,
+    });
     return { status: 'succeeded', duplicate: false, payoutId: payout.id, transactionId, receipt };
   });
 }
@@ -1632,6 +1679,13 @@ export async function markRotationCyclePaid(
     if (cycle.status === 'completed') return { status: 'already_paid' as const, cycle };
     if (cycle.status !== 'pending_manual_payout') return { status: 'invalid_state' as const, cycle };
     if (cycle.recipientUserId === confirmedByUserId) return { status: 'forbidden_self' as const };
+
+    // One receipt pays one thing: refuse a reference that already proves another payout. The lock makes the
+    // check and the write one step.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'payout-ref:' + normalizeReference(reference)}))`);
+    if (await findReferenceOwner(tx, reference, { rotation_cycle: cycleId })) {
+      throw new SettlementError(409, 'That receipt is already used for another payout.', 'REFERENCE_REUSED');
+    }
 
     const assignedContributions = await tx
       .select({ id: daoContributions.id })
@@ -2190,4 +2244,83 @@ export async function recordRotationContributionHandler(req: Request, res: Respo
       message.includes('does not match') || message.includes('not initialized') ? 400 : 502;
     return res.status(status).json({ error: message });
   }
+}
+// ---------------------------------------------------------------------------
+// Resolving a payout whose outcome the platform never learned
+
+/** A payout still unresolved this long after it was requested is treated as stuck, not just slow. */
+export const PAYOUT_STUCK_AFTER_HOURS = Number(process.env.PAYOUT_STUCK_AFTER_HOURS || 2);
+/** Declaring a payout "not paid" is the step that allows a second attempt, so it waits at least this long. */
+export const PAYOUT_NOT_PAID_MIN_HOURS = Number(process.env.PAYOUT_NOT_PAID_MIN_HOURS || 24);
+
+export async function resolveRotationPayout(input: {
+  daoId: string;
+  payoutId: string;
+  userId: string;
+  outcome: 'paid' | 'not_paid';
+  /** The M-Pesa receipt from the statement; required when the money was paid. */
+  receipt?: string;
+  /** What the officer checked, for example the statement line or date; required either way. */
+  note: string;
+  now?: Date;
+}) {
+  const note = String(input.note || '').trim();
+  const receipt = String(input.receipt || '').trim();
+  if (note.length < 10 || note.length > 500) throw new SettlementError(400, 'Say what you checked (10 to 500 characters).', 'BAD_NOTE');
+  if (input.outcome === 'paid' && (receipt.length < 6 || receipt.length > 40)) {
+    throw new SettlementError(400, 'The M-Pesa receipt from the statement is required when the money was paid.', 'BAD_RECEIPT');
+  }
+  if (!['paid', 'not_paid'].includes(input.outcome)) throw new SettlementError(400, 'outcome must be paid or not_paid', 'BAD_OUTCOME');
+
+  const [member] = await db
+    .select({ role: daoMemberships.role, isAdmin: daoMemberships.isAdmin, isElder: daoMemberships.isElder })
+    .from(daoMemberships)
+    .where(and(eq(daoMemberships.daoId, input.daoId), eq(daoMemberships.userId, input.userId), eq(daoMemberships.status, 'approved')))
+    .limit(1);
+  const authorised = member && (member.isAdmin || member.isElder || ['admin', 'elder', 'treasurer'].includes(String(member.role)));
+  if (!authorised) throw new SettlementError(403, 'Only an elder, treasurer or admin can resolve a payout.', 'NOT_AUTHORISED');
+
+  const now = input.now ?? new Date();
+  return db.transaction(async (tx) => {
+    const [payout] = await tx.select().from(daoRotationPayouts)
+      .where(and(eq(daoRotationPayouts.id, input.payoutId), eq(daoRotationPayouts.daoId, input.daoId)))
+      .for('update').limit(1);
+    if (!payout) throw new SettlementError(404, 'Payout not found', 'NOT_FOUND');
+    const [cycle] = await tx.select().from(daoRotationCycles).where(eq(daoRotationCycles.id, payout.cycleId)).limit(1);
+    if (cycle?.recipientUserId === input.userId) throw new SettlementError(403, 'The recipient cannot resolve their own payout.', 'SELF_PAYOUT');
+    if (payout.status === 'succeeded') return { status: 'succeeded' as const, duplicate: true, payoutId: payout.id };
+
+    if (input.outcome === 'paid') {
+      if (!['initiating', 'unknown', 'accepted', 'failed'].includes(payout.status)) {
+        throw new SettlementError(409, `Payout is ${payout.status}`, 'BAD_STATE');
+      }
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'payout-ref:' + normalizeReference(receipt)}))`);
+      if (await findReferenceOwner(tx, receipt, { rotation_cycle: payout.cycleId, daraja_payout: payout.id })) {
+        throw new SettlementError(409, 'That receipt is already used for another payout.', 'REFERENCE_REUSED');
+      }
+      await applyPayoutSuccess(tx, payout, {
+        transactionId: receipt, receipt, amount: payout.amountKes, resultCode: 0,
+        resultDescription: 'Confirmed by an officer from the M-Pesa statement', completedDateTime: null,
+        resolvedBy: input.userId, note, allowedCycleStatuses: ['pending_b2c_payout', 'pending_manual_payout'],
+      });
+      return { status: 'succeeded' as const, duplicate: false, payoutId: payout.id };
+    }
+
+    // "Not paid" re-opens the cycle for another attempt, so it is the dangerous answer.
+    if (payout.status === 'failed') return { status: 'failed' as const, duplicate: true, payoutId: payout.id };
+    if (!['initiating', 'unknown', 'accepted'].includes(payout.status)) throw new SettlementError(409, `Payout is ${payout.status}`, 'BAD_STATE');
+    const waitedMs = now.getTime() - new Date(payout.requestedAt ?? payout.createdAt ?? now).getTime();
+    if (waitedMs < PAYOUT_NOT_PAID_MIN_HOURS * 3_600_000) {
+      throw new SettlementError(409, `Wait at least ${PAYOUT_NOT_PAID_MIN_HOURS} hours after the request before declaring it not paid, so a late payment is not paid twice.`, 'TOO_EARLY');
+    }
+    await tx.update(daoRotationPayouts).set({
+      status: 'failed', resultDescription: `Declared not paid by an officer: ${note}`, resolvedBy: input.userId, resolutionNote: note, updatedAt: now,
+    }).where(eq(daoRotationPayouts.id, payout.id));
+    await tx.update(daoRotationCycles).set({ status: 'pending_manual_payout', paymentReference: null, updatedAt: now })
+      .where(eq(daoRotationCycles.id, payout.cycleId));
+    await tx.delete(daoRotationPayoutConfirmations).where(eq(daoRotationPayoutConfirmations.cycleId, payout.cycleId));
+    await tx.update(payoutAnomalies).set({ status: 'resolved', resolvedAt: now, resolvedBy: input.userId, resolutionNote: note })
+      .where(and(eq(payoutAnomalies.payoutId, payout.id), eq(payoutAnomalies.status, 'open')));
+    return { status: 'failed' as const, duplicate: false, payoutId: payout.id };
+  });
 }
