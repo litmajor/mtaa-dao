@@ -35,8 +35,10 @@ import {
   disputeReceipt,
   disputeRotationReceipt,
   listDisbursements,
+  listPayoutReview,
   routeFor,
 } from '../../../../../services/settlementService';
+import { resolveRotationPayout } from '../../../../../api/rotation_service';
 
 const router = express.Router({ mergeParams: true });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,6 +93,26 @@ router.get('/disbursements', authenticate, rateLimitPerUser('treasury-settlement
   const ctx = await requireMember(req, res);
   if (!ctx) return;
   try { res.json({ success: true, disbursements: await listDisbursements(ctx.daoId, new Date(), ctx.userId) }); } catch (err) { fail(res, err); }
+});
+
+router.get('/payout-review', authenticate, rateLimitPerUser('treasury-settlements-payout-review', 60, '1min'), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  try { res.json({ success: true, items: await listPayoutReview(ctx.daoId) }); } catch (err) { fail(res, err); }
+});
+
+router.post('/rotation/payouts/:payoutId/resolve', authenticate, rateLimitPerUser('treasury-settlements-rotation-resolve', 5, '1min'), async (req, res) => {
+  const ctx = await requireMember(req, res);
+  if (!ctx) return;
+  const payoutId = String(req.params.payoutId);
+  if (!UUID.test(payoutId)) return res.status(400).json({ success: false, error: 'Invalid payout id' });
+  try {
+    const result = await resolveRotationPayout({
+      daoId: ctx.daoId, payoutId, userId: ctx.userId,
+      outcome: req.body?.outcome, receipt: req.body?.receipt, note: req.body?.note,
+    });
+    res.json({ success: true, result });
+  } catch (err) { fail(res, err); }
 });
 
 router.post('/rotation/:cycleId/confirm-receipt', authenticate, rateLimitPerUser('treasury-settlements-rotation-confirm', 10, '1min'), async (req, res) => {

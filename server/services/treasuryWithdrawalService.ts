@@ -34,6 +34,7 @@ import {
   type TreasuryWithdrawalState,
 } from '../../shared/schema';
 import { financialOperationService } from './financialOperationService';
+import { findReferenceOwner, normalizeReference } from './payoutReferenceGuard';
 import type { ChainReceipt } from './treasurySignerService';
 
 export class WithdrawalError extends Error {
@@ -345,13 +346,26 @@ export async function settleLedger(
 
   let updated: WithdrawalRow | null;
   try {
-    updated = await move(w.id, ['authorized'], {
-      state: 'settled',
-      confirmationStatus: 'pending', // closed when the person paid (or a second officer) confirms
-      evidenceType: input.evidenceType,
-      evidenceReference: ref,
-      settledBy: input.userId,
-      settledAt: new Date(),
+    // The same receipt cannot also prove a rotation payout or another withdrawal. The lock makes the
+    // check and the write one step, so two requests with the same receipt cannot both pass.
+    updated = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'payout-ref:' + normalizeReference(ref)}))`);
+      const owner = await findReferenceOwner(tx, ref, { withdrawal: w.id });
+      if (owner) throw new WithdrawalError(409, 'That receipt is already used for another payout.', 'EVIDENCE_REUSED');
+      const [row] = await tx
+        .update(treasuryWithdrawals)
+        .set({
+          state: 'settled',
+          confirmationStatus: 'pending', // closed when the person paid (or a second officer) confirms
+          evidenceType: input.evidenceType,
+          evidenceReference: ref,
+          settledBy: input.userId,
+          settledAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(treasuryWithdrawals.id, w.id), inArray(treasuryWithdrawals.state, ['authorized'])))
+        .returning();
+      return row ?? null;
     });
   } catch (err: any) {
     if (isUnique(err)) throw new WithdrawalError(409, 'That receipt is already used for another withdrawal.', 'EVIDENCE_REUSED');

@@ -119,6 +119,7 @@ const noChain: WithdrawalChain = {
 };
 
 // ---------------------------------------------------------------------------
+const RUN = Math.random().toString(36).slice(2, 8);
 describe('ledger mode, end to end', () => {
   test('a group with no on-chain treasury settles a payout with evidence and the books close', async () => {
     const s = await seedDao({ officers: 2 });
@@ -133,7 +134,7 @@ describe('ledger mode, end to end', () => {
     const [op1] = await db.select().from(financialOperations).where(eq(financialOperations.id, w.operationId!));
     expect(op1.status).toBe('settlement_pending');
 
-    const done = await settleLedger({ withdrawalId: w.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: 'MPESA-QWE123' });
+    const done = await settleLedger({ withdrawalId: w.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: `MPESA-QWE123-${RUN}` });
     expect(done.state).toBe('settled');
     expect(done.accountedAt).not.toBeNull();
 
@@ -162,7 +163,7 @@ describe('ledger mode, end to end', () => {
     expect(ws[0]).toMatchObject({ settlementMode: 'ledger', state: 'authorized', currency: 'cUSD', executionId });
     expect(Number(ws[0].amount)).toBe(40);
     // And it can now settle, which the old flow could not do for this proposal type.
-    const done = await settleLedger({ withdrawalId: ws[0].id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: 'Q-1' });
+    const done = await settleLedger({ withdrawalId: ws[0].id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: `Q-1-${RUN}` });
     expect(done.state).toBe('settled');
     const [p] = await db.select().from(proposals).where(eq(proposals.id, proposalId));
     expect(p.status).toBe('executed');
@@ -183,10 +184,10 @@ describe('ledger mode, end to end', () => {
     const { proposalId } = await seedApprovedProposal(s.daoId, s.founder);
     const w = await createWithdrawal({ daoId: s.daoId, proposalId, recipient: 'r', amount: '10', currency: 'cUSD', createdBy: s.founder }, noChain);
     const args = { withdrawalId: w.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual' as const };
-    await settleLedger({ ...args, evidenceReference: 'R-1' });
-    const again = await settleLedger({ ...args, evidenceReference: 'R-1' });
+    await settleLedger({ ...args, evidenceReference: `R-1-${RUN}` });
+    const again = await settleLedger({ ...args, evidenceReference: `R-1-${RUN}` });
     expect(again.state).toBe('settled');
-    await rejected(settleLedger({ ...args, evidenceReference: 'R-2' }), 'ALREADY_SETTLED');
+    await rejected(settleLedger({ ...args, evidenceReference: `R-2-${RUN}` }), 'ALREADY_SETTLED');
     const vts = await db.select().from(vaultTransactions).where(sql`${vaultTransactions.metadata}->>'withdrawalId' = ${w.id}`);
     expect(vts).toHaveLength(1);
   });
@@ -196,8 +197,8 @@ describe('ledger mode, end to end', () => {
     const { proposalId } = await seedApprovedProposal(s.daoId, s.founder);
     const w = await createWithdrawal({ daoId: s.daoId, proposalId, recipient: 'r', amount: '10', currency: 'cUSD', createdBy: s.founder }, noChain);
     const results = await Promise.allSettled([
-      settleLedger({ withdrawalId: w.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: 'A-1' }),
-      settleLedger({ withdrawalId: w.id, daoId: s.daoId, userId: s.officers[2], evidenceType: 'manual', evidenceReference: 'B-1' }),
+      settleLedger({ withdrawalId: w.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: `A-1-${RUN}` }),
+      settleLedger({ withdrawalId: w.id, daoId: s.daoId, userId: s.officers[2], evidenceType: 'manual', evidenceReference: `B-1-${RUN}` }),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const vts = await db.select().from(vaultTransactions).where(sql`${vaultTransactions.metadata}->>'withdrawalId' = ${w.id}`);
@@ -216,8 +217,8 @@ describe('ledger mode, end to end', () => {
     const w2 = await createWithdrawal({ daoId: s.daoId, proposalId: p2.proposalId, recipient: s.officers[1], amount: '10', currency: 'cUSD', createdBy: s.founder }, noChain);
     await rejected(settleLedger({ withdrawalId: w2.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: 'Y' }), 'SELF_PAYOUT');
 
-    await settleLedger({ withdrawalId: w1.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: 'SAME' });
-    await rejected(settleLedger({ withdrawalId: w2.id, daoId: s.daoId, userId: s.founder, evidenceType: 'manual', evidenceReference: 'SAME' }), 'EVIDENCE_REUSED');
+    await settleLedger({ withdrawalId: w1.id, daoId: s.daoId, userId: s.officers[1], evidenceType: 'manual', evidenceReference: `SAME-${RUN}` });
+    await rejected(settleLedger({ withdrawalId: w2.id, daoId: s.daoId, userId: s.founder, evidenceType: 'manual', evidenceReference: `SAME-${RUN}` }), 'EVIDENCE_REUSED');
     // Another DAO's officer cannot reach this withdrawal.
     const other = await seedDao();
     await rejected(settleLedger({ withdrawalId: w2.id, daoId: other.daoId, userId: other.founder, evidenceType: 'manual', evidenceReference: 'Z' }), 'NOT_FOUND');
@@ -229,7 +230,7 @@ describe('ledger mode, end to end', () => {
     const w = await createWithdrawal({ daoId: s.daoId, proposalId, executionId, recipient: 'r', amount: '25', currency: 'cUSD', createdBy: s.founder }, noChain);
     // The state after settleLedger's first step and a crash: settled, evidence kept, nothing accounted.
     await db.update(treasuryWithdrawals).set({
-      state: 'settled', evidenceType: 'manual', evidenceReference: 'CRASH-1', settledBy: s.founder, settledAt: new Date(),
+      state: 'settled', evidenceType: 'manual', evidenceReference: `CRASH-1-${RUN}`, settledBy: s.founder, settledAt: new Date(),
     }).where(eq(treasuryWithdrawals.id, w.id));
 
     await refreshOpenWithdrawals({ daoId: s.daoId, chain: noChain });
@@ -251,7 +252,7 @@ describe('ledger mode, end to end', () => {
     const { proposalId } = await seedApprovedProposal(s.daoId, s.founder);
     const w = await createWithdrawal({ daoId: s.daoId, proposalId, recipient: 'r', amount: '12', currency: 'cUSD', createdBy: s.founder }, noChain);
     await db.update(treasuryWithdrawals).set({
-      state: 'settled', evidenceType: 'manual', evidenceReference: 'CONC-1', settledBy: s.founder, settledAt: new Date(),
+      state: 'settled', evidenceType: 'manual', evidenceReference: `CONC-1-${RUN}`, settledBy: s.founder, settledAt: new Date(),
     }).where(eq(treasuryWithdrawals.id, w.id));
     const results = await Promise.allSettled([finalizeAccounting(w.id), finalizeAccounting(w.id), finalizeAccounting(w.id), finalizeAccounting(w.id)]);
     expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
@@ -613,7 +614,7 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
   test('the two paths never mix: a ledger settlement of an on-chain withdrawal is refused', async () => {
     const d = await liveDao();
     const { w } = await newWithdrawal(d, '2');
-    await rejected(settleLedger({ withdrawalId: w.id, daoId: d.daoId, userId: d.founder, evidenceType: 'manual', evidenceReference: 'MIX-1' }), 'WRONG_MODE');
+    await rejected(settleLedger({ withdrawalId: w.id, daoId: d.daoId, userId: d.founder, evidenceType: 'manual', evidenceReference: `MIX-1-${RUN}` }), 'WRONG_MODE');
     expect((await stateOf(w.id)).state).toBe('awaiting_chain');
   }, 60000);
 

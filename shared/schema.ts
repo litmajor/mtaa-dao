@@ -1167,8 +1167,25 @@ export const daoRotationPayouts = pgTable("dao_rotation_payouts", {
   callbackMetadata: jsonb("callback_metadata").default({}),
   requestedAt: timestamp("requested_at").defaultNow(),
   completedAt: timestamp("completed_at"),
+  resolvedBy: text("resolved_by"),
+  resolutionNote: text("resolution_note"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const payoutAnomalies = pgTable("payout_anomalies", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  kind: text("kind").$type<'orphan_callback' | 'success_after_failed'>().notNull(),
+  daoId: uuid("dao_id"),
+  payoutId: uuid("payout_id"),
+  conversationId: text("conversation_id"),
+  originatorConversationId: text("originator_conversation_id"),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+  status: text("status").notNull().default("open"),
+  resolvedBy: text("resolved_by"),
+  resolutionNote: text("resolution_note"),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
 // DAO Custom Rules table
