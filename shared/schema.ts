@@ -5666,3 +5666,56 @@ export const treasurySignerChanges = pgTable("treasury_signer_changes", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
   executedAt: timestamp("executed_at"),
 });
+
+
+// ---------------------------------------------------------------------------
+// Live rotation and member standing (migration 075)
+
+export const rotationLiveEvents = pgTable("rotation_live_events", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  daoId: uuid("dao_id").notNull(),
+  treasuryAddress: text("treasury_address").notNull(),
+  chainId: integer("chain_id").notNull(),
+  eventName: text("event_name").notNull(),
+  cycle: integer("cycle"),
+  memberWallet: text("member_wallet"),
+  userId: text("user_id"),
+  amount: decimal("amount", { precision: 38, scale: 18 }),
+  txHash: text("tx_hash").notNull(),
+  logIndex: integer("log_index").notNull(),
+  blockNumber: bigint("block_number", { mode: "number" }).notNull(),
+  data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const rotationLiveCursors = pgTable("rotation_live_cursors", {
+  treasuryAddress: text("treasury_address").primaryKey(),
+  chainId: integer("chain_id").notNull(),
+  lastBlock: bigint("last_block", { mode: "number" }).notNull().default(0),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const daoMemberStanding = pgTable("dao_member_standing", {
+  daoId: uuid("dao_id").notNull(),
+  userId: text("user_id").notNull(),
+  missedTotal: integer("missed_total").notNull().default(0),
+  restricted: boolean("restricted").notNull().default(false),
+  restrictedAt: timestamp("restricted_at"),
+  restrictedReason: text("restricted_reason"),
+  elderBlockedUntil: timestamp("elder_blocked_until"),
+  skipNextRotation: boolean("skip_next_rotation").notNull().default(false),
+  demotedFrom: text("demoted_from"),
+  restoredBy: text("restored_by"),
+  restoredNote: text("restored_note"),
+  restoredAt: timestamp("restored_at"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => ({ pk: primaryKey({ columns: [t.daoId, t.userId] }) }));
+
+export const daoMemberMisses = pgTable("dao_member_misses", {
+  daoId: uuid("dao_id").notNull(),
+  userId: text("user_id").notNull(),
+  treasuryAddress: text("treasury_address").notNull(),
+  cycle: integer("cycle").notNull(),
+  txHash: text("tx_hash").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => ({ pk: primaryKey({ columns: [t.daoId, t.userId, t.treasuryAddress, t.cycle, t.txHash] }) }));
