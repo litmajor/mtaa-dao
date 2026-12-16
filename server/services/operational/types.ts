@@ -93,6 +93,7 @@ export enum AuditActionType {
   SERVICE_DISCOVERED = 'service_discovered',
   SERVICE_LOST = 'service_lost',
   SERVICE_HEALTH_CHANGED = 'service_health_changed',
+  AUTHENTICATION = 'authentication',
   CONFIG_CHANGED = 'config_changed',
   CREDENTIAL_ROTATED = 'credential_rotated',
   PRIVILEGE_GRANTED = 'privilege_granted',

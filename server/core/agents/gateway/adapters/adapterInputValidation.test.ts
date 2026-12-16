@@ -5,6 +5,7 @@ import {
   moolaOracleRatioToUsd,
   normalizeMoolaSymbols,
 } from './moola-adapter';
+import { UniswapAdapter } from './uniswap-adapter';
 
 describe('Gateway adapter input validation', () => {
   it('returns clear errors instead of failing while joining missing price symbols', async () => {
@@ -36,6 +37,16 @@ describe('Gateway adapter input validation', () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toContain('No matching Celo oracle assets');
+    expect(moola.supportsDataType('price', { symbols: ['BNB', 'SOL', 'LTC'] })).toBe(false);
+    expect(moola.supportsDataType('price', { symbols: ['cUSD'] })).toBe(true);
+  });
+
+  it('does not route non-Celo symbols to the default Celo Uniswap subgraph', () => {
+    const uniswap = new UniswapAdapter({ name: 'uniswap' });
+
+    expect(uniswap.supportsDataType('price', { symbol: 'BNB' })).toBe(false);
+    expect(uniswap.supportsDataType('price', { symbol: 'cUSD' })).toBe(true);
+    expect(uniswap.supportsDataType('price', { symbol: 'BNB', chains: ['ethereum'] })).toBe(true);
   });
 
   it('validates APY assets before using them to build the cache key', async () => {

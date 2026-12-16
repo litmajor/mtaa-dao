@@ -61,7 +61,7 @@ router.get(
 router.post(
   '/',
   authenticate,
-  rateLimitPerUser('wallet-vaults-create', 5, '1hour'),
+  rateLimitPerUser('wallet-vaults-create', 5, '1h'),
   async (req: Request, res: Response) => {
     try {
       const userId = (req as any).user?.id;

@@ -162,6 +162,7 @@ function getResourceFromRequest(req: Request, endpoint: string): string {
   const path = endpoint || req.path;
   
   if (path.includes('/vault')) return 'vault';
+  if (path.includes('/features')) return 'feature';
   if (path.includes('/dao')) return 'dao';
   if (path.includes('/proposal')) return 'proposal';
   if (path.includes('/user')) return 'user';
@@ -173,6 +174,16 @@ function getResourceFromRequest(req: Request, endpoint: string): string {
 }
 
 export function getSeverityFromRequest(req: Request, statusCode: number, endpoint: string): AuditLogEntry['severity'] {
+  const normalizedEndpoint = (endpoint || req.path).toLowerCase();
+  if (
+    req.method.toUpperCase() === 'GET' &&
+    ['/api/features', '/api/features/flags', '/api/features/gating-status'].includes(normalizedEndpoint) &&
+    statusCode >= 400 &&
+    statusCode < 500
+  ) {
+    return 'low';
+  }
+
   if (statusCode >= 500) return 'medium';
   if (statusCode >= 400) return 'high';
   if ((endpoint || req.path).includes('/admin')) return 'high';
@@ -184,6 +195,7 @@ function getCategoryFromRequest(req: Request, endpoint: string): AuditLogEntry['
   const path = endpoint || req.path;
   
   if (path.includes('/auth') || path.includes('/login') || path.includes('/register')) return 'auth';
+  if (path.includes('/features')) return 'data';
   if (path.includes('/vault') || path.includes('/payment') || path.includes('/deposit') || path.includes('/withdraw')) return 'financial';
   if (path.includes('/proposal') || path.includes('/vote') || path.includes('/dao')) return 'governance';
   if (path.includes('/admin')) return 'admin';

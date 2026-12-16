@@ -117,7 +117,7 @@ async function refreshToken(): Promise<void> {
       });
 
       if (!res.ok) {
-        throw new Error('Refresh failed');
+        throw await responseError(res);
       }
 
       refreshBlockedCsrfToken = undefined;
@@ -134,7 +134,9 @@ async function refreshToken(): Promise<void> {
           REFRESH_BACKOFF_BASE_MS * 2 ** (refreshFailureCount - 1),
         );
       console.error('[AUTH] Token refresh failed', error);
-      handleAuthFailure();
+      if (error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)) {
+        handleAuthFailure();
+      }
       throw error;
     } finally {
       refreshPromise = null;
@@ -201,7 +203,7 @@ async function authFetch(
 
   // If token expired or user is unauthorized
   const requestPath = new URL(fullUrl, 'http://localhost').pathname;
-  if (response.status === 401 && retry && !AUTH_ENDPOINTS_WITHOUT_REFRESH.has(requestPath)) {
+  if (response.status === 401 && retry && csrfToken && !AUTH_ENDPOINTS_WITHOUT_REFRESH.has(requestPath)) {
     console.warn('[AUTH] Access token expired, attempting refresh...');
 
     try {
@@ -285,7 +287,7 @@ export const authClient = {
     }
 
     const data = (await response.json()) as AuthResponse<T>;
-    return data.data as T;
+    return (Object.prototype.hasOwnProperty.call(data, 'data') ? data.data : data) as T;
   },
 
   /**

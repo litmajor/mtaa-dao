@@ -192,7 +192,7 @@ router.put(
   '/limits',
   authenticate,
   treasuryAdminGuard,
-  rateLimitPerUser('treasury-limits-update', 5, '1hour'),
+  rateLimitPerUser('treasury-limits-update', 5, '1h'),
   async (req: Request, res: Response) => {
     try {
       const { daoId } = req.params;

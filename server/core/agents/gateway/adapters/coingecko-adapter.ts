@@ -164,14 +164,19 @@ export class CoinGeckoAdapter extends BaseAdapter {
     const mapping: Record<string, string> = {
       BTC: "bitcoin",
       ETH: "ethereum",
+      BNB: "binancecoin",
+      LTC: "litecoin",
+      SOL: "solana",
+      XRP: "ripple",
       USDC: "usd-coin",
-      cUSD: "celo-dollar",
+      CUSD: "celo-dollar",
       CELO: "celo",
+      CKES: "celo-kenyan-shilling",
       DAI: "dai",
       USDT: "tether",
-      cEUR: "celo-euro",
+      CEUR: "celo-euro",
     };
 
-    return mapping[symbol] || symbol.toLowerCase();
+    return mapping[symbol.trim().toUpperCase()] || symbol.trim().toLowerCase();
   }
 }

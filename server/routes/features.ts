@@ -5,6 +5,10 @@
 
 import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import { eq } from 'drizzle-orm';
+import { featureFlags } from '../../shared/config';
+import { users } from '../../shared/schema';
+import { db } from '../db';
 import {
   getAllFeatures,
   getEnabledFeatures,
@@ -29,6 +33,10 @@ import type { isSuperUser } from 'server/middleware/auth';
 // Typed request interface for authenticated routes
 interface AuthenticatedUser {
   id: string;
+  claims?: {
+    role?: string;
+    roles?: string | string[];
+  };
   username?: string;
   createdAt?: string | Date;
   balance?: number;
@@ -62,6 +70,59 @@ const calculateAccountAgeInDays = (createdAt?: string | Date): number => {
 };
 
 const router = Router();
+router.use(isAuthenticated);
+
+/**
+ * GET /api/features/flags
+ * Get platform flags and the current user's beta access.
+ */
+router.get('/flags', asyncHandler(async (req: Request, res: Response) => {
+  const user = (req as AuthenticatedRequest).user;
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Not authenticated' });
+  }
+
+  const records = await db
+    .select({ enabledBetaFeatures: users.enabledBetaFeatures })
+    .from(users)
+    .where(eq(users.id, user.id))
+    .limit(1);
+
+  let enabledBetaFeatures: string[] = [];
+  const storedFeatures = records[0]?.enabledBetaFeatures;
+  if (storedFeatures) {
+    try {
+      const parsed = JSON.parse(storedFeatures);
+      if (Array.isArray(parsed) && parsed.every((feature) => typeof feature === 'string')) {
+        enabledBetaFeatures = parsed;
+      } else {
+        console.warn('Ignoring malformed enabledBetaFeatures value', { userId: user.id });
+      }
+    } catch (error) {
+      console.warn('Failed to parse enabledBetaFeatures', { userId: user.id, error });
+    }
+  }
+
+  const roles = user.claims?.roles;
+  const role = user.claims?.role ?? (Array.isArray(roles) ? roles[0] : roles) ?? 'user';
+
+  return res.json({
+    features: featureFlags,
+    user: {
+      id: user.id,
+      role,
+      betaAccess: enabledBetaFeatures.length > 0,
+      enabledBetaFeatures,
+    },
+    releaseSchedule: {
+      phase1: { name: 'Core Platform', startDate: '2025-12-01', endDate: '2026-01-15', status: 'live' },
+      phase2: { name: 'Capital Features (Locked Savings, Pools)', startDate: '2026-01-15', endDate: '2026-03-01', status: 'coming' },
+      phase3: { name: 'AI & Analytics', startDate: '2026-03-01', endDate: '2026-04-15', status: 'coming' },
+      phase4: { name: 'Governance Evolution (Elder Council)', startDate: '2026-04-15', endDate: '2026-06-01', status: 'coming' },
+      phase5: { name: 'Multi-Chain & Scale', startDate: '2026-06-01', endDate: '2026-08-01', status: 'coming' },
+    },
+  });
+}));
 
 /**
  * GET /api/features
@@ -218,7 +279,6 @@ router.get('/by-category/:category', (req: Request, res: Response) => {
  */
 router.post(
   '/enable/:featureKey',
-  isAuthenticated,
   requireRole('super_admin'),
   asyncHandler(async (req: Request, res: Response) => {
     const { featureKey } = req.params;
@@ -249,7 +309,6 @@ router.post(
  */
 router.post(
   '/disable/:featureKey',
-  isAuthenticated,
   requireRole('super_admin'),
   asyncHandler(async (req: Request, res: Response) => {
     const { featureKey } = req.params;
@@ -280,7 +339,6 @@ router.post(
  */
 router.post(
   '/release-phase/:phase',
-  isAuthenticated,
   requireRole('super_admin'),
   asyncHandler(async (req: Request, res: Response) => {
     const phase = parseInt(req.params.phase, 10);
@@ -310,7 +368,6 @@ router.post(
  */
 router.post(
   '/release-all',
-  isAuthenticated,
   requireRole('super_admin'),
   asyncHandler(async (_req: Request, res: Response) => {
     await releaseAllFeatures();
@@ -349,7 +406,7 @@ router.get('/gating-rules', (_req: Request, res: Response) => {
  * GET /api/gating-status
  * Get user-specific gating status for all features
  */
-router.get('/gating-status', isAuthenticated, (req: AuthenticatedRequest, res: Response) => {
+router.get('/gating-status', (req: AuthenticatedRequest, res: Response) => {
   try {
     const user = req.user;
     if (!user) {

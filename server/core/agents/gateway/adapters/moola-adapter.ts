@@ -27,8 +27,26 @@ export function moolaOracleRatioToUsd(assetCeloUnits: bigint, celoCeloUnits: big
 }
 
 export class MoolaAdapter extends BaseAdapter {
-  supportsDataType(dataType: string): boolean {
-    return dataType === "apy" || dataType === "price";
+  supportsDataType(dataType: string, params?: unknown): boolean {
+    const request = params && typeof params === "object" ? params as Record<string, unknown> : {};
+    const requestedAssets = dataType === "price"
+      ? Array.isArray(request.symbols)
+        ? request.symbols
+        : typeof request.symbol === "string"
+          ? [request.symbol]
+          : []
+      : dataType === "apy" && Array.isArray(request.assets)
+        ? request.assets
+        : [];
+
+    if (dataType !== "price" && dataType !== "apy") return false;
+
+    const celoTokens = TokenRegistry.getCeloDEXTokens();
+    return requestedAssets.some(
+      (asset) =>
+        typeof asset === "string" &&
+        !!celoTokens.get(asset.trim().toUpperCase())?.address.mainnet
+    );
   }
 
   private readonly lendingPoolAddress = "0x970b12522CA9b4054807a2c5B736149a5BE6f670";

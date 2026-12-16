@@ -96,7 +96,7 @@ describe('PriceOracleService fallback chain', () => {
     expect(mockedCcxtService.getBestPrice).not.toHaveBeenCalled();
   });
 
-  it.each(['cUSD', 'cEUR', 'BTC/cUSD', 'BTC/cEUR'])(
+  it.each(['cUSD', 'cEUR', 'CKES', 'cKES', 'BTC/cUSD', 'BTC/cEUR', 'BTC/CKES'])(
     'does not query centralized exchanges for Celo stablecoin symbol %s',
     async (symbol) => {
       const oracle = new PriceOracleService();

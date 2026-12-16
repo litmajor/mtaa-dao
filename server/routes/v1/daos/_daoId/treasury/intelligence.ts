@@ -220,7 +220,7 @@ router.post(
   authenticate,
   treasuryAdminGuard,
   holdAction('Returns success without applying anything'),
-  rateLimitPerUser('treasury-optimize-apply', 5, '1hour'),
+  rateLimitPerUser('treasury-optimize-apply', 5, '1h'),
   async (req: Request, res: Response) => {
     try {
       const { daoId } = req.params;

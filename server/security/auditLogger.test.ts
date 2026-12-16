@@ -118,4 +118,8 @@ describe('audit request severity', () => {
   it('keeps client errors at high severity', () => {
     expect(getSeverityFromRequest(request, 400, '/api/auth/register')).toBe('high');
   });
+
+  it('does not flag an unauthenticated feature read as a high-severity security event', () => {
+    expect(getSeverityFromRequest({ method: 'GET' } as any, 401, '/api/features')).toBe('low');
+  });
 });

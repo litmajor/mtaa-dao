@@ -38,17 +38,17 @@ if (root) {
     <ErrorBoundary>
       <HelmetProvider>
         <QueryClientProvider client={queryClient}>
-          <FeaturesProvider>
-            <BrowserRouter>
-              <AuthProvider>
+          <BrowserRouter>
+            <AuthProvider>
+              <FeaturesProvider>
                 <WagmiProvider config={wagmiConfig}>
                   <ToastProvider>
                     <App />
                   </ToastProvider>
                 </WagmiProvider>
+              </FeaturesProvider>
               </AuthProvider>
             </BrowserRouter>
-          </FeaturesProvider>
         </QueryClientProvider>
       </HelmetProvider>
     </ErrorBoundary>

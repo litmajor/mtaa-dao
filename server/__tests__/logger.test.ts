@@ -141,7 +141,7 @@ describe('logger infrastructure safeguards', () => {
     });
   });
 
-  it('rate-limits DB logging once the threshold is hit', async () => {
+  it('preserves rate-limited DB logs in the local fallback file', async () => {
     const { Logger } = await import('../utils/logger');
     (Logger as any).dbLogCount = 20;
     (Logger as any).dbLogWindowStart = Date.now();
@@ -149,10 +149,18 @@ describe('logger infrastructure safeguards', () => {
 
     const instance = new Logger('service-c');
     instance.info('burst');
-    await Promise.resolve();
+    await vi.waitFor(() => expect(appendFileMock).toHaveBeenCalledOnce());
+    instance.warn('during pause');
+    await vi.waitFor(() => expect(appendFileMock).toHaveBeenCalledTimes(2));
 
     expect(createSystemLogMock).not.toHaveBeenCalled();
     expect((Logger as any).dbLoggingDisabledUntil).toBeGreaterThan(Date.now());
+    expect(appendFileMock.mock.calls.map((call) => call[1])).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('"message":"burst"'),
+        expect.stringContaining('"message":"during pause"'),
+      ])
+    );
   });
 
   it('redacts sensitive payload fields before they reach the logger sink', async () => {
@@ -177,5 +185,45 @@ describe('logger infrastructure safeguards', () => {
     expect(payload.body.nested.accessToken).toBe('[REDACTED_FOR_SECURITY]');
     expect(payload.body.email).toBe('player@example.com');
     expect(payload.body.nested.safe).toBe('ok');
+  });
+
+  it('writes HTTP access logs without persisting every request to the database', async () => {
+    const { requestLogger } = await import('../utils/logger');
+    let finishHandler: (() => void) | undefined;
+    const req = {
+      headers: { 'x-request-id': 'req-test' },
+      method: 'GET',
+      path: '/api/example',
+      url: '/api/example?token=must-not-be-logged',
+      ip: '127.0.0.1',
+      get: vi.fn(),
+    } as any;
+    const res = {
+      statusCode: 404,
+      setHeader: vi.fn(),
+      once: vi.fn((event: string, handler: () => void) => {
+        if (event === 'finish') finishHandler = handler;
+      }),
+    } as any;
+    const next = vi.fn();
+
+    requestLogger(req, res, next);
+    finishHandler?.();
+    await Promise.resolve();
+
+    expect(next).toHaveBeenCalledOnce();
+    expect(winstonLogMock).toHaveBeenCalledWith(
+      'warn',
+      'HTTP request completed',
+      expect.objectContaining({
+        requestId: 'req-test',
+        method: 'GET',
+        path: '/api/example',
+        statusCode: 404,
+        durationMs: expect.any(Number),
+      })
+    );
+    expect(winstonLogMock.mock.calls[0]?.[2]).not.toHaveProperty('url');
+    expect(createSystemLogMock).not.toHaveBeenCalled();
   });
 });

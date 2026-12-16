@@ -22,6 +22,79 @@ import { getSingletonHealthStatus } from '../../../utils/singletonVerifier';
 import { promises as fs } from 'fs';
 import path from 'path';
 
+export function architectureReportFingerprint(report: ArchitectureValidationReport): string {
+  const stableServices = (services: ServiceInstance[]) =>
+    services
+      .map((service) => ({
+        id: service.id,
+        name: service.name,
+        type: service.type,
+        host: service.host,
+        port: service.port,
+        protocol: service.protocol,
+        version: service.version,
+        healthCheckUrl: service.healthCheckUrl,
+        healthStatus: service.healthStatus,
+        trustLevel: service.trustLevel,
+        privilegeLevel: service.privilegeLevel,
+        canAccess: [...service.canAccess].sort(),
+        canBeAccessedBy: [...service.canBeAccessedBy].sort(),
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  const stableGaps = report.gaps
+    .map((gap) => ({
+      id: gap.id,
+      category: gap.category,
+      severity: gap.severity,
+      affectedServices: [...gap.affectedServices].sort(),
+      description: gap.description,
+      impact: gap.impact,
+      suggestedRemediation: gap.suggestedRemediation,
+      resolved: gap.resolved,
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  const stableReport = {
+    healthStatus: report.healthStatus,
+    totalServices: report.totalServices,
+    healthyServices: report.healthyServices,
+    degradedServices: report.degradedServices,
+    offlineServices: report.offlineServices,
+    totalDependencies: report.totalDependencies,
+    brokenDependencies: report.brokenDependencies,
+    circularDependencies: report.circularDependencies,
+    recommendations: [...report.recommendations].sort(),
+    gaps: stableGaps,
+    systemMetadata: {
+      version: report.systemMetadata.version,
+      topologyHash: report.systemMetadata.topologyHash,
+      services: stableServices(report.systemMetadata.services),
+      dependencies: [...report.systemMetadata.dependencies].sort((a, b) =>
+        `${a.sourceServiceId}:${a.targetServiceId}:${a.type}`.localeCompare(
+          `${b.sourceServiceId}:${b.targetServiceId}:${b.type}`
+        )
+      ),
+      privilegeMatrix: Object.fromEntries(
+        Object.entries(report.systemMetadata.privilegeMatrix)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([serviceId, targets]) => [serviceId, [...targets].sort()])
+      ),
+      expectedServices: stableServices(report.systemMetadata.expectedServices),
+      missingServices: stableServices(report.systemMetadata.missingServices),
+      unexpectedServices: stableServices(report.systemMetadata.unexpectedServices),
+      runtimeSingletons: report.systemMetadata.runtimeSingletons && {
+        allValid: report.systemMetadata.runtimeSingletons.allValid,
+        violations: [...report.systemMetadata.runtimeSingletons.violations].sort(),
+        instances: report.systemMetadata.runtimeSingletons.instances
+          .map(({ serviceName, count }) => ({ serviceName, count }))
+          .sort((a, b) => a.serviceName.localeCompare(b.serviceName)),
+      },
+    },
+  };
+
+  return createHash('sha256').update(JSON.stringify(stableReport)).digest('hex');
+}
+
 export class SystemMetadataModel extends EventEmitter {
   private metadata: SystemMetadata | null = null;
   private dependencyGraph: DependencyGraph | null = null;
@@ -609,22 +682,32 @@ export class ArchitectureValidator extends EventEmitter {
       console.error('[ArchitectureValidator] Error emitting validation:report event:', err);
     }
 
-    // Persist full report to server/logs for easy inspection
-    (async () => {
+    try {
+      const outDir = path.join(process.cwd(), 'server', 'logs');
+      const latestPath = path.join(outDir, 'latest-architecture-validation.json');
+      await fs.mkdir(outDir, { recursive: true });
+
       try {
-        const outDir = path.join(process.cwd(), 'server', 'logs');
-        await fs.mkdir(outDir, { recursive: true });
-        const ts = report.generatedAt.toISOString().replace(/[:.]/g, '-');
-        const filename = `architecture-validation-${ts}.json`;
-        const filePath = path.join(outDir, filename);
-        await fs.writeFile(filePath, JSON.stringify(report, null, 2), 'utf8');
-        // also write a latest snapshot
-        await fs.writeFile(path.join(outDir, 'latest-architecture-validation.json'), JSON.stringify(report, null, 2), 'utf8');
-        console.log(`[ArchitectureValidator] Wrote validation report to ${filePath}`);
+        const previousReport = JSON.parse(await fs.readFile(latestPath, 'utf8')) as ArchitectureValidationReport;
+        if (architectureReportFingerprint(previousReport) === architectureReportFingerprint(report)) {
+          console.log('[ArchitectureValidator] Validation report unchanged; skipping file write');
+          return report;
+        }
       } catch (err) {
-        console.error('[ArchitectureValidator] Failed to write validation report:', err);
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && !(err instanceof SyntaxError)) {
+          throw err;
+        }
       }
-    })();
+
+      const ts = report.generatedAt.toISOString().replace(/[:.]/g, '-');
+      const filePath = path.join(outDir, `architecture-validation-${ts}.json`);
+      const contents = JSON.stringify(report, null, 2);
+      await fs.writeFile(filePath, contents, 'utf8');
+      await fs.writeFile(latestPath, contents, 'utf8');
+      console.log(`[ArchitectureValidator] Wrote changed validation report to ${filePath}`);
+    } catch (err) {
+      console.error('[ArchitectureValidator] Failed to write validation report:', err);
+    }
 
     return report;
   }
