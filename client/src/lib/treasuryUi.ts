@@ -16,7 +16,8 @@ export const READINESS_HINTS: Record<string, string> = {
   OPEN_LEDGER_PAYOUTS: 'Finish or cancel the payouts still open in the Withdrawal Settlements tab.',
   UNRECONCILED_PAYOUTS: 'Some payouts need a decision in the Withdrawal Settlements tab before going live.',
   ROTATION_PAYOUT_IN_FLIGHT: 'Wait for the rotation payout in progress to finish.',
-  ROTATION_NOT_SUPPORTED_LIVE: 'Rotation groups pay out from the ledger for now. They cannot go live yet.',
+  ROTATION_IN_PROGRESS: 'Let the current ledger rotation finish, then go live. The live rotation starts fresh.',
+  MEMBER_NO_WALLET: 'Every member needs a verified wallet to contribute and be paid. Ask them to add and verify one.',
 };
 
 export interface ActivationLike {

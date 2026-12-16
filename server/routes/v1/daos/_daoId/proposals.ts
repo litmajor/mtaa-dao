@@ -20,6 +20,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { assertNotRestricted, StandingError } from '../../../../services/memberStandingService';
 import express from 'express';
 import type { Request, Response, Router } from 'express';
 import { db } from '../../../../storage';
@@ -133,6 +134,11 @@ router.post('/', proposalCreationLimiter, async (req: Request, res: Response) =>
     
     if (!userId) {
       return res.status(401).json({ error: 'User not authenticated' });
+    }
+
+    try { await assertNotRestricted(daoId, userId); } catch (e) {
+      if (e instanceof StandingError) return res.status(e.status).json({ error: e.message, code: e.code });
+      throw e;
     }
 
     const {
@@ -415,6 +421,11 @@ router.post('/:proposalId/vote', proposalVoteLimiter, async (req: Request, res: 
     
     if (!userId) {
       return res.status(401).json({ error: 'User not authenticated' });
+    }
+
+    try { await assertNotRestricted(daoId, userId); } catch (e) {
+      if (e instanceof StandingError) return res.status(e.status).json({ error: e.message, code: e.code });
+      throw e;
     }
 
     const { vote, isAnonymous = false } = req.body;

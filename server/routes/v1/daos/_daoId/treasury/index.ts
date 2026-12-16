@@ -21,6 +21,7 @@ import multisigRouter from './multisig-unified';
 import vaultsRouter from './vaults';
 import onchainRouter from './onchain';
 import settlementsRouter from './settlements';
+import rotationRouter from './rotation';
 import activationRouter from './activation';
 import signersRouter from './signers';
 
@@ -52,6 +53,7 @@ router.use('/multisig', multisigRouter);
 router.use('/vaults', vaultsRouter);
 router.use('/onchain', onchainRouter);
 router.use('/settlements', settlementsRouter);
+router.use('/rotation', rotationRouter);
 router.use('/activation', activationRouter);
 router.use('/signers', signersRouter);
 
