@@ -164,6 +164,11 @@ const HARDCODED_NAMES: Record<string, string> = {
 };
 
 const CEX_INCOMPATIBLE_STABLES = new Set(['CUSD', 'CEUR', 'CKES']);
+/** Celo-native USDC and USDT: dollar references a Celo stablecoin pool can be read against. */
+const CELO_USD_STABLE_REFERENCES = new Set([
+  '0xceba9300f2b948710d2653dd7b07f33a8b32118c',
+  '0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e',
+]);
 
 // ─────────────────────────────────────────────────────────────
 // Small utilities
@@ -293,6 +298,18 @@ export class PriceOracleService {
   private frozenUntil = new Map<string, number>(); // circuit breaker
   private valuationCache = new TtlMap<ValuationPrice>();
   private valuationAllowlist = new Map<string, ValuationAssetConfig>();
+  /** Why a source last returned nothing, so an empty quorum can be explained instead of guessed. */
+  private sourceNotes = new Map<string, string>();
+  private note(symbol: string, source: string, reason: string): void {
+    this.sourceNotes.set(`${symbol.toUpperCase()}:${source}`, reason);
+  }
+  private noteFor(symbol: string, source: string): string | undefined {
+    return this.sourceNotes.get(`${symbol.toUpperCase()}:${source}`);
+  }
+  private clearNotes(symbol: string): void {
+    const prefix = `${symbol.toUpperCase()}:`;
+    for (const key of [...this.sourceNotes.keys()]) if (key.startsWith(prefix)) this.sourceNotes.delete(key);
+  }
   private chainlinkReader = new ChainlinkFeedReader({ getProvider: defaultChainlinkProvider });
   private chainlinkFeeds = new Map<string, ChainlinkFeedConfig>();
   private chainlinkDisabled = new Set<string>();
@@ -383,6 +400,66 @@ export class PriceOracleService {
     } finally {
       this.pendingValuationRequests.delete(cacheKey);
     }
+  }
+
+  /**
+   * Explain, source by source, why a valuation quorum does or does not form for a symbol.
+   * Reads live sources once (no cache, no circuit state change) and reports the reason each one is missing.
+   */
+  async diagnoseValuation(symbol: string) {
+    const upper = symbol.toUpperCase();
+    const allow = this.valuationAllowlist.get(upper);
+    if (!allow) return { symbol: upper, allowlisted: false as const };
+    await this.chainlinkReady;
+    this.clearNotes(upper);
+    const feed = this.chainlinkFeeds.get(upper);
+    const [quotes, chainlinkQuote] = await Promise.all([
+      this.collectValuationQuotes(upper, allow),
+      feed && feed.mode !== 'off' ? this.quoteChainlink(feed) : Promise.resolve(null),
+    ]);
+    const now = Date.now();
+    const maxAgeMs = cfg.valuationMaxAgeMs * 4;
+    const minSources = cfg.valuationMinSources;
+    const bySource = new Map<string, SourceQuote>();
+    for (const q of [...quotes, ...(chainlinkQuote ? [chainlinkQuote] : [])]) if (!bySource.has(q.source)) bySource.set(q.source, q);
+
+    const rows = (['coingecko', 'dexscreener', 'uniswap-v3', 'chainlink'] as const).map((source) => {
+      const q = bySource.get(source);
+      let countsTowardQuorum = false;
+      let reason: string | undefined;
+      if (q) {
+        const ageMs = now - q.asOf;
+        if (!Number.isFinite(q.priceUsd) || q.priceUsd <= 0) reason = 'invalid price';
+        else if (ageMs < 0 || ageMs > maxAgeMs) reason = `stale or future-dated (${ageMs}ms; limit ${maxAgeMs}ms)`;
+        else if (source === 'chainlink' && feed?.mode !== 'quorum') reason = `read fine but the feed is in "${feed?.mode}" mode, which does not count toward quorum`;
+        else countsTowardQuorum = true;
+      } else if (source === 'chainlink' && !feed) {
+        reason = `no CHAINLINK_VALUATION_FEEDS entry for ${upper}`;
+      } else if (source === 'chainlink' && feed?.mode === 'off') {
+        reason = 'feed mode is off';
+      } else if (source === 'uniswap-v3' && upper !== 'CUSD') {
+        reason = 'only built for CUSD';
+      } else {
+        reason = this.noteFor(upper, source) ?? 'returned nothing and recorded no reason';
+      }
+      return { source, priceUsd: q?.priceUsd ?? null, ageMs: q ? now - q.asOf : null, countsTowardQuorum, reason: countsTowardQuorum ? undefined : reason };
+    });
+    const counted = rows.filter((r) => r.countsTowardQuorum);
+    const med = counted.length ? median(counted.map((r) => r.priceUsd as number)) : null;
+    const inBand = med === null ? [] : counted.filter((r) => relDeviation(r.priceUsd as number, med) <= allow.maxDeviationPct);
+    return {
+      symbol: upper,
+      allowlisted: true as const,
+      requiredSources: minSources,
+      maxDeviationPct: allow.maxDeviationPct,
+      sources: rows,
+      cexExcludedByDesign: CEX_INCOMPATIBLE_STABLES.has(upper),
+      outliersRemoved: counted.length - inBand.length,
+      sourcesInAgreement: inBand.length,
+      wouldPass: inBand.length >= minSources,
+      circuitOpenUntil: (this.frozenUntil.get(upper) ?? 0) > now ? new Date(this.frozenUntil.get(upper)!).toISOString() : null,
+      chainlinkConfigInvalid: this.chainlinkGlobalConfigInvalid || this.chainlinkInvalidSymbols.has(upper),
+    };
   }
 
   private async fetchValuationPrice(
@@ -635,7 +712,7 @@ export class PriceOracleService {
       this.quoteCoinGeckoValuation(symbol, allow.coingeckoId).then((q) => {
         if (q) quotes.push(q);
       }),
-      this.quoteDexScreenerValuation(allow).then((q) => {
+      this.quoteDexScreenerValuation(allow, symbol).then((q) => {
         if (q) quotes.push(q);
       }),
       symbol.toUpperCase() === 'CUSD'
@@ -697,7 +774,10 @@ export class PriceOracleService {
   }
 
   private async quoteChainlink(feed: ChainlinkFeedConfig): Promise<SourceQuote | null> {
-    if (this.chainlinkDisabled.has(feed.symbol)) return null;
+    if (this.chainlinkDisabled.has(feed.symbol)) {
+      this.note(feed.symbol, 'chainlink', 'feed failed startup validation and is disabled');
+      return null;
+    }
     try {
       const observation = await this.chainlinkReader.read(feed);
       return {
@@ -707,6 +787,7 @@ export class PriceOracleService {
         raw: observation,
       };
     } catch (error) {
+      this.note(feed.symbol, 'chainlink', `read failed: ${error instanceof Error ? error.message : String(error)}`);
       logger.warn('[PriceOracle:Valuation] Chainlink read failed', {
         symbol: feed.symbol,
         mode: feed.mode,
@@ -838,13 +919,18 @@ export class PriceOracleService {
 
   /** DEX quote for chain-specific assets; only liquid pools qualify. */
   private async quoteDexScreenerValuation(
-    allow: ValuationAssetConfig
+    allow: ValuationAssetConfig,
+    symbol = ''
   ): Promise<SourceQuote | null> {
-    if (!allow.chain || !allow.contractAddress) return null;
+    if (!allow.chain || !allow.contractAddress) {
+      this.note(symbol, 'dexscreener', 'asset has no chain or contract address in valuation_assets');
+      return null;
+    }
     if (!Number.isFinite(cfg.valuationDexMinLiquidityUsd) || cfg.valuationDexMinLiquidityUsd < 0) {
       logger.error('[PriceOracle:Valuation] Invalid DEX liquidity floor', {
         floor: cfg.valuationDexMinLiquidityUsd,
       });
+      this.note(symbol, 'dexscreener', 'invalid VALUATION_DEX_MIN_LIQUIDITY_USD');
       return null;
     }
 
@@ -854,26 +940,57 @@ export class PriceOracleService {
         allow.chain.toLowerCase(),
         allow.contractAddress
       );
+      const tally = { pairs: pairs.length, wrongChain: 0, belowLiquidity: 0, quoteSideOnly: 0, badPrice: 0 };
+      // On Celo, a pool where the asset is the QUOTE token against USDC or USDT can be read
+      // backwards (USD price of the base / its price in the asset). Off by default: it widens
+      // what counts as evidence, so turn it on only after the diagnostic shows it is needed.
+      const acceptQuoteSide = process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE === 'true' && allow.chain.toLowerCase() === 'celo';
       const prices = pairs
-        .filter((pair) => pair.chainId.toLowerCase() === allow.chain!.toLowerCase())
+        .filter((pair) => {
+          const ok = pair.chainId.toLowerCase() === allow.chain!.toLowerCase();
+          if (!ok) tally.wrongChain++;
+          return ok;
+        })
         .map((pair) => {
           const liquidityUsd = Number(pair.liquidity?.usd);
           if (!Number.isFinite(liquidityUsd) || liquidityUsd < cfg.valuationDexMinLiquidityUsd) {
+            tally.belowLiquidity++;
             return null;
           }
 
-          if (pair.baseToken.address.toLowerCase() !== tokenAddress) return null;
-          const priceUsd = Number(pair.priceUsd);
+          let priceUsd: number;
+          if (pair.baseToken.address.toLowerCase() === tokenAddress) {
+            priceUsd = Number(pair.priceUsd);
+          } else if (pair.quoteToken?.address?.toLowerCase() === tokenAddress) {
+            if (!acceptQuoteSide || !CELO_USD_STABLE_REFERENCES.has(pair.baseToken.address.toLowerCase())) {
+              tally.quoteSideOnly++;
+              return null;
+            }
+            priceUsd = Number(pair.priceUsd) / Number(pair.priceNative);
+          } else {
+            tally.quoteSideOnly++;
+            return null;
+          }
 
-          return Number.isFinite(priceUsd) && priceUsd > 0
-            ? { priceUsd, liquidityUsd, pairAddress: pair.pairAddress, dexId: pair.dexId }
-            : null;
+          if (!(Number.isFinite(priceUsd) && priceUsd > 0)) {
+            tally.badPrice++;
+            return null;
+          }
+          return { priceUsd, liquidityUsd, pairAddress: pair.pairAddress, dexId: pair.dexId };
         })
         .filter((pair): pair is NonNullable<typeof pair> => pair !== null)
         .sort((a, b) => b.liquidityUsd - a.liquidityUsd)
         .slice(0, 5);
 
-      if (prices.length === 0) return null;
+      if (prices.length === 0) {
+        this.note(
+          symbol,
+          'dexscreener',
+          `no usable pair of ${tally.pairs} returned: ${tally.belowLiquidity} below the $${cfg.valuationDexMinLiquidityUsd} liquidity floor, ` +
+            `${tally.quoteSideOnly} where the asset is only the quote token${acceptQuoteSide ? ' (or not against USDC/USDT)' : ''}, ${tally.wrongChain} on another chain, ${tally.badPrice} with no price`
+        );
+        return null;
+      }
 
       return {
         source: 'dexscreener',
@@ -883,6 +1000,7 @@ export class PriceOracleService {
         raw: prices,
       };
     } catch (error) {
+      this.note(symbol, 'dexscreener', `request failed: ${error instanceof Error ? error.message : String(error)}`);
       logger.debug('[PriceOracle:Valuation] DEX quote failed', {
         chain: allow.chain,
         contractAddress: allow.contractAddress,
@@ -904,7 +1022,10 @@ export class PriceOracleService {
     try {
       const celoFeedConfig = this.chainlinkFeeds.get('CELO');
       const usdcFeedConfig = this.chainlinkFeeds.get('USDC');
-      if (!celoFeedConfig || !usdcFeedConfig) return null;
+      if (!celoFeedConfig || !usdcFeedConfig) {
+        this.note('CUSD', 'uniswap-v3', `needs CELO and USDC entries in CHAINLINK_VALUATION_FEEDS as price references; missing: ${[!celoFeedConfig && 'CELO', !usdcFeedConfig && 'USDC'].filter(Boolean).join(', ')}`);
+        return null;
+      }
 
       const [celoFeed, usdcFeed] = await Promise.all([
         this.quoteChainlink(celoFeedConfig),
@@ -922,6 +1043,7 @@ export class PriceOracleService {
       const summary = summarizeCusdUniswapPools(result.pools, minLiquidityUsd);
 
       if (!summary) {
+        this.note('CUSD', 'uniswap-v3', `no qualifying pool (floor $${minLiquidityUsd}); rejected: ${result.rejectedPools.map((r) => r.reason).join('; ') || 'none read'}${referencePrices.CELO && referencePrices.USDC ? '' : '; Chainlink reference read failed for ' + [!referencePrices.CELO && 'CELO', !referencePrices.USDC && 'USDC'].filter(Boolean).join(', ')}`);
         logger.warn('[PriceOracle:Valuation] CUSD Uniswap quorum unavailable', {
           minLiquidityUsd,
           qualifyingPools: 0,
@@ -951,6 +1073,7 @@ export class PriceOracleService {
         },
       };
     } catch (error) {
+      this.note('CUSD', 'uniswap-v3', `read failed: ${error instanceof Error ? error.message : String(error)}`);
       logger.debug('[PriceOracle:Valuation] CUSD Uniswap quote failed', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -963,7 +1086,10 @@ export class PriceOracleService {
     fixedId?: string
   ): Promise<SourceQuote | null> {
     const id = fixedId || this.symbolToGeckoId.get(symbol);
-    if (!id) return null;
+    if (!id) {
+      this.note(symbol, 'coingecko', 'asset has no coingecko id in valuation_assets');
+      return null;
+    }
 
     try {
       if (this.shouldApplyBackoff()) await this.waitForBackoff();
@@ -973,6 +1099,7 @@ export class PriceOracleService {
         { signal: AbortSignal.timeout(5_000) }
       );
       if (res.status === 429) {
+        this.note(symbol, 'coingecko', 'rate limited (429)');
         this.applyBackoff();
         logger.warn('[PriceOracle:Valuation] CoinGecko rate limited', {
           symbol,
@@ -981,6 +1108,7 @@ export class PriceOracleService {
         return null;
       }
       if (!res.ok) {
+        this.note(symbol, 'coingecko', `request failed with HTTP ${res.status}`);
         logger.warn('[PriceOracle:Valuation] CoinGecko request failed', {
           symbol,
           status: res.status,
@@ -1001,10 +1129,14 @@ export class PriceOracleService {
         row.usd <= 0 ||
         row?.last_updated_at === undefined ||
         !Number.isFinite(row?.last_updated_at)
-      ) return null;
+      ) {
+        this.note(symbol, 'coingecko', `no usable price or last_updated_at for id "${id}" (id wrong or renamed?)`);
+        return null;
+      }
 
       const asOf = row.last_updated_at * 1000;
       if (Date.now() - asOf > cfg.valuationMaxAgeMs * 4 || asOf > Date.now() + 1_000) {
+        this.note(symbol, 'coingecko', `quote is ${Math.round((Date.now() - asOf) / 1000)}s old; the limit is ${Math.round((cfg.valuationMaxAgeMs * 4) / 1000)}s`);
         return null;
       }
 
@@ -1014,6 +1146,7 @@ export class PriceOracleService {
         asOf: asOf || Date.now(),
       };
     } catch (error) {
+      this.note(symbol, 'coingecko', `request threw: ${getErrorMessage(error)}`);
       logger.warn('[PriceOracle:Valuation] CoinGecko request threw', {
         symbol,
         error: getErrorMessage(error),

@@ -1,0 +1,140 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../services/redis', () => ({
+  redis: {
+    setnx: vi.fn().mockResolvedValue(true),
+    del: vi.fn().mockResolvedValue(1),
+    expire: vi.fn().mockResolvedValue(true),
+  },
+}));
+
+vi.mock('../core/agents/gateway/service', () => ({
+  getGatewayAgentService: () => ({
+    isHealthy: () => true,
+    requestPrices: vi.fn().mockResolvedValue({ payload: { data: [] } }),
+  }),
+}));
+
+vi.mock('../services/ccxtService', () => ({
+  ccxtService: {
+    getTickerFromExchange: vi.fn().mockResolvedValue(null),
+    getBestPrice: vi.fn().mockResolvedValue({
+      best: { last: 42, volume: 99, timestamp: Date.now() },
+    }),
+  },
+}));
+
+vi.mock('../services/dexscreenerClient', () => ({
+  dexscreenerClient: {
+    getTokenPairsOnChain: vi.fn().mockResolvedValue([
+      { priceUsd: '7.5', liquidity: { usd: 1000 }, volume: { h24: 600 }, priceChange: { h24: 1.2 } },
+    ]),
+  },
+}));
+
+vi.mock('../services/tokenRegistry', async () => {
+  const actual = await vi.importActual<typeof import('../services/tokenRegistry')>('../services/tokenRegistry');
+  return {
+    ...actual,
+    tokenRegistry: {
+      getAllTokens: () => [
+        { symbol: 'BTC', address: '0x1', chain: 'celo', name: 'Bitcoin', decimals: 18, category: 'native' },
+      ],
+    },
+  };
+});
+
+import { PriceOracleService } from '../services/priceOracle';
+import { dexscreenerClient } from '../services/dexscreenerClient';
+
+const dex = dexscreenerClient as unknown as { getTokenPairsOnChain: ReturnType<typeof vi.fn> };
+const CUSD = '0x765DE816845861e75A25fCA122bb6898B8B1282a';
+const CELO_USDC = '0xceba9300f2b948710d2653dd7b07f33a8b32118c';
+const CELO_TOKEN = '0x471EcE3750Da237f93B8E339c536989b8978a438';
+
+const pair = (base: string, quote: string, priceUsd: string, priceNative: string, liq = 100_000) => ({
+  chainId: 'celo', pairAddress: '0xpair' + base.slice(2, 8), dexId: 'uniswap',
+  baseToken: { address: base, symbol: 'B' }, quoteToken: { address: quote, symbol: 'Q' },
+  priceUsd, priceNative, liquidity: { usd: liq },
+});
+const geckoOk = (usd = 1.0, ageSec = 5) =>
+  vi.fn().mockResolvedValue({
+    ok: true, status: 200, headers: { get: () => null },
+    json: async () => ({ 'celo-dollar': { usd, last_updated_at: Math.floor(Date.now() / 1000) - ageSec } }),
+  });
+
+function oracle() {
+  const o = new PriceOracleService();
+  (o as any).valuationAllowlist.set('CUSD', { coingeckoId: 'celo-dollar', assetClass: 'stable', maxDeviationPct: 0.75, haircutPct: 0, chain: 'celo', contractAddress: CUSD });
+  return o;
+}
+const row = (d: any, source: string) => d.sources.find((s: any) => s.source === source);
+
+describe('why a cUSD valuation quorum does not form', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE;
+    vi.stubGlobal('fetch', geckoOk());
+  });
+
+  it('names the reason each missing source is missing, and fails with a single source', async () => {
+    // cUSD is only the QUOTE token in the pools DexScreener returns
+    dex.getTokenPairsOnChain.mockResolvedValue([pair(CELO_USDC, CUSD, '1.0', '1.0'), pair(CELO_TOKEN, CUSD, '0.3', '0.3')]);
+    const d: any = await oracle().diagnoseValuation('cUSD');
+    expect(d.requiredSources).toBe(2);
+    expect(row(d, 'coingecko').countsTowardQuorum).toBe(true);
+    expect(row(d, 'dexscreener').countsTowardQuorum).toBe(false);
+    expect(row(d, 'dexscreener').reason).toMatch(/2 where the asset is only the quote token/);
+    expect(row(d, 'uniswap-v3').reason).toMatch(/missing: CELO, USDC/);
+    expect(row(d, 'chainlink').reason).toMatch(/no CHAINLINK_VALUATION_FEEDS entry/);
+    expect(d.cexExcludedByDesign).toBe(true);
+    expect(d.sourcesInAgreement).toBe(1);
+    expect(d.wouldPass).toBe(false);
+  });
+
+  it('a stale CoinGecko quote is explained with its age, not dropped silently', async () => {
+    vi.stubGlobal('fetch', geckoOk(1.0, 300));
+    dex.getTokenPairsOnChain.mockResolvedValue([]);
+    const d: any = await oracle().diagnoseValuation('CUSD');
+    expect(row(d, 'coingecko').reason).toMatch(/30\ds old|300s old/);
+  });
+
+  it('a rate-limited CoinGecko and a failing DexScreener are each reported', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 429, headers: { get: () => null } }));
+    dex.getTokenPairsOnChain.mockRejectedValue(new Error('dexscreener blocked'));
+    const d: any = await oracle().diagnoseValuation('CUSD');
+    expect(row(d, 'coingecko').reason).toMatch(/429/);
+    expect(row(d, 'dexscreener').reason).toMatch(/dexscreener blocked/);
+  });
+
+  it('with quote-side reading switched on, a USDC/cUSD pool counts and the quorum forms', async () => {
+    process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE = 'true';
+    dex.getTokenPairsOnChain.mockResolvedValue([pair(CELO_USDC, CUSD, '1.0', '1.001')]);
+    const d: any = await oracle().diagnoseValuation('CUSD');
+    expect(row(d, 'dexscreener').countsTowardQuorum).toBe(true);
+    expect(row(d, 'dexscreener').priceUsd).toBeCloseTo(1.0 / 1.001, 6);
+    expect(d.sourcesInAgreement).toBe(2);
+    expect(d.wouldPass).toBe(true);
+  });
+
+  it('a CELO/cUSD pool is never read backwards, even with the switch on (its USD price already assumes cUSD)', async () => {
+    process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE = 'true';
+    dex.getTokenPairsOnChain.mockResolvedValue([pair(CELO_TOKEN, CUSD, '0.30', '0.30')]);
+    const d: any = await oracle().diagnoseValuation('CUSD');
+    expect(row(d, 'dexscreener').countsTowardQuorum).toBe(false);
+    expect(d.wouldPass).toBe(false);
+  });
+
+  it('a source that disagrees beyond the band is counted as an outlier, so two sources are not enough', async () => {
+    process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE = 'true';
+    dex.getTokenPairsOnChain.mockResolvedValue([pair(CELO_USDC, CUSD, '1.0', '0.9')]); // implies 1.11
+    const d: any = await oracle().diagnoseValuation('CUSD');
+    expect(d.sourcesInAgreement).toBeLessThan(2);
+    expect(d.wouldPass).toBe(false);
+  });
+
+  it('a symbol that is not on the allowlist is reported as such', async () => {
+    const d: any = await oracle().diagnoseValuation('NOPE');
+    expect(d.allowlisted).toBe(false);
+  });
+});
