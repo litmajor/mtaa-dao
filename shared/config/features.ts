@@ -617,10 +617,25 @@ export const FEATURES: Record<string, FeatureDefinition> = {
 // HELPERS — used by both middleware and frontend hook
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Backend accessibility decision for a feature.
+ *
+ * - `hidden` presentation: not available to the persona.
+ * - `requiresAdvancedMode`: needs users.advancedMode.
+ * - `locked` presentation: the UI tells the user how to unlock it, so the backend
+ *   must agree. A lock whose unlock action is `toggle_advanced_mode` needs advanced
+ *   mode; a lock whose action is `complete_kyc` stays closed until the caller reports
+ *   that action as completed (`completedUnlocks`). Callers that cannot know a user's
+ *   completed unlocks get the closed answer, never the open one.
+ *
+ * `tier` is a classification label. There is no per-user tier to compare it to, so
+ * it is deliberately not enforced here.
+ */
 export function isFeatureAccessible(
   featureId: string,
   persona: Persona,
-  advancedMode: boolean
+  advancedMode: boolean,
+  completedUnlocks: ReadonlySet<UnlockAction> = new Set()
 ): { accessible: boolean; reason?: string } {
   const feature = FEATURES[featureId];
   if (!feature) return { accessible: false, reason: 'unknown_feature' };
@@ -632,6 +647,19 @@ export function isFeatureAccessible(
 
   if (feature.requiresAdvancedMode && !advancedMode) {
     return { accessible: false, reason: 'advanced_mode_required' };
+  }
+
+  if (presentation === 'locked') {
+    const action = feature.unlock?.action;
+    if (action === 'toggle_advanced_mode' && !advancedMode) {
+      return { accessible: false, reason: 'advanced_mode_required' };
+    }
+    if (action === 'complete_kyc' && !completedUnlocks.has('complete_kyc')) {
+      return { accessible: false, reason: 'kyc_required' };
+    }
+    if (action === 'contact_support' && !completedUnlocks.has('contact_support')) {
+      return { accessible: false, reason: 'locked' };
+    }
   }
 
   return { accessible: true };
