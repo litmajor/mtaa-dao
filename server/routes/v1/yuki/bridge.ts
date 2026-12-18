@@ -15,6 +15,7 @@
  */
 
 import { Router } from 'express';
+import { serverWalletExecutionGate } from '../../../middleware/serverWalletExecution';
 import type { Request, Response } from 'express';
 import { crossChainService } from '../../../services/crossChainService';
 import { crossChainGovernanceService } from '../../../services/crossChainGovernanceService';
@@ -312,6 +313,7 @@ router.get('/swap/quote', isAuthenticated, quoteLimiter, asyncHandler(async (req
 router.post(
   '/swap',
   isAuthenticated,
+  serverWalletExecutionGate,
   advancedModeGuard,
   swapLimiter,
   asyncHandler(async (req: Request, res: Response) => {
@@ -399,6 +401,7 @@ router.get('/swap/:swapId', isAuthenticated, asyncHandler(async (req: Request, r
 router.post(
   '/transfer',
   isAuthenticated,
+  serverWalletExecutionGate,
   advancedModeGuard,
   requirePINVerification,
   checkAmountThreshold('5000'),

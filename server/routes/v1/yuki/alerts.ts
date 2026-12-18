@@ -43,7 +43,12 @@ router.use(authenticateToken as any);
 router.get('/', async (req: Request, res: Response) => {
   try {
     const symbol = req.query.symbol ? String(req.query.symbol) : undefined;
-    const list = Object.values(ALERTS).filter((a: any) => (symbol ? a.symbol === symbol : true));
+    const me = (req as any).user?.id;
+    if (!me) return res.status(401).json(ApiResponse.error('Unauthenticated'));
+    // Alerts are per user: a caller only sees alerts they created.
+    const list = Object.values(ALERTS).filter(
+      (a: any) => a.createdBy === me && (symbol ? a.symbol === symbol : true)
+    );
     res.json(ApiResponse.success(list).addMeta({ total: list.length, timestamp: Date.now() }));
   } catch (error) {
     logger.error('[YUKI][ALERTS] Failed to list alerts', { error });
@@ -58,6 +63,7 @@ router.get('/', async (req: Request, res: Response) => {
 router.post('/', async (req: Request, res: Response) => {
   try {
     const { symbol, type, message, threshold, metadata } = req.body;
+    if (!(req as any).user?.id) return res.status(401).json(ApiResponse.error('Unauthenticated'));
     if (!symbol || !type) return res.status(400).json(ApiResponse.error('symbol and type are required'));
 
     const id = uuidv4();
@@ -69,11 +75,11 @@ router.post('/', async (req: Request, res: Response) => {
       threshold: threshold ?? null,
       metadata: metadata ?? null,
       createdAt: new Date().toISOString(),
-      createdBy: (req as any).user?.id || 'system',
+      createdBy: (req as any).user.id,
     };
 
     ALERTS[id] = alert;
-    await fanOutYukiAlert(alert, (req as any).user?.id || 'system');
+    await fanOutYukiAlert(alert, (req as any).user.id);
     res.json(ApiResponse.success(alert));
   } catch (error) {
     logger.error('[YUKI][ALERTS] Failed to create alert', { error });
@@ -87,7 +93,10 @@ router.post('/', async (req: Request, res: Response) => {
 router.delete('/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!ALERTS[id]) return res.status(404).json(ApiResponse.error('Alert not found'));
+    const me = (req as any).user?.id;
+    if (!me) return res.status(401).json(ApiResponse.error('Unauthenticated'));
+    // Not found and not yours look the same, so ids cannot be probed.
+    if (!ALERTS[id] || ALERTS[id].createdBy !== me) return res.status(404).json(ApiResponse.error('Alert not found'));
     delete ALERTS[id];
     res.json(ApiResponse.success({ id }).addMeta({ deleted: true }));
   } catch (error) {

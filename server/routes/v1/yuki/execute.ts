@@ -25,6 +25,7 @@ import { dexService } from '../../../services/dexRoutingService';
 import { BridgeIntegration} from '../../../services/bridgeIntegration';
 import type { BridgeProtocol } from '../../../services/bridgeIntegration';
 import { FlashLoanSimulator } from '../../../services/tradingDexSimulator';
+import { serverWalletExecutionGate } from '../../../middleware/serverWalletExecution';
 import { gasPriceOracle } from '../../../services/gasPriceOracle';
 
 const router = express.Router();
@@ -100,6 +101,7 @@ const moveSchema = z.object({
 router.post(
   '/swap',
   isAuthenticated,
+  serverWalletExecutionGate,
   async (req: Request, res: Response) => {
     try {
       const userId = (req as any).user?.id;
@@ -291,6 +293,7 @@ router.post(
 router.post(
   '/bridge',
   isAuthenticated,
+  serverWalletExecutionGate,
   advancedModeGuard,
   async (req: Request, res: Response) => {
     try {
