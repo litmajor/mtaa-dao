@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { verifiedDecimals } from './assetRegistry';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { AppError, ValidationError } from '../middleware/errorHandler';
@@ -34,9 +35,11 @@ const CHAMA_TREASURY_ABI = [
 const ERC20_TRANSFER_ABI = [
   'event Transfer(address indexed from, address indexed to, uint256 value)',
   'function balanceOf(address account) view returns (uint256)',
+  'function decimals() view returns (uint8)',
 ] as const;
 
 const FACTORY_ABI = [
+  'function stablecoin() view returns (address)',
   'function deployTreasury(string chamaName, string daoId, address[] signers, string[] signerNames, uint256 requiredSignatures, uint8 daoType) returns (address treasury)',
   'function deployTreasuryCustom(string chamaName, string daoId, address[] signers, string[] signerNames, uint256 requiredSignatures, uint8 daoType, uint256 smallTransferLimit, uint256 smallTransferDelay, uint256 largeTransferDelay) returns (address treasury)',
   'event TreasuryDeployed(address indexed treasury, string indexed daoId, string chamaName, address indexed deployer, uint8 daoType, uint256 deploymentFee, uint256 timestamp)'
@@ -398,6 +401,10 @@ export class TreasuryOnchainService {
         deployment.smallTransferLimit !== undefined ||
         deployment.smallTransferDelay !== undefined ||
         deployment.largeTransferDelay !== undefined;
+      // When only the delays are customised, the limit stays at 50 whole tokens of the factory's own asset.
+      const defaultSmallLimit = deployment.smallTransferLimit === undefined && useCustom
+        ? 50n * 10n ** BigInt(await this.getTokenDecimals(ethers.getAddress(await factory.getFunction('stablecoin')())))
+        : 0n;
       const transaction = useCustom
         ? await this.sendContractCall(
             factory,
@@ -409,7 +416,7 @@ export class TreasuryOnchainService {
               deployment.signerNames,
               requiredSignatures,
               deployment.daoType,
-              BigInt(deployment.smallTransferLimit ?? (50n * 10n ** 18n)),
+              deployment.smallTransferLimit !== undefined ? BigInt(deployment.smallTransferLimit) : defaultSmallLimit,
               BigInt(deployment.smallTransferDelay ?? 3600),
               BigInt(deployment.largeTransferDelay ?? 86400),
             ],
@@ -518,6 +525,7 @@ export class TreasuryOnchainService {
     stablecoin: string;
     requiredSignatures: number;
     signers: string[];
+    stablecoinDecimals: number;
     smallTransferLimit: string | null;
     smallTransferDelay: number | null;
     largeTransferDelay: number | null;
@@ -539,15 +547,39 @@ export class TreasuryOnchainService {
     if (!ethers.isAddress(stablecoin)) {
       throw new AppError(`Treasury ${treasuryAddress} returned an invalid stablecoin address`, 502);
     }
+    const stablecoinDecimals = await this.getTokenDecimals(ethers.getAddress(stablecoin));
     return {
       mode: Number(mode),
       stablecoin: ethers.getAddress(stablecoin),
+      stablecoinDecimals,
       requiredSignatures: Number(requiredSignatures),
       signers: (signers as string[]).map((signer) => ethers.getAddress(signer)),
       smallTransferLimit: smallLimit !== null ? BigInt(smallLimit).toString() : null,
       smallTransferDelay: smallDelay !== null ? Number(smallDelay) : null,
       largeTransferDelay: largeDelay !== null ? Number(largeDelay) : null,
     };
+  }
+
+  private tokenDecimalsCache = new Map<string, number>();
+
+  /** Decimals of the token a treasury holds. */
+  async getTreasuryDecimals(treasuryAddress: string): Promise<number> {
+    this.validateContractAddress(treasuryAddress, 'treasury');
+    const contract = new ethers.Contract(treasuryAddress, CHAMA_TREASURY_ABI, this.getProvider());
+    const token = await this.withRpcRetry(() => contract.getFunction('stablecoin')(), `Read stablecoin of ${treasuryAddress}`);
+    return this.getTokenDecimals(ethers.getAddress(token));
+  }
+
+  /** Decimals of a settlement token, read from the token itself and checked against the approved asset list. */
+  async getTokenDecimals(token: string): Promise<number> {
+    const key = token.toLowerCase();
+    const cached = this.tokenDecimalsCache.get(key);
+    if (cached !== undefined) return cached;
+    const contract = new ethers.Contract(token, ERC20_TRANSFER_ABI, this.getProvider());
+    const raw = await this.withRpcRetry(() => contract.getFunction('decimals')(), `Read decimals of ${token}`);
+    const decimals = verifiedDecimals(token, Number(raw));
+    this.tokenDecimalsCache.set(key, decimals);
+    return decimals;
   }
 
   prepareSetTimelocksTransaction(
@@ -768,7 +800,8 @@ export class TreasuryOnchainService {
     const parsedTransaction = transaction
       ? TREASURY_INTERFACE.parseTransaction({ data: transaction.data, value: transaction.value })
       : null;
-    const expectedAmount = ethers.parseUnits(expected.amount, 18);
+    const { stablecoinDecimals } = await this.getTreasuryRuntimeConfig(treasuryAddress);
+    const expectedAmount = ethers.parseUnits(expected.amount, stablecoinDecimals);
     if (
       !transaction ||
       !parsedTransaction ||
@@ -960,12 +993,12 @@ export class TreasuryOnchainService {
       throw new ValidationError('Execution event signer does not match the transaction sender');
     }
 
-    const expectedAmount = ethers.parseUnits(expected.amount, 18);
+    const runtimeConfig = await this.getTreasuryRuntimeConfig(treasuryAddress);
+    const expectedAmount = ethers.parseUnits(expected.amount, runtimeConfig.stablecoinDecimals);
     if (execution.args.amount !== expectedAmount) {
       throw new ValidationError('Executed amount does not match the approved withdrawal');
     }
 
-    const runtimeConfig = await this.getTreasuryRuntimeConfig(treasuryAddress);
     if (runtimeConfig.mode !== 1) {
       throw new ValidationError('Treasury is in ledger-only mode; no funds were settled');
     }

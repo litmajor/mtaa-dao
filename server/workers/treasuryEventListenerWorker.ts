@@ -158,6 +158,7 @@ export class TreasuryEventListenerWorker {
       return;
     }
 
+    const decimals = await treasuryOnchainService.getTreasuryDecimals(contractAddress);
     const candidates = await db
       .select()
       .from(treasuryMultisigTransactions)
@@ -167,7 +168,7 @@ export class TreasuryEventListenerWorker {
         sql`lower(${treasuryMultisigTransactions.recipient}) = lower(${eventData.recipient})`,
         eq(
           treasuryMultisigTransactions.amount,
-          TreasuryOnchainService.formatAmount(eventData.amount, 18)
+          TreasuryOnchainService.formatAmount(eventData.amount, decimals)
         )
       ))
       .limit(2);
@@ -184,7 +185,7 @@ export class TreasuryEventListenerWorker {
             proposalState.recipient.toLowerCase() === eventData.recipient.toLowerCase() &&
             proposalState.reason === candidate.purpose &&
             BigInt(proposalState.amount) === BigInt(
-              TreasuryOnchainService.parseAmount(candidate.amount, 18)
+              TreasuryOnchainService.parseAmount(candidate.amount, decimals)
             );
         })
       : [];
@@ -444,10 +445,11 @@ export class TreasuryEventListenerWorker {
       return;
     }
 
+    const decimals = await treasuryOnchainService.getTreasuryDecimals(contractAddress);
     if (
       !transaction.recipient ||
       transaction.recipient.toLowerCase() !== eventData.recipient.toLowerCase() ||
-      TreasuryOnchainService.parseAmount(transaction.amount, 18) !== eventData.amount
+      TreasuryOnchainService.parseAmount(transaction.amount, decimals) !== eventData.amount
     ) {
       throw new AppError(
         `Proposal ${eventData.proposalId} execution does not match treasury transaction ${transaction.id}`,

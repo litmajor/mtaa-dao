@@ -27,6 +27,7 @@ import {
   vaults,
   vaultTransactions,
 } from '../../shared/schema';
+import { displaySymbol } from './assetRegistry';
 import { createEthersWithdrawalChain, type WithdrawalChain } from './treasuryWithdrawalService';
 import { createEthersSignerChain, prepareSignerTx, type SignerChain } from './treasurySignerService';
 
@@ -462,15 +463,16 @@ export async function prepareDeposit(
   chain: ActivationChain = createEthersActivationChain()
 ) {
   const wallet = await memberWallet(input.daoId, input.userId);
-  let units: bigint;
-  try {
-    units = ethers.parseUnits(String(input.amount), 18);
-  } catch {
-    throw new ActivationError(400, 'amount must be a decimal number', 'BAD_AMOUNT');
-  }
-  if (units <= 0n) throw new ActivationError(400, 'amount must be greater than zero', 'BAD_AMOUNT');
   const dep = await liveTreasury(input.daoId, chain);
   const token = await chain.stablecoin(dep.address!);
+  const decimals = await chain.tokenDecimals(token);
+  let units: bigint;
+  try {
+    units = ethers.parseUnits(String(input.amount), decimals);
+  } catch {
+    throw new ActivationError(400, `amount must be a decimal number with at most ${decimals} decimal places`, 'BAD_AMOUNT');
+  }
+  if (units <= 0n) throw new ActivationError(400, 'amount must be greater than zero', 'BAD_AMOUNT');
   const balance = await chain.tokenBalance(token, wallet);
   if (balance < units) {
     throw new ActivationError(409, 'Your wallet does not hold enough stablecoin for this deposit.', 'INSUFFICIENT_BALANCE');
@@ -504,19 +506,22 @@ export async function recordDeposit(
   }
   if (amount === null) throw new ActivationError(422, 'No deposit by your wallet to this treasury in that transaction.', 'NO_DEPOSIT');
 
+  const token = await chain.stablecoin(dep.address!);
+  const decimals = await chain.tokenDecimals(token);
+  const symbol = displaySymbol(token);
   const [vault] = await db.select({ id: vaults.id }).from(vaults).where(eq(vaults.daoId, input.daoId)).limit(1);
   if (!vault) throw new ActivationError(500, 'DAO has no vault record', 'NO_VAULT');
   const hash = input.txHash.toLowerCase();
   const [row] = await db
     .insert(vaultTransactions)
     .values({
-      vaultId: vault.id, userId: input.userId, transactionType: 'deposit', tokenSymbol: 'cUSD',
-      amount: ethers.formatUnits(amount, 18), transactionHash: hash, blockNumber: receipt.blockNumber, status: 'completed',
+      vaultId: vault.id, userId: input.userId, transactionType: 'deposit', tokenSymbol: symbol === 'USDM' ? 'cUSD' : symbol,
+      amount: ethers.formatUnits(amount, decimals), transactionHash: hash, blockNumber: receipt.blockNumber, status: 'completed',
       provider: 'chain', metadata: { chainId: dep.chainId, treasury: dep.address, wallet },
     } as any)
     .onConflictDoNothing()
     .returning({ id: vaultTransactions.id });
-  return { recorded: !!row, amount: ethers.formatUnits(amount, 18), transactionHash: hash };
+  return { recorded: !!row, amount: ethers.formatUnits(amount, decimals), transactionHash: hash };
 }
 
 /** True once the DAO's treasury has been confirmed live. Ledger paths use it to stop settling. */
