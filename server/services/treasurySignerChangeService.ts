@@ -13,6 +13,7 @@
  *
  * Whatever happens, the chain's signer set wins. The database only records what the chain reported.
  */
+import { listStanding } from './memberStandingService';
 import { ethers } from 'ethers';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db';
@@ -261,7 +262,10 @@ export async function signerHealth(daoId: string, chain: ActivationChain = creat
       sql`${users.walletAddress} IS NOT NULL`
     ))
     .limit(50);
+  // Members restricted after missed rotation contributions are not offered a seat.
+  const restricted = new Set((await listStanding(daoId)).filter((r) => r.restricted).map((r) => r.userId));
   const replacements = elders
+    .filter((e) => !restricted.has(e.id))
     .filter((e) => e.wallet && ethers.isAddress(e.wallet) && !roster.signers.some((s) => same(s, e.wallet)))
     .map((e) => ({ userId: e.id, address: ethers.getAddress(e.wallet!), name: String(e.username || 'Signer') }));
 

@@ -129,10 +129,30 @@ export async function checkReadiness(daoId: string, chain: ActivationChain = cre
   const details: Record<string, unknown> = {};
   const add = (code: string, message: string) => blockers.push({ code, message });
 
-  const [dao] = await db.select({ id: daos.id, daoType: daos.daoType }).from(daos).where(eq(daos.id, daoId)).limit(1);
+  const [dao] = await db
+    .select({ id: daos.id, daoType: daos.daoType, current: daos.currentRotationCycle, total: daos.totalRotationCycles })
+    .from(daos).where(eq(daos.id, daoId)).limit(1);
   if (!dao) throw new ActivationError(404, 'DAO not found', 'NOT_FOUND');
   if (dao.daoType === 'merryGoRound') {
-    add('ROTATION_NOT_SUPPORTED_LIVE', 'Rotation payouts do not run through a live treasury yet, so a rotation group cannot go live.');
+    // A ledger rotation must finish where it is: the live rotation starts fresh, so a half-run one cannot move across.
+    const started = (dao.current ?? 0) > 0;
+    const finished = dao.total != null && (dao.current ?? 0) >= dao.total;
+    if (started && !finished) {
+      add('ROTATION_IN_PROGRESS', `The ledger rotation is at cycle ${dao.current}${dao.total ? ` of ${dao.total}` : ''}. Finish it before going live.`);
+    }
+    // Every member must be able to contribute and be paid from their own wallet.
+    const noWallet = await db
+      .select({ name: users.username })
+      .from(daoMemberships)
+      .innerJoin(users, eq(users.id, daoMemberships.userId))
+      .where(and(
+        eq(daoMemberships.daoId, daoId), eq(daoMemberships.status, 'approved'),
+        sql`(${users.walletAddress} IS NULL OR ${users.walletVerifiedAt} IS NULL)`
+      ));
+    if (noWallet.length) {
+      add('MEMBER_NO_WALLET', `${noWallet.length} member(s) have no verified wallet: ${noWallet.slice(0, 5).map((m) => m.name ?? 'unnamed').join(', ')}${noWallet.length > 5 ? '…' : ''}.`);
+      details.membersWithoutWallet = noWallet.length;
+    }
   }
 
   const [dep] = await db.select().from(daoTreasuryDeployments).where(eq(daoTreasuryDeployments.daoId, daoId)).limit(1);

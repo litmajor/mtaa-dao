@@ -370,6 +370,14 @@ router.post('/health/:symbol/resolve', requireValuationAdmin, async (req, res, n
   }
 });
 
+router.get('/:symbol/diagnose', requireValuationAdmin, async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await priceOracle.diagnoseValuation(String(req.params.symbol)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/:symbol', requireValuationAdmin, async (req, res, next) => {
   try {
     const symbol = String(req.params.symbol).trim().toUpperCase();

@@ -9,6 +9,8 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db';
 import {
   daoMemberships,
+  daos,
+  users,
   daoRotationCycles,
   proposals,
   treasuryActivations,
@@ -135,7 +137,29 @@ describe('readiness and the DAO vote (database, fake chain)', () => {
     const s3 = await seedDao({ officers: 1, daoType: 'merryGoRound', deployment: { chainId: CHAIN_ID, address: ethers.getAddress(wallet()) } });
     const sg3 = await signersFor(s3.daoId);
     r = await checkReadiness(s3.daoId, fakeChain({ signers: async () => sg3 }));
-    expect(r.blockers.map((b) => b.code)).toEqual(['ROTATION_NOT_SUPPORTED_LIVE']);
+    // a rotation group is no longer refused outright: it is held until every member has a verified wallet
+    expect(r.blockers.map((b) => b.code)).toEqual(['MEMBER_NO_WALLET']);
+  });
+
+  test('a rotation group goes live only with every member walleted and the ledger rotation finished', async () => {
+    const s = await seedDao({ officers: 1, daoType: 'merryGoRound', deployment: { chainId: CHAIN_ID, address: ethers.getAddress(wallet()) } });
+    const sg = await signersFor(s.daoId);
+    const codes = async () => (await checkReadiness(s.daoId, fakeChain({ signers: async () => sg }))).blockers.map((b) => b.code).sort();
+    // give every approved member a verified wallet
+    const members = await db.select({ userId: daoMemberships.userId }).from(daoMemberships).where(eq(daoMemberships.daoId, s.daoId));
+    for (const m of members) {
+      const [u] = await db.select({ w: users.walletAddress }).from(users).where(eq(users.id, m.userId));
+      if (!u.w) await db.update(users).set({ walletAddress: wallet(), walletVerifiedAt: new Date() } as any).where(eq(users.id, m.userId));
+    }
+    expect(await codes()).toEqual([]);
+
+    await db.update(daos).set({ currentRotationCycle: 2, totalRotationCycles: 5 } as any).where(eq(daos.id, s.daoId));
+    expect(await codes()).toEqual(['ROTATION_IN_PROGRESS']);
+    await db.update(daos).set({ currentRotationCycle: 5 } as any).where(eq(daos.id, s.daoId));
+    expect(await codes()).toEqual([]); // finished
+
+    await db.update(users).set({ walletVerifiedAt: null } as any).where(eq(users.id, s.member));
+    expect(await codes()).toEqual(['MEMBER_NO_WALLET']);
   });
 
   test('a ledger balance is a warning: the live treasury starts empty', async () => {
