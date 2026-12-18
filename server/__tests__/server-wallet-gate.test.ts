@@ -10,28 +10,23 @@ const res = () => { const r: any = { statusCode: 0, body: null }; r.status = (c:
 describe('serverWalletExecutionGate', () => {
   afterEach(() => { delete process.env.SERVER_WALLET_EXECUTION_ENABLED; });
 
-  it('is closed by default', () => {
+  it('is closed', () => {
     const r = res(); const next = vi.fn();
     serverWalletExecutionGate({} as any, r, next);
     expect(r.statusCode).toBe(403);
     expect(r.body.code).toBe('ROUTE_DISABLED');
+    expect(r.body.message).toMatch(/own wallet/); // the client toasts read message
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('stays closed for anything but the exact value true', () => {
-    for (const v of ['1', 'TRUE', 'yes', '']) {
+  it('cannot be re-opened by configuration', () => {
+    for (const v of ['true', '1', 'TRUE', 'yes']) {
       process.env.SERVER_WALLET_EXECUTION_ENABLED = v;
       const r = res(); const next = vi.fn();
       serverWalletExecutionGate({} as any, r, next);
+      expect(r.statusCode).toBe(403);
       expect(next).not.toHaveBeenCalled();
     }
-  });
-
-  it('opens only on an explicit operator opt-in', () => {
-    process.env.SERVER_WALLET_EXECUTION_ENABLED = 'true';
-    const next = vi.fn();
-    serverWalletExecutionGate({} as any, res(), next);
-    expect(next).toHaveBeenCalledOnce();
   });
 });
 

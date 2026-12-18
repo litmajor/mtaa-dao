@@ -32,12 +32,19 @@ describe('isFeatureAccessible honours locked presentation', () => {
     expect(isFeatureAccessible('no.such.feature', 'okedi', true).reason).toBe('unknown_feature');
   });
 
-  it('flags locked features that have no unlock path (needs a product decision)', () => {
+  it('every locked feature tells the user how to unlock it', () => {
     const noPath = Object.entries(FEATURES)
       .filter(([, f]) => Object.values(f.presentation).includes('locked') && !f.unlock)
-      .map(([id]) => id)
-      .sort();
-    // Known and unresolved: these render as locked but tell the user nothing about unlocking.
-    expect(noPath).toEqual(['notifications.telegram', 'payment.record']);
+      .map(([id]) => id);
+    expect(noPath).toEqual([]);
+  });
+
+  it('base features are reachable for every persona that sees them', () => {
+    for (const id of ['payment.record', 'notifications.telegram']) {
+      for (const persona of ['okedi', 'yuki', 'amara'] as const) {
+        if (FEATURES[id].presentation[persona] === 'hidden') continue;
+        expect(isFeatureAccessible(id, persona, false).accessible, `${id}/${persona}`).toBe(true);
+      }
+    }
   });
 });
