@@ -109,14 +109,14 @@ describe('member standing after missed contributions', () => {
 });
 
 // ---------------------------------------------------------------------------
-function fakeChain(events: ModuleEvent[], head: number, order: string[] = []): RotationChain {
+function fakeChain(events: ModuleEvent[], head: number, order: string[] = [], decimals = 18): RotationChain {
   const unused = async () => { throw new Error('not used'); };
   return {
     chainId: async () => 42220, head: async () => head,
     events: async (_m, _t, from, to) => events.filter((e) => e.blockNumber >= from && e.blockNumber <= to),
     order: async () => order,
     rotation: unused as any, cycleView: unused as any, credit: unused as any, hasPaid: unused as any, missed: unused as any,
-    moduleApproved: async () => true, treasuryMode: async () => 'live_vault', depositFeeBps: async () => 30,
+    moduleApproved: async () => true, treasuryMode: async () => 'live_vault', depositFeeBps: async () => 30, decimals: async () => decimals,
     encode: () => '0x',
   };
 }
@@ -191,5 +191,27 @@ describe('following the module on chain', () => {
     // the founder and the first officer have no wallet -> not ready
     expect(plan.problems.join(' ')).toMatch(/no verified wallet/);
     expect(plan.setup).toBeNull();
+  });
+
+  test('with a 6-decimal asset the contribution and deposit are sized in 6 decimals, and finer amounts are refused', async () => {
+    const d = await liveDao();
+    await db.update(daos).set({ rotationFrequency: 'weekly' } as any).where(eq(daos.id, d.daoId));
+    const chain = fakeChain([], 1, [], 6);
+    const plan = await planRotation(d.daoId, { contribution: '25.5' }, chain);
+    expect(plan.decimals).toBe(6);
+    expect(plan.contribution).toBe('25.5');
+    expect(Number(plan.depositNeeded)).toBeGreaterThan(25.5);
+    expect(plan.depositNeeded.split('.')[1].length).toBeLessThanOrEqual(6);
+    const fine = await planRotation(d.daoId, { contribution: '25.1234567' }, chain);
+    expect(fine.problems.join(' ')).toMatch(/at most 6 decimal places/);
+    expect(fine.setup).toBeNull();
+  });
+
+  test('event amounts are recorded in the treasury token\'s decimals', async () => {
+    const d = await liveDao();
+    const e = ev('CycleDistributed', 7, { treasury: d.addr, cycle: 1, recipient: d.a.address, amount: '12500000', paidMembers: 2, members: 2 });
+    await syncLiveRotation(d.daoId, fakeChain([e], 7 + ROTATION_CONFIRMATIONS, [], 6));
+    const [row] = await db.select().from(rotationLiveEvents).where(eq(rotationLiveEvents.daoId, d.daoId));
+    expect(Number(row.amount)).toBe(12.5); // the column is fixed-scale numeric; the value is what matters
   });
 });
