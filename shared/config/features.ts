@@ -222,7 +222,7 @@ export const FEATURES: Record<string, FeatureDefinition> = {
     description: 'Log M-Pesa or cash contributions to the chama',
     tier: 'basic',
     requiresAdvancedMode: false,
-    presentation: { okedi: 'visible', yuki: 'locked', amara: 'hidden' },
+    presentation: { okedi: 'visible', yuki: 'visible', amara: 'hidden' },
     featureServiceKey: 'payment.reconciliation',
   },
 
@@ -566,7 +566,7 @@ export const FEATURES: Record<string, FeatureDefinition> = {
   tier: 'basic',
   requiresAdvancedMode: false,
   // Okedi primary — community users prefer messaging apps, will keep visible for tg linking
-  presentation: { okedi: 'visible', yuki: 'visible', amara: 'locked' },
+  presentation: { okedi: 'visible', yuki: 'visible', amara: 'visible' },
   featureServiceKey: 'chama.telegram',
   routes: ['/api/telegram/*', '/api/telegram-bot/*'],
 },
