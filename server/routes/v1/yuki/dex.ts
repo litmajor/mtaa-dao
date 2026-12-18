@@ -11,6 +11,8 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { dexService } from '../../../services/dexRoutingService';
 import { rateLimit } from 'express-rate-limit';
+import { isAuthenticated } from '../../../auth';
+import { requireRole } from '../../../middleware/rbac';
 import {
   getDexHealth,
   searchPairs,
@@ -35,6 +37,18 @@ const quoteLimiter = rateLimit({
   max: 100,
   message: 'Too many quote requests'
 });
+
+/**
+ * Server-wallet swap execution is switched off on this router. Executing a swap
+ * spends from a platform wallet, so being signed in is not enough to authorise
+ * it. It stays off until a caller-bound authorisation model exists.
+ */
+const executionDisabled = (_req: Request, res: Response) =>
+  res.status(403).json({
+    success: false,
+    code: 'ROUTE_DISABLED',
+    error: 'Swap execution is not available on this endpoint.',
+  });
 
 const swapLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -239,7 +253,7 @@ router.get('/route/best', routeLimiter, async (req: Request, res: Response) => {
  * Execute a swap on specified chain
  * Body: { fromAsset, toAsset, amountIn, slippageTolerance?, chain?, dex? }
  */
-router.post('/swap', swapLimiter, async (req: Request, res: Response) => {
+router.post('/swap', isAuthenticated, executionDisabled, swapLimiter, async (req: Request, res: Response) => {
   try {
     const { fromAsset, toAsset, amountIn, slippageTolerance = 0.5, chain = 'ethereum', dex } = req.body;
 
@@ -313,7 +327,7 @@ router.post('/swap', swapLimiter, async (req: Request, res: Response) => {
  * Body: { swaps: Array<{fromAsset, toAsset, amount}>, chain?, slippageTolerance? }
  * Returns: { results: SwapResult[], chain, totalAmountSwapped }
  */
-router.post('/swap/batch', batchSwapLimiter, async (req: Request, res: Response) => {
+router.post('/swap/batch', isAuthenticated, executionDisabled, batchSwapLimiter, async (req: Request, res: Response) => {
   try {
     const { swaps, chain = 'ethereum', slippageTolerance = 0.5 } = req.body;
 
@@ -635,12 +649,12 @@ router.get('/health', getDexHealth);
  * GET /v1/yuki/dex/cache
  * Get cache statistics
  */
-router.get('/cache', getCacheStats);
+router.get('/cache', isAuthenticated, requireRole('super_admin'), getCacheStats);
 
 /**
  * DELETE /v1/yuki/dex/cache
  * Clear response cache
  */
-router.delete('/cache', clearCache);
+router.delete('/cache', isAuthenticated, requireRole('super_admin'), clearCache);
 
 export default router;
