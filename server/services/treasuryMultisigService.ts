@@ -1,4 +1,5 @@
 
+import { currencyMatchesAsset, displaySymbol } from './assetRegistry';
 import { ethers } from 'ethers';
 import { db } from '../db';
 import { 
@@ -131,11 +132,11 @@ export class TreasuryMultisigService {
         throw new ValidationError('Treasury multisig must remain enabled for contract withdrawals');
       }
 
-      if (currency.toUpperCase() !== 'CUSD') {
-        throw new ValidationError('Only cUSD withdrawals are currently supported by the DAO treasury contract');
-      }
-      const amountWei = BigInt(TreasuryOnchainService.parseAmount(amountText, 18));
       const runtimeConfig = await treasuryOnchainService.getTreasuryRuntimeConfig(wallet[0].contractAddress);
+      if (!currencyMatchesAsset(currency, runtimeConfig.stablecoin)) {
+        throw new ValidationError(`This treasury holds ${displaySymbol(runtimeConfig.stablecoin)}; withdrawals must be in that asset`);
+      }
+      const amountWei = BigInt(TreasuryOnchainService.parseAmount(amountText, runtimeConfig.stablecoinDecimals));
       if (runtimeConfig.mode !== 1) {
         throw new ValidationError('Treasury must be activated in LIVE_VAULT mode before withdrawals can be proposed');
       }
@@ -180,7 +181,7 @@ export class TreasuryMultisigService {
         daoId,
         amountNumber,
         {
-          treasuryBalanceUSD: Number(ethers.formatUnits(treasuryBalance, 18)),
+          treasuryBalanceUSD: Number(ethers.formatUnits(treasuryBalance, runtimeConfig.stablecoinDecimals)),
           dailySpentUSD: dailySpent,
           monthlySpentUSD: monthlySpent,
         },

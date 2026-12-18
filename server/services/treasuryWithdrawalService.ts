@@ -16,6 +16,7 @@
  *   - Accounting (financial operation, vault transaction, proposal completion) is finalised by an
  *     idempotent step that the worker repeats until it is done.
  */
+import { currencyMatchesAsset, displaySymbol, findAssetByAddress, verifiedDecimals } from './assetRegistry';
 import { ethers } from 'ethers';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db';
@@ -55,7 +56,7 @@ export const withdrawalReason = (id: string) => `mtaadao:withdrawal:${id}`;
 const isUnique = (err: any) => err?.code === '23505' || err?.cause?.code === '23505';
 const sameAddr = (a?: string | null, b?: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const confirmationDepth = () => Number(process.env.TREASURY_CONFIRMATIONS || 3);
-const TOKEN_DECIMALS = 18; // cUSD
+const MAX_DECIMALS = 18; // upper bound when the treasury's token is not known yet
 const MAX_FEE_BPS = 100n; // the treasury caps its fee at 1%
 
 // ---------------------------------------------------------------------------
@@ -77,6 +78,8 @@ export interface ChainProposal {
 export interface WithdrawalChain {
   treasuryMode(treasury: string): Promise<'ledger_only' | 'live_vault'>;
   stablecoin(treasury: string): Promise<string>;
+  /** Decimals of a settlement token, read from the token and checked against the approved asset list. */
+  tokenDecimals(token: string): Promise<number>;
   readProposal(treasury: string, proposalId: string): Promise<ChainProposal | null>;
   findExecution(treasury: string, proposalId: string, fromBlock: number): Promise<{ txHash: string; blockNumber: number } | null>;
   getReceipt(hash: string): Promise<ChainReceipt | null>;
@@ -103,7 +106,16 @@ export function createEthersWithdrawalChain(): WithdrawalChain {
     return provider;
   };
   const c = (a: string) => new ethers.Contract(a, TREASURY_ABI, p());
+  const decimalsCache = new Map<string, number>();
   return {
+    async tokenDecimals(token) {
+      const k = token.toLowerCase();
+      if (!decimalsCache.has(k)) {
+        const raw = await new ethers.Contract(token, ['function decimals() view returns (uint8)'], p()).getFunction('decimals')();
+        decimalsCache.set(k, verifiedDecimals(token, Number(raw)));
+      }
+      return decimalsCache.get(k)!;
+    },
     async treasuryMode(t) {
       return Number(await c(t).getFunction('mode')()) === 1 ? 'live_vault' : 'ledger_only';
     },
@@ -156,12 +168,17 @@ export function createEthersWithdrawalChain(): WithdrawalChain {
 // ---------------------------------------------------------------------------
 // Helpers
 
-function toUnits(amount: string): bigint {
+function toUnits(amount: string, decimals: number = MAX_DECIMALS): bigint {
   try {
-    return ethers.parseUnits(amount, TOKEN_DECIMALS);
+    return ethers.parseUnits(amount, decimals);
   } catch {
-    throw new WithdrawalError(400, 'amount must be a positive decimal with at most 18 decimals', 'BAD_AMOUNT');
+    throw new WithdrawalError(400, `amount must be a positive decimal with at most ${decimals} decimal places`, 'BAD_AMOUNT');
   }
+}
+
+/** Decimals of the token a treasury holds. */
+async function treasuryDecimals(chain: WithdrawalChain, treasury: string): Promise<number> {
+  return chain.tokenDecimals(await chain.stablecoin(treasury));
 }
 
 async function load(id: string): Promise<WithdrawalRow> {
@@ -227,6 +244,14 @@ export async function createWithdrawal(
   }
   if (mode === 'onchain' && !ethers.isAddress(recipient)) {
     throw new WithdrawalError(400, 'An on-chain withdrawal needs a wallet address as recipient', 'BAD_RECIPIENT');
+  }
+  if (mode === 'onchain') {
+    // The amount must fit the treasury's own token, and be in that token.
+    const token = await chain.stablecoin(dep!.address!);
+    toUnits(input.amount, await chain.tokenDecimals(token));
+    if (findAssetByAddress(token) && !currencyMatchesAsset(currency, token)) {
+      throw new WithdrawalError(409, `This treasury holds ${displaySymbol(token)}; the withdrawal must be in that asset.`, 'WRONG_ASSET');
+    }
   }
 
   const op = await financialOperationService.createOperation({
@@ -478,14 +503,14 @@ export async function finalizeAccounting(id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // On-chain: build exactly what the signer must propose
 
-export async function paramsForProposal(withdrawalId: string, daoId: string) {
+export async function paramsForProposal(withdrawalId: string, daoId: string, chain: WithdrawalChain = createEthersWithdrawalChain()) {
   const w = await load(withdrawalId);
   if (w.daoId !== daoId) throw new WithdrawalError(404, 'Withdrawal not found', 'NOT_FOUND');
   if (w.settlementMode !== 'onchain') throw new WithdrawalError(409, 'This withdrawal settles in the ledger, not on chain.', 'WRONG_MODE');
   if (w.state !== 'awaiting_chain') throw new WithdrawalError(409, `Withdrawal is ${w.state}; it cannot be proposed on chain now.`, 'BAD_STATE');
   return {
     recipient: w.recipient,
-    amount: toUnits(String(w.amount)).toString(),
+    amount: toUnits(String(w.amount), await treasuryDecimals(chain, w.treasuryAddress!)).toString(),
     amountKES: '0',
     reason: withdrawalReason(w.id),
     proposalType: 0,
@@ -511,6 +536,7 @@ export async function reconcileWithdrawal(
   }
   if (!WATCHED.includes(w.state)) return w;
   const treasury = w.treasuryAddress!;
+  const decimals = await treasuryDecimals(chain, treasury);
 
   // 1. Find the chain proposal a signer created for this withdrawal.
   if (!w.onchainProposalId) {
@@ -531,7 +557,7 @@ export async function reconcileWithdrawal(
       if (!a.proposalId || previous.has(a.proposalId)) continue;
       const cp = await chain.readProposal(treasury, a.proposalId);
       // A proposal that differs from the approved instruction is never linked.
-      if (!cp || !sameAddr(cp.recipient, w.recipient) || cp.amount !== toUnits(String(w.amount))) continue;
+      if (!cp || !sameAddr(cp.recipient, w.recipient) || cp.amount !== toUnits(String(w.amount), decimals)) continue;
       if (cp.status === 3) continue;
       const linked = await move(w.id, ['awaiting_chain'], {
         state: 'proposed',
@@ -555,7 +581,7 @@ export async function reconcileWithdrawal(
   if (!cp) {
     return (await move(w.id, WATCHED, { state: 'reconciliation_required', failureReason: 'On-chain proposal not found' })) ?? w;
   }
-  if (!sameAddr(cp.recipient, w.recipient) || cp.amount !== toUnits(String(w.amount))) {
+  if (!sameAddr(cp.recipient, w.recipient) || cp.amount !== toUnits(String(w.amount), decimals)) {
     return (await move(w.id, WATCHED, { state: 'reconciliation_required', failureReason: 'On-chain proposal differs from the approved instruction' })) ?? w;
   }
 

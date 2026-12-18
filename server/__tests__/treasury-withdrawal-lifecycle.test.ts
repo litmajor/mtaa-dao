@@ -328,7 +328,9 @@ function compile() {
   return art;
 }
 
-const E18 = 10n ** 18n;
+/** Token decimals under test: 18 by default (Mento dollar); the *.usdc.test.ts wrappers run the same suite with 6 (USDC/USDT). */
+const DEC = Number(process.env.TEST_TOKEN_DECIMALS ?? 18);
+const UNIT = 10n ** BigInt(DEC);
 const DAY = 24 * 3600;
 const PORT = 18545 + Math.floor(Math.random() * 1000);
 const CHAIN_ID = 42220; // Celo's id, which the deployment table already knows
@@ -368,7 +370,7 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
     await advance(Number(await t.largeTransferDelay()) + 1);
     await (await as(1).executeProposal(id)).wait();
     expect(Number(await t.mode())).toBe(1);
-    await (await stable.mint(treasuryAddr, 1000n * E18)).wait();
+    await (await stable.mint(treasuryAddr, 1000n * UNIT)).wait();
 
     const signerUsers = [] as string[];
     for (const i of [1, 2, 3]) signerUsers.push(await seedUser(addr[i]));
@@ -412,7 +414,7 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
     rpc = new ethers.JsonRpcProvider(process.env.CELO_RPC_URL, undefined, { staticNetwork: ethers.Network.from(CHAIN_ID) });
     accounts = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => rpc.getSigner(i)));
     addr = await Promise.all(accounts.map((a) => a.getAddress()));
-    stable = await deploy('MockERC20', 'cUSD', 'cUSD', 18);
+    stable = await deploy('MockERC20', DEC === 6 ? 'USDC' : 'cUSD', DEC === 6 ? 'USDC' : 'cUSD', DEC);
     const registry = await deploy('PlatformRegistry', addr[0], 30, addr[6]);
     const impl = await deploy('ChamaTreasury');
     factory = await deploy('ChamaTreasuryFactory', await stable.getAddress(), addr[0], await impl.getAddress());
@@ -437,7 +439,7 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
     );
     const decoded = new ethers.Interface(art.ChamaTreasury.abi).parseTransaction({ data: prepared.data })!;
     expect(decoded.args[0]).toBe(ethers.getAddress(addr[7]));
-    expect(decoded.args[1]).toBe(10n * E18);
+    expect(decoded.args[1]).toBe(10n * UNIT);
 
     const before = await stable.balanceOf(addr[7]);
     const proposeHash = await signerSends(d.daoId, d.signerUsers[0], 1, 'proposeWithdrawal', { withdrawalId: w.id });
@@ -482,7 +484,7 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
 
     // The chain moved the money, net of the fee (the registry fee is 30 bps).
     const received = (await stable.balanceOf(addr[7])) - before;
-    expect(received).toBe(10n * E18 - (10n * E18 * 30n) / 10000n);
+    expect(received).toBe(10n * UNIT - (10n * UNIT * 30n) / 10000n);
 
     const [op] = await db.select().from(financialOperations).where(eq(financialOperations.id, w.operationId!));
     expect(op.status).toBe('completed');
@@ -500,7 +502,7 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
     const { w } = await newWithdrawal(d, '10');
     // A signer sends a proposal straight to the contract: right reason text, wrong recipient and amount.
     const t = d.t.connect(accounts[1]) as ethers.Contract;
-    const rogue = await t.proposeWithdrawal(addr[8], 500n * E18, 0, `mtaadao:withdrawal:${w.id}`, 0, 0);
+    const rogue = await t.proposeWithdrawal(addr[8], 500n * UNIT, 0, `mtaadao:withdrawal:${w.id}`, 0, 0);
     await rogue.wait();
     await recordSignerTx({ daoId: d.daoId, userId: d.signerUsers[0], txHash: rogue.hash }, signerChain());
     await reconcile(d.daoId);
@@ -537,7 +539,7 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
     const vts = await db.select().from(vaultTransactions).where(sql`${vaultTransactions.metadata}->>'withdrawalId' = ${w.id}`);
     expect(vts).toHaveLength(1);
     const received = (await stable.balanceOf(addr[7])) - before;
-    expect(received).toBe(20n * E18 - (20n * E18 * 30n) / 10000n); // paid once
+    expect(received).toBe(20n * UNIT - (20n * UNIT * 30n) / 10000n); // paid once
 
     // Nobody, including a worker or a repeated request, can execute it again: the contract refuses.
     await rejected(prepareSignerTx({ daoId: d.daoId, userId: d.signerUsers[2], action: 'executeProposal', params: { proposalId: id } }, signerChain()), 'WOULD_REVERT');

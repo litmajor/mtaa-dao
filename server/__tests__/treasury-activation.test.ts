@@ -39,7 +39,9 @@ import {
 import { createEthersSignerChain, prepareSignerTx, recordSignerTx } from '../services/treasurySignerService';
 import { compile, ganache, seedApprovedProposal, seedDao, seedUser, solc, wallet } from './helpers/treasuryTestKit';
 
-const E18 = 10n ** 18n;
+/** Token decimals under test: 18 by default (Mento dollar); the *.usdc.test.ts wrappers run the same suite with 6 (USDC/USDT). */
+const DEC = Number(process.env.TEST_TOKEN_DECIMALS ?? 18);
+const UNIT = 10n ** BigInt(DEC);
 const PORT = 19545 + Math.floor(Math.random() * 1000);
 const CHAIN_ID = 42220;
 
@@ -229,7 +231,7 @@ describe.skipIf(!solc || !ganache)('going live on the real contract (local chain
     rpc = new ethers.JsonRpcProvider(process.env.CELO_RPC_URL, undefined, { staticNetwork: ethers.Network.from(CHAIN_ID) });
     accounts = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => rpc.getSigner(i)));
     addr = await Promise.all(accounts.map((a) => a.getAddress()));
-    stable = await deploy('MockERC20', 'cUSD', 'cUSD', 18);
+    stable = await deploy('MockERC20', DEC === 6 ? 'USDC' : 'cUSD', DEC === 6 ? 'USDC' : 'cUSD', DEC);
     const registry = await deploy('PlatformRegistry', addr[0], 30, addr[6]);
     const impl = await deploy('ChamaTreasury');
     factory = await deploy('ChamaTreasuryFactory', await stable.getAddress(), addr[0], await impl.getAddress());
@@ -365,7 +367,7 @@ describe.skipIf(!solc || !ganache)('going live on the real contract (local chain
     await (await as(d, 3).executeProposal(id)).wait();
 
     await rejected(prepareDeposit({ daoId: d.daoId, userId: member, amount: '5' }, ac()), 'INSUFFICIENT_BALANCE');
-    await (await stable.mint(addr[8], 100n * E18)).wait();
+    await (await stable.mint(addr[8], 100n * UNIT)).wait();
     await rejected(prepareDeposit({ daoId: d.daoId, userId: member, amount: '0' }, ac()), 'BAD_AMOUNT');
 
     const prep = await prepareDeposit({ daoId: d.daoId, userId: member, amount: '40' }, ac());
@@ -380,7 +382,7 @@ describe.skipIf(!solc || !ganache)('going live on the real contract (local chain
     // The deposit used the allowance up, so another one needs a new approval...
     expect((await prepareDeposit({ daoId: d.daoId, userId: member, amount: '10' }, ac())).transactions.map((t) => t.step)).toEqual(['approve', 'deposit']);
     // ...and with enough allowance already in place, only the deposit step is returned.
-    await (await (stable.connect(accounts[8]) as ethers.Contract).approve(d.treasuryAddr, 50n * E18)).wait();
+    await (await (stable.connect(accounts[8]) as ethers.Contract).approve(d.treasuryAddr, 50n * UNIT)).wait();
     expect((await prepareDeposit({ daoId: d.daoId, userId: member, amount: '10' }, ac())).transactions.map((t) => t.step)).toEqual(['deposit']);
 
     await rejected(recordDeposit({ daoId: d.daoId, userId: member, txHash: depositHash }, ac()), 'TOO_EARLY');

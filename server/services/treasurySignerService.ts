@@ -213,7 +213,8 @@ export interface PreparedTx {
 
 export async function prepareSignerTx(
   input: { daoId: string; userId: string; action: string; params: Record<string, any> },
-  chain: SignerChain = createEthersSignerChain()
+  chain: SignerChain = createEthersSignerChain(),
+  withdrawalChain?: import('./treasuryWithdrawalService').WithdrawalChain
 ): Promise<PreparedTx> {
   if (!(SIGNER_ACTIONS as readonly string[]).includes(input.action)) {
     throw new SignerFlowError(400, `Unsupported action. Use one of: ${SIGNER_ACTIONS.join(', ')}`, 'BAD_ACTION');
@@ -229,7 +230,7 @@ export async function prepareSignerTx(
     }
     const { paramsForProposal, WithdrawalError } = await import('./treasuryWithdrawalService');
     try {
-      params = await paramsForProposal(String(params.withdrawalId), input.daoId);
+      params = await paramsForProposal(String(params.withdrawalId), input.daoId, withdrawalChain);
     } catch (err) {
       if (err instanceof WithdrawalError) throw new SignerFlowError(err.status, err.message, err.code);
       throw err;

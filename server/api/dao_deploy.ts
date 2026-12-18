@@ -1,4 +1,5 @@
 import { resolveUserRef } from '../utils/resolveUserRef';
+import { AssetError, resolveNewTreasuryAsset } from '../services/assetRegistry';
 import { redis } from '../services/redis';
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
@@ -536,9 +537,20 @@ export async function daoDeployHandler(req: Request, res: Response) {
       ...(daoData.largeTransferDelayHours !== undefined && { largeTransferDelayHours: daoData.largeTransferDelayHours }),
     };
 
+    // One settlement asset per treasury, chosen now and checked against the contract after deployment.
+    let treasuryAsset: ReturnType<typeof resolveNewTreasuryAsset>;
+    try {
+      treasuryAsset = resolveNewTreasuryAsset(
+        (req.body as any).treasuryAsset ?? (daoData as any).treasuryAsset ?? process.env.TREASURY_DEFAULT_ASSET ?? null
+      );
+    } catch (err) {
+      if (err instanceof AssetError) return res.status(400).json({ error: err.message, code: err.code });
+      throw err;
+    }
+
     let resolvedTimelock: ResolvedChamaTimelockConfig;
     try {
-      resolvedTimelock = await resolveChamaTimelockConfig(rawTimelockInput, { daoType });
+      resolvedTimelock = await resolveChamaTimelockConfig(rawTimelockInput, { daoType, decimals: treasuryAsset.decimals });
     } catch (err) {
       if (err instanceof TimelockConfigValidationError) {
         return res.status(400).json({ error: err.message });
@@ -547,6 +559,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
     }
 
     const postDeployConfig = {
+      asset: { symbol: treasuryAsset.symbol, address: treasuryAsset.address, decimals: treasuryAsset.decimals },
       multiAssetVaultAddress: typeof rawVaultAddr === 'string' && isAddress(rawVaultAddr) ? rawVaultAddr : null,
       loanFacility: wantLoanFacility
         ? { initialFunding: Number((daoData as any).loanFacility?.initialFunding || (daoData as any).initialLoanFund || 0) || 0 }
