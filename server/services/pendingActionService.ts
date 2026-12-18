@@ -50,6 +50,9 @@ class PendingActionService {
   async consumePendingAction(token: string): Promise<PendingAction | null> {
     const key = `${this.prefix}${token}`;
     try {
+      // Only one caller can claim a token: SET NX is atomic, a get-then-delete is not.
+      const claimed = await redis.setnx(`${this.prefix}claim:${token}`, '1', 120);
+      if (!claimed) return null;
       const raw = await redis.get(key);
       if (!raw) return null;
       await redis.del(key);
