@@ -35,10 +35,10 @@ export class KwetuCore {
   }
 
   private setupMessageHandlers(): void {
+    // EXECUTION_REQUEST removed: agents may not trigger financial execution over the message bus.
     this.communicator.subscribe([
       MessageType.ACTION_REQUIRED,
       MessageType.HEALTH_CHECK,
-      MessageType.EXECUTION_REQUEST
     ], this.handleMessage.bind(this));
   }
 
@@ -57,9 +57,12 @@ export class KwetuCore {
           }
           break;
         case MessageType.EXECUTION_REQUEST:
-          const executionResult = await this.handleExecutionRequest(message.payload);
           if (message.requiresResponse && message.correlationId) {
-            await this.communicator.respond(message.correlationId, executionResult);
+            await this.communicator.respond(message.correlationId, {
+              success: false,
+              code: 'AGENT_EXECUTION_DISABLED',
+              error: 'Autonomous agent execution is disabled; recommendations must be approved via user/DAO governance.',
+            });
           }
           break;
       }
@@ -194,19 +197,16 @@ export class KwetuCore {
   }
 
   /**
-   * Execute an approved operation plan
+   * Execute an approved operation plan.
+   * Disabled for autonomous agent calls pending ExecutionPolicyService integration.
    */
-  async executeOperation(plan: any): Promise<any> {
-    try {
-      return await this.operationExecutor.executeOperation(plan);
-    } catch (error) {
-      console.error('Error executing operation:', error);
-      return {
-        success: false,
-        error: (error as Error).message,
-        transactionId: null
-      };
-    }
+  async executeOperation(_plan: any): Promise<any> {
+    return {
+      success: false,
+      code: 'AGENT_EXECUTION_DISABLED',
+      error: 'Direct agent execution is disabled. Submit an ExecutionIntent through ExecutionPolicyService or DAO multisig.',
+      transactionId: null,
+    };
   }
 
   /**

@@ -1676,6 +1676,61 @@ export class CCXTAggregator {
   }
 
   /**
+   * Cancel an order for a user-owned credential.
+   */
+  async cancelOrderForCredential(
+    credentialId: string,
+    userId: string,
+    orderId: string,
+    symbol?: string
+  ): Promise<{ success: boolean; orderId: string; status: string }> {
+    return this.privateLimiter(async () => {
+      const client = await cexCredentialManager.getClientForCredential(credentialId, userId);
+      const res = await client.cancelOrder(orderId, symbol);
+      return {
+        success: true,
+        orderId: String(res?.id || orderId),
+        status: String(res?.status || 'canceled'),
+      };
+    });
+  }
+
+  /**
+   * Set leverage for a user-owned perpetual futures credential.
+   */
+  async setLeverageForCredential(
+    credentialId: string,
+    userId: string,
+    leverage: number,
+    symbol?: string
+  ): Promise<{ success: boolean; result?: any; error?: string }> {
+    return this.privateLimiter(async () => {
+      try {
+        const client = await cexCredentialManager.getClientForCredential(credentialId, userId);
+        const exchangeName = String(client.id || 'unknown').toLowerCase();
+        const maxLeverage = this.getMaxLeverage(exchangeName);
+        if (leverage < 1 || leverage > maxLeverage) {
+          throw new Error(`Leverage must be between 1 and ${maxLeverage} on ${exchangeName}`);
+        }
+        if (!client.has || !client.has['setLeverage']) {
+          return {
+            success: false,
+            error: `${exchangeName} does not support dynamic setLeverage via API`,
+          };
+        }
+        const result = await client.setLeverage(leverage, symbol);
+        return { success: true, result };
+      } catch (error: any) {
+        logger.error(`Failed to set leverage for credential ${credentialId}: ${error.message}`);
+        return {
+          success: false,
+          error: error.message,
+        };
+      }
+    });
+  }
+
+  /**
    * Set leverage for a perpetual position
    * 
    * Exchange-specific implementations:

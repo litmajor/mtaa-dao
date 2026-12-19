@@ -8,8 +8,20 @@
  * Supports multiple chains: Ethereum, Polygon, Arbitrum, Optimism, BSC, Celo
  */
 
+import crypto from 'crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { z } from 'zod';
+import { isAuthenticated, requireAdmin, getAuthenticatedUserId } from '../../../auth';
 import { dexService } from '../../../services/dexRoutingService';
+import { computeIntentDigest } from '../../../services/execution/executionIntent';
+import {
+  ExecutionPolicyError,
+  executionPolicyService,
+} from '../../../services/execution/executionPolicyService';
+import { ExecutionLockError } from '../../../services/execution/executionLockService';
+import { FinancialOperationService } from '../../../services/financialOperationService';
+
+const dexFinancialOps = new FinancialOperationService();
 import { rateLimit } from 'express-rate-limit';
 import {
   getDexHealth,
@@ -239,6 +251,158 @@ router.get('/route/best', routeLimiter, async (req: Request, res: Response) => {
  * Execute a swap on specified chain
  * Body: { fromAsset, toAsset, amountIn, slippageTolerance?, chain?, dex? }
  */
+const prepareDexSwapSchema = z.object({
+  walletId: z.string().min(1),
+  walletAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+  chainId: z.number().int().positive().default(42220),
+  fromAsset: z.string().min(1),
+  toAsset: z.string().min(1),
+  amountIn: z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d+)?$/),
+  recipientAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+  slippageBps: z.number().int().min(1).max(500).default(50),
+  idempotencyKey: z.string().min(8).max(255).optional(),
+});
+
+const confirmDexSwapSchema = z.object({
+  financialOperationId: z.string().uuid(),
+  txHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
+});
+
+/**
+ * POST /v1/yuki/dex/swap/prepare
+ * Non-custodial swap preparation: validates policy, recipient lock, and wallet ownership,
+ * records an authorized financialOperation, and returns quote + digest for client signing.
+ */
+router.post('/swap/prepare', isAuthenticated, swapLimiter, async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+
+    const data = prepareDexSwapSchema.parse(req.body);
+    const walletSessionId = req.headers['x-wallet-session'] as string | undefined;
+    const idempotencyKey =
+      (req.headers['idempotency-key'] as string) ||
+      data.idempotencyKey ||
+      crypto.randomUUID();
+
+    const intentBase = {
+      domain: 'dex_swap' as const,
+      scope: {
+        type: 'personal_wallet' as const,
+        userId,
+        walletId: data.walletId,
+        address: data.walletAddress,
+        chainId: data.chainId,
+      },
+      params: {
+        chainId: data.chainId,
+        tokenIn: data.fromAsset,
+        tokenOut: data.toAsset,
+        amountIn: data.amountIn,
+        recipientAddress: data.recipientAddress,
+        slippageBps: data.slippageBps,
+      },
+    };
+
+    const authCtx = await executionPolicyService.authorizeAndPrepare({
+      id: crypto.randomUUID(),
+      idempotencyKey,
+      ...intentBase,
+      initiator: {
+        principalType: 'user',
+        userId,
+        globalRoles: [],
+        authMethod: req.headers.authorization ? 'jwt_bearer' : 'cookie_csrf',
+        walletSessionId,
+      },
+      authorization: {
+        mode: 'individual_approval',
+        approvalId: idempotencyKey,
+        approvedByUserId: userId,
+        intentDigest: computeIntentDigest(intentBase),
+        walletSessionId,
+      },
+    });
+
+    try {
+      const quote = await dexService
+        .getSwapQuote(data.fromAsset, data.toAsset, Number(data.amountIn), undefined, 'celo')
+        .catch(() => null);
+
+      return res.json({
+        success: true,
+        data: {
+          financialOperationId: authCtx.financialOperationId,
+          intentDigest: authCtx.intentDigest,
+          signingMode: 'client_wallet',
+          chainId: data.chainId,
+          recipientAddress: data.recipientAddress,
+          quote,
+        },
+      });
+    } finally {
+      await authCtx.lockHandle.release();
+    }
+  } catch (error) {
+    if (error instanceof ExecutionPolicyError || error instanceof ExecutionLockError) {
+      return res.status(error.status).json({
+        success: false,
+        code: error.code,
+        error: error.message,
+      });
+    }
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid input', details: error.errors });
+    }
+    logger.error('Error preparing DEX swap:', error);
+    return res.status(500).json({ success: false, error: 'Failed to prepare swap' });
+  }
+});
+
+/**
+ * POST /v1/yuki/dex/swap/confirm
+ * Records client-signed transaction hash on an authorized financial operation for confirmation watching.
+ */
+router.post('/swap/confirm', isAuthenticated, swapLimiter, async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+    const data = confirmDexSwapSchema.parse(req.body);
+    const updated = await dexFinancialOps.transitionOperation(
+      data.financialOperationId,
+      'settlement_pending',
+      {
+        actor: userId,
+        externalReference: data.txHash,
+        details: { txHash: data.txHash, submittedBy: userId },
+      }
+    );
+    return res.json({ success: true, data: updated });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid input', details: error.errors });
+    }
+    logger.error('Error confirming DEX swap:', error);
+    return res.status(400).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to confirm swap',
+    });
+  }
+});
+
+router.post('/swap', isAuthenticated, swapLimiter, async (_req: Request, res: Response) => {
+  return res.status(501).json({
+    success: false,
+    code: 'NON_CUSTODIAL_FLOW_REQUIRED',
+    error: 'Server-signed DEX swaps are disabled. Use the non-custodial prepare -> client sign -> verify flow.',
+  });
+});
+
+/* Legacy server-signed swap handler quarantined pending Phase 2 non-custodial migration
 router.post('/swap', swapLimiter, async (req: Request, res: Response) => {
   try {
     const { fromAsset, toAsset, amountIn, slippageTolerance = 0.5, chain = 'ethereum', dex } = req.body;
@@ -306,6 +470,7 @@ router.post('/swap', swapLimiter, async (req: Request, res: Response) => {
     });
   }
 });
+*/
 
 /**
  * POST /v1/yuki/dex/swap/batch
@@ -313,6 +478,15 @@ router.post('/swap', swapLimiter, async (req: Request, res: Response) => {
  * Body: { swaps: Array<{fromAsset, toAsset, amount}>, chain?, slippageTolerance? }
  * Returns: { results: SwapResult[], chain, totalAmountSwapped }
  */
+router.post('/swap/batch', isAuthenticated, batchSwapLimiter, async (_req: Request, res: Response) => {
+  return res.status(501).json({
+    success: false,
+    code: 'NON_CUSTODIAL_FLOW_REQUIRED',
+    error: 'Server-signed batch DEX swaps are disabled. Use the non-custodial prepare -> client sign -> verify flow.',
+  });
+});
+
+/* Legacy server-signed batch swap handler quarantined pending Phase 2 non-custodial migration
 router.post('/swap/batch', batchSwapLimiter, async (req: Request, res: Response) => {
   try {
     const { swaps, chain = 'ethereum', slippageTolerance = 0.5 } = req.body;
@@ -366,6 +540,7 @@ router.post('/swap/batch', batchSwapLimiter, async (req: Request, res: Response)
     });
   }
 });
+*/
 
 // ════════════════════════════════════════════════════════════════════════════════
 // POOLS & OPPORTUNITIES
@@ -639,8 +814,8 @@ router.get('/cache', getCacheStats);
 
 /**
  * DELETE /v1/yuki/dex/cache
- * Clear response cache
+ * Clear response cache (admin only)
  */
-router.delete('/cache', clearCache);
+router.delete('/cache', isAuthenticated, requireAdmin, clearCache);
 
 export default router;

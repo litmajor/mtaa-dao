@@ -18,6 +18,7 @@ import { logger } from '../utils/logger';
 import NodeCache from 'node-cache';
 import ccxt from 'ccxt';
 import { decrypt, isEncryptionKeyConfigured } from './encryptionService';
+import { decrypt as decryptAesGcm, type EncryptedPayload } from '../utils/encryption';
 
 interface StoredCredential {
   id: string;
@@ -55,8 +56,8 @@ export class CEXCredentialManager {
    * @returns CCXT exchange instance (authenticated with credential's keys)
    */
   async getClientForCredential(credentialId: string, userId: string): Promise<any> {
-    // Check cache first
-    const cacheKey = `client:${credentialId}`;
+    // Check cache first (scoped by both userId and credentialId)
+    const cacheKey = `client:${userId}:${credentialId}`;
     const cached = this.clientCache.get<any>(cacheKey);
     if (cached) {
       logger.debug(`[CEXCredentialManager] Using cached CCXT instance for credential ${credentialId}`);
@@ -102,8 +103,8 @@ export class CEXCredentialManager {
    * Fetch and decrypt a stored credential
    */
   private async getCredential(credentialId: string, userId: string): Promise<DecryptedCredential> {
-    // Check cache first
-    const cacheKey = `credential:${credentialId}`;
+    // Check cache first (scoped by both userId and credentialId)
+    const cacheKey = `credential:${userId}:${credentialId}`;
     const cached = this.credentialCache.get<DecryptedCredential>(cacheKey);
     if (cached) {
       logger.debug(`[CEXCredentialManager] Using cached decrypted credential for ${credentialId}`);
@@ -127,6 +128,10 @@ export class CEXCredentialManager {
       throw new Error(`Credential ${credentialId} is no longer active`);
     }
 
+    if (process.env.NODE_ENV === 'production' && row.is_sandbox) {
+      throw new Error(`Sandbox credential ${credentialId} cannot be used in production`);
+    }
+
     // Decrypt
     const decrypted: DecryptedCredential = {
       credentialId: row.id,
@@ -144,17 +149,27 @@ export class CEXCredentialManager {
   }
 
   /**
-   * Decrypt a credential field using the encryption service
-   * 
-   * Uses libsodium's secretbox (XSalsa20-Poly1305) for authenticated encryption
+   * Decrypt a credential field.
+   * Prefers canonical AES-256-GCM JSON payloads (MASTER_ENCRYPTION_KEY) and falls
+   * back to legacy libsodium secretbox (ENCRYPTION_KEY) only for unmigrated rows.
    */
-  private async decryptField(encrypted: Buffer): Promise<string> {
+  private async decryptField(encrypted: Buffer | string): Promise<string> {
     try {
+      const asText = Buffer.isBuffer(encrypted) ? encrypted.toString('utf8') : String(encrypted);
+      if (asText.trim().startsWith('{')) {
+        const masterKey = process.env.MASTER_ENCRYPTION_KEY;
+        if (!masterKey) {
+          throw new Error('MASTER_ENCRYPTION_KEY not configured');
+        }
+        const payload = JSON.parse(asText) as EncryptedPayload;
+        return await decryptAesGcm(masterKey, payload);
+      }
+
       if (!isEncryptionKeyConfigured()) {
-        logger.error('[CEXCredentialManager] ENCRYPTION_KEY not configured; cannot decrypt credentials');
+        logger.error('[CEXCredentialManager] ENCRYPTION_KEY not configured; cannot decrypt legacy credentials');
         throw new Error('Encryption key not configured');
       }
-      return await decrypt(encrypted);
+      return await decrypt(Buffer.isBuffer(encrypted) ? encrypted : Buffer.from(asText));
     } catch (err) {
       logger.error('[CEXCredentialManager] Decryption failed:', err);
       throw new Error(`Failed to decrypt credential: ${err instanceof Error ? err.message : err}`);
@@ -164,12 +179,16 @@ export class CEXCredentialManager {
   /**
    * Invalidate cached client (e.g., after credential update)
    */
-  invalidateCache(credentialId: string): void {
-    const clientKey = `client:${credentialId}`;
-    const credentialKey = `credential:${credentialId}`;
-    
-    this.clientCache.del(clientKey);
-    this.credentialCache.del(credentialKey);
+  invalidateCache(credentialId: string, userId?: string): void {
+    const keysToDelete = [
+      `client:${credentialId}`,
+      `credential:${credentialId}`,
+      ...(userId ? [`client:${userId}:${credentialId}`, `credential:${userId}:${credentialId}`] : []),
+    ];
+    for (const key of keysToDelete) {
+      this.clientCache.del(key);
+      this.credentialCache.del(key);
+    }
     logger.info(`[CEXCredentialManager] Invalidated cache for credential ${credentialId}`);
   }
 

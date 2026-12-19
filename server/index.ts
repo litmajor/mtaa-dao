@@ -99,7 +99,7 @@ import personasRouter from './routes/personas';
 import paymentRequestsRoutes from './routes/payment-requests';
 import dexScreenerRoutes from './routes/dex-screener'; 
 import amaraRoutes from './routes/amara'; 
-import strategiesRouter from './routes/v1/yuki/strategies'; 
+import strategiesRouter from './routes/v1/strategies'; 
 import adminConsolidated from './routes/adminConsolidated'; 
 
 // Core & Advanced Infrastructure Services

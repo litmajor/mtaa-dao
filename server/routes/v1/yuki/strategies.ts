@@ -168,8 +168,8 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
       limit,
     });
 
-    // Build query
-    let whereClause = 'WHERE s.user_id = $1';
+    // Build query (strategies table uses creator_id)
+    let whereClause = 'WHERE s.creator_id = $1';
     const params: Array<string | number | null> = [userId];
 
     if (query.status) {
@@ -266,7 +266,7 @@ router.get('/jobs/:jobId', isAuthenticated, async (req: Request, res: Response) 
       `SELECT bj.id, bj.strategy_id, bj.kind, bj.status, bj.metrics, bj.best_parameters, bj.error, bj.requested_at, bj.started_at, bj.completed_at, bj.duration_ms
        FROM backtest_jobs bj
        JOIN strategies s ON s.id = bj.strategy_id
-       WHERE bj.id = $1 AND s.user_id = $2`,
+       WHERE bj.id = $1 AND s.creator_id = $2`,
       [jobId, userId]
     );
 
@@ -317,14 +317,14 @@ router.get('/:id', isAuthenticated, async (req: Request, res: Response) => {
     // Verify ownership and fetch details with precomputed stats
     const result = await pool.query(
       `SELECT 
-        s.id, s.user_id, s.name, s.description, s.parameters,
-        s.returns, s.win_rate, s.total_trades, s.max_drawdown,
+        s.id, s.creator_id AS user_id, s.name, s.description, s.target_allocations AS parameters,
+        s.ytd_return_percent AS returns, s.sharpe_ratio AS win_rate, 0 AS total_trades, s.max_drawdown_percent AS max_drawdown,
         s.created_at, s.updated_at,
         ss.execution_count,
         ss.last_execution_at
        FROM strategies s
        LEFT JOIN strategy_stats ss ON s.id = ss.strategy_id
-       WHERE s.id = $1 AND s.user_id = $2`,
+       WHERE s.id = $1 AND s.creator_id = $2`,
       [id, userId]
     );
 
@@ -394,11 +394,65 @@ router.get('/:id', isAuthenticated, async (req: Request, res: Response) => {
  * Deploy strategy to MirrorCore-X consumer for live execution
  * Creates execution instance with safeguards and position limits
  */
+async function enforceLiveTradingGuards(userId: string, res: Response): Promise<boolean> {
+  const userRes = await pool.query(
+    `SELECT two_factor_enabled, two_factor_verified_at FROM users WHERE id = $1 LIMIT 1`,
+    [userId]
+  );
+  if (userRes.rowCount === 0) {
+    res.status(404).json({ success: false, error: 'User not found' });
+    return false;
+  }
+  const u = userRes.rows[0];
+  if (!u.two_factor_enabled) {
+    res.status(403).json({ success: false, error: '2FA must be enabled to start live trading' });
+    return false;
+  }
+  const verifiedAt = u.two_factor_verified_at ? new Date(u.two_factor_verified_at) : null;
+  if (!verifiedAt || Date.now() - verifiedAt.getTime() > 15 * 60 * 1000) {
+    res.status(403).json({ success: false, error: 'Recent 2FA verification required' });
+    return false;
+  }
+
+  const kycRes = await pool.query(
+    `SELECT verification_status FROM user_kyc WHERE user_id = $1 LIMIT 1`,
+    [userId]
+  );
+  const kycStatus = (kycRes.rowCount ?? 0) > 0 ? kycRes.rows[0]?.verification_status : 'not-started';
+  if (kycStatus !== 'verified') {
+    res.status(403).json({ success: false, error: 'KYC verification required for live trading', kycStatus });
+    return false;
+  }
+
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const cntRes = await pool.query(
+    `SELECT COUNT(*) as cnt FROM strategy_executions WHERE user_id = $1 AND created_at >= $2`,
+    [userId, startOfDay.toISOString()]
+  );
+  const deploysToday = parseInt(cntRes.rows[0]?.cnt || '0', 10);
+  const MAX_DEPLOYS_PER_DAY = parseInt(process.env.MAX_DEPLOYS_PER_DAY || '5', 10);
+  if (deploysToday >= MAX_DEPLOYS_PER_DAY) {
+    res.status(429).json({ success: false, error: 'Daily deploy quota exceeded' });
+    return false;
+  }
+
+  return true;
+}
+
 router.post('/:id/deploy', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const { id } = strategyIdSchema.parse(req.params);
     const params = deploySchema.parse(req.body);
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    if (params.enableRealTrading) {
+      const ok = await enforceLiveTradingGuards(userId, res);
+      if (!ok) return;
+    }
 
     logger.info('[YUKI-STRATEGIES] Deploying strategy', {
       userId,
@@ -407,9 +461,9 @@ router.post('/:id/deploy', isAuthenticated, async (req: Request, res: Response) 
     });
 
     // Verify strategy ownership
-    const stratResult = await pool.query(`SELECT id, user_id FROM strategies WHERE id = $1`, [id]);
+    const stratResult = await pool.query(`SELECT id, creator_id FROM strategies WHERE id = $1`, [id]);
 
-    if (stratResult.rows.length === 0 || stratResult.rows[0].user_id !== userId) {
+    if (stratResult.rows.length === 0 || stratResult.rows[0].creator_id !== userId) {
       return res.status(404).json({
         success: false,
         error: 'Strategy not found or unauthorized',
@@ -533,11 +587,11 @@ router.post('/:id/backtest', isAuthenticated, advancedModeGuard, async (req: Req
 
     // Verify strategy ownership
     const stratResult = await pool.query(
-      `SELECT id, user_id, parameters FROM strategies WHERE id = $1`,
+      `SELECT id, creator_id, target_allocations AS parameters FROM strategies WHERE id = $1`,
       [id]
     );
 
-    if (stratResult.rows.length === 0 || stratResult.rows[0].user_id !== userId) {
+    if (stratResult.rows.length === 0 || stratResult.rows[0].creator_id !== userId) {
       return res.status(404).json({
         success: false,
         error: 'Strategy not found or unauthorized',
@@ -607,7 +661,7 @@ router.get('/:id/signals', isAuthenticated, async (req: Request, res: Response) 
 
     // Verify strategy ownership
     const stratResult = await pool.query(
-      `SELECT s.id FROM strategies s WHERE s.id = $1 AND s.user_id = $2`,
+      `SELECT s.id FROM strategies s WHERE s.id = $1 AND s.creator_id = $2`,
       [id, userId]
     );
 
@@ -693,27 +747,8 @@ router.post('/deploy', isAuthenticated, async (req: Request, res: Response) => {
     // If this deployment enables real trading, enforce 2FA, KYC, and daily quota
     const enablingRealTrading = !!deployCfg.enableRealTrading;
     if (enablingRealTrading) {
-      // 1) 2FA check
-      const userRes = await pool.query(`SELECT two_factor_enabled, two_factor_verified_at FROM users WHERE id = $1 LIMIT 1`, [userId]);
-      if (userRes.rowCount === 0) return res.status(404).json({ success: false, error: 'User not found' });
-      const u = userRes.rows[0];
-      if (!u.two_factor_enabled) return res.status(403).json({ success: false, error: '2FA must be enabled to start live trading' });
-      const verifiedAt = u.two_factor_verified_at ? new Date(u.two_factor_verified_at) : null;
-      if (!verifiedAt || (Date.now() - verifiedAt.getTime()) > 15 * 60 * 1000) {
-        return res.status(403).json({ success: false, error: 'Recent 2FA verification required' });
-      }
-
-      // 2) KYC check
-      const kycRes = await pool.query(`SELECT verification_status FROM user_kyc WHERE user_id = $1 LIMIT 1`, [userId]);
-      const kycStatus = (kycRes.rowCount ?? 0) > 0 ? kycRes.rows[0]?.verification_status : 'not-started';
-      if (kycStatus !== 'verified') return res.status(403).json({ success: false, error: 'KYC verification required for live trading', kycStatus });
-
-      // 3) Daily deploy quota
-      const startOfDay = new Date(); startOfDay.setUTCHours(0,0,0,0);
-      const cntRes = await pool.query(`SELECT COUNT(*) as cnt FROM strategy_executions WHERE user_id = $1 AND created_at >= $2`, [userId, startOfDay.toISOString()]);
-      const deploysToday = parseInt(cntRes.rows[0]?.cnt || '0', 10);
-      const MAX_DEPLOYS_PER_DAY = parseInt(process.env.MAX_DEPLOYS_PER_DAY || '5', 10);
-      if (deploysToday >= MAX_DEPLOYS_PER_DAY) return res.status(429).json({ success: false, error: 'Daily deploy quota exceeded' });
+      const ok = await enforceLiveTradingGuards(userId, res);
+      if (!ok) return;
     }
 
     // Determine strategy id: reuse if compiled contains an id owned by user, otherwise create a draft
@@ -721,15 +756,15 @@ router.post('/deploy', isAuthenticated, async (req: Request, res: Response) => {
 
     // Try to update existing strategy if owned
     const updateResult = await pool.query(
-      `UPDATE strategies SET parameters = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3 RETURNING id, user_id`,
+      `UPDATE strategies SET target_allocations = $1, updated_at = NOW() WHERE id = $2 AND creator_id = $3 RETURNING id, creator_id`,
       [JSON.stringify(compiled), strategyId, userId]
     );
 
     if (updateResult.rowCount === 0) {
       // create draft strategy
       await pool.query(
-        `INSERT INTO strategies (id, user_id, name, description, parameters, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+        `INSERT INTO strategies (id, creator_id, name, description, target_allocations, rebalance_frequency, risk_level, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, 'manual', 'medium', NOW(), NOW())`,
         [strategyId, userId, compiled?.name || 'Untitled (deployed)', compiled?.description || '', JSON.stringify(compiled)]
       );
     }
@@ -927,7 +962,7 @@ router.post('/save-graph', isAuthenticated, async (req: Request, res: Response) 
 
     // Try to update existing strategy parameters/layout
     const updateResult = await pool.query(
-      `UPDATE strategies SET parameters = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3 RETURNING id`,
+      `UPDATE strategies SET target_allocations = $1, updated_at = NOW() WHERE id = $2 AND creator_id = $3 RETURNING id`,
       [JSON.stringify(graph), graph.id, userId]
     );
 
@@ -935,8 +970,8 @@ router.post('/save-graph', isAuthenticated, async (req: Request, res: Response) 
       // Not found or not owned — create a new draft strategy referencing this graph
       const newId = graph.id || `strat_${Date.now().toString(16).slice(2)}`;
       await pool.query(
-        `INSERT INTO strategies (id, user_id, name, description, parameters, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+        `INSERT INTO strategies (id, creator_id, name, description, target_allocations, rebalance_frequency, risk_level, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, 'manual', 'medium', NOW(), NOW())`,
         [newId, userId, graph.name || 'Untitled Strategy', graph.description || '', JSON.stringify(graph)]
       );
       return res.json({ success: true, data: { id: newId, created: true } });

@@ -12,6 +12,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import { authenticateToken } from '../../../middleware/auth';
+import { requireSimulationEnabled } from '../../../middleware/simulationQuarantine';
 import { ApiResponse } from '../../../utils/apiResponse';
 import { logger } from '../../../utils/logger';
 
@@ -24,7 +25,7 @@ router.use(authenticateToken as any);
  * GET /v1/yuki/portfolio
  * Returns aggregated portfolio balances and positions across exchanges.
  */
-router.get('/', async (req: Request, res: Response) => {
+router.get('/', requireSimulationEnabled('Simulated YUKI portfolio'), async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
     

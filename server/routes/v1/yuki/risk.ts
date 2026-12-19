@@ -10,12 +10,15 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { authenticateToken } from '../../../middleware/auth';
+import { requireSimulationEnabled } from '../../../middleware/simulationQuarantine';
 import { ApiResponse } from '../../../utils/apiResponse';
 import { logger } from '../../../utils/logger';
 
 const router = Router();
 
 router.use(authenticateToken as any);
+
+router.use(requireSimulationEnabled('Simulated YUKI risk settings'));
 
 /**
  * GET /v1/yuki/risk/settings

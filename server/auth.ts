@@ -57,6 +57,7 @@ export { authRegisterHandler } from './api/auth_register';
 export interface AuthRequest extends Request {
   user?: {
     id: string;
+    userId?: string;
     email?: string;
     role?: string;
     roles?: string | string[];
@@ -70,6 +71,31 @@ export interface AuthRequest extends Request {
       isAdmin?: boolean;
     };
   };
+}
+
+export function buildNormalizedAuthUser(payload: TokenPayload): NonNullable<AuthRequest['user']> {
+  const normalizedRoles = payload.roles ?? payload.role;
+  const daos = Array.isArray(payload.daos) ? payload.daos : [];
+  return {
+    id: payload.sub,
+    userId: payload.sub,
+    email: payload.email,
+    role: payload.role,
+    roles: normalizedRoles,
+    daos,
+    claims: {
+      sub: payload.sub,
+      email: payload.email,
+      role: payload.role,
+      roles: normalizedRoles,
+      daos,
+    },
+  };
+}
+
+export function getAuthenticatedUserId(req: Request): string | null {
+  const user = (req as any).user;
+  return user?.id ?? user?.userId ?? user?.claims?.sub ?? user?.claims?.id ?? null;
 }
 
 export const generateTokens = (payload: TokenPayload) => {
@@ -190,10 +216,7 @@ export const authenticate: RequestHandler = async (req, res, next) => {
       }
     }
 
-    authReq.user = {
-      id: payload.sub,
-      claims: { sub: payload.sub, email: payload.email, roles: payload.roles ?? payload.role },
-    };
+    authReq.user = buildNormalizedAuthUser(payload);
 
     next();
   } catch (error) {

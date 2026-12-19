@@ -29,8 +29,8 @@ vi.mock('../../shared/chainRegistry', () => ({
     BSC: 'bsc',
   },
   CHAIN_CONFIGS: {
-    celo: { rpcUrl: 'https://primary.example', bridgeContract: '0x' + 'b'.repeat(40) },
-    ethereum: { rpcUrl: 'https://secondary.example', bridgeContract: '0x' + 'c'.repeat(40) },
+    celo: { chainId: 42220, rpcUrl: 'https://primary.example', bridgeContract: '0x' + 'b'.repeat(40) },
+    ethereum: { chainId: 1, rpcUrl: 'https://secondary.example', bridgeContract: '0x' + 'c'.repeat(40) },
   },
   ChainRegistry: {
     getChainConfig: (chain: string) => ({ rpcUrl: 'https://primary.example', bridgeContract: '0x' + 'd'.repeat(40) }),

@@ -11,10 +11,11 @@
  * Rate Limiting: Standard (60 req/min per user)
  */
 
+import crypto from 'crypto';
 import express from 'express'
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { isAuthenticated } from '../../../auth';
+import { isAuthenticated, getAuthenticatedUserId } from '../../../auth';
 import { logger } from '../../../utils/logger';
 import { pool } from '../../../db';
 import { ccxtService } from '../../../services/ccxtService';
@@ -24,6 +25,16 @@ import { unifiedStatsUpdater } from '../../../services/unifiedStatsUpdater';
 import { BalanceSummaryCache } from '../../../services/unifiedStatsCache';
 import { redis } from '../../../services/redis';
 import { futuresPositionRepository } from '../../../repositories/futuresPositionRepository';
+import { futuresMarketSupport } from '../../../services/futuresMarketSupport';
+import { computeIntentDigest } from '../../../services/execution/executionIntent';
+import {
+  ExecutionPolicyError,
+  executionPolicyService,
+} from '../../../services/execution/executionPolicyService';
+import { ExecutionLockError } from '../../../services/execution/executionLockService';
+import { FinancialOperationService } from '../../../services/financialOperationService';
+
+const cexFinancialOps = new FinancialOperationService();
 
 const router = express.Router();
 
@@ -524,17 +535,20 @@ router.get('/:id/positions', isAuthenticated, async (req: Request, res: Response
 router.post('/:id/futures', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const params = futuresOpenSchema.parse({ id: req.params.id, ...req.body });
-    const userId = (req as any).user?.id;
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
 
     logger.info('[YUKI] Opening futures position', { userId, exchangeId: params.id });
 
-    // Verify advanced mode
+    // Verify advanced mode (canonical users.is_advanced_mode column)
     const userResult = await pool.query(
-      `SELECT advanced_mode_enabled FROM users WHERE id = $1`,
+      `SELECT is_advanced_mode FROM users WHERE id = $1`,
       [userId]
     );
 
-    if (!userResult.rows[0]?.advanced_mode_enabled) {
+    if (!userResult.rows[0]?.is_advanced_mode) {
       return res.status(403).json({
         success: false,
         error: 'Advanced mode required for leverage trading',
@@ -543,7 +557,7 @@ router.post('/:id/futures', isAuthenticated, async (req: Request, res: Response)
 
     // Verify exchange ownership
     const credResult = await pool.query(
-      `SELECT exchange FROM cex_credentials WHERE id = $1 AND user_id = $2`,
+      `SELECT exchange FROM cex_credentials WHERE id = $1 AND user_id = $2 AND is_active = true`,
       [params.id, userId]
     );
 
@@ -555,40 +569,105 @@ router.post('/:id/futures', isAuthenticated, async (req: Request, res: Response)
     }
 
     const exchange = credResult.rows[0].exchange?.toLowerCase();
+    const [baseAsset, quoteAsset] = params.symbol.split('/');
+    const side = params.side === 'long' ? 'buy' : 'sell';
+    const idempotencyKey = (req.headers['idempotency-key'] as string) || crypto.randomUUID();
+    const intentBase = {
+      domain: 'cex_order' as const,
+      scope: {
+        type: 'personal_cex' as const,
+        userId,
+        credentialId: params.id,
+        exchange,
+      },
+      params: {
+        exchange,
+        tokenIn: (side === 'sell' ? baseAsset : quoteAsset || baseAsset).toUpperCase(),
+        tokenOut: (side === 'sell' ? quoteAsset : baseAsset)?.toUpperCase(),
+        amountIn: String(params.amount),
+        price: params.entryPrice ? String(params.entryPrice) : undefined,
+        orderType: (params.entryPrice ? 'limit' : 'market') as 'limit' | 'market',
+        side: side as 'buy' | 'sell',
+        recipientAddress: 'cex_subaccount',
+        slippageBps: 50,
+      },
+    };
 
-    // NOTE: CEX futures trades do NOT pay Ethereum gas.
-    // Exchange fees handled separately via CCXT market data.
-    
-    // Place futures order with retry
-    // NOTE: CCXT requires credential_id to route to correct account (multi-account support)
-    const orderResult = await withRetry(async () => {
+    const authCtx = await executionPolicyService.authorizeAndPrepare({
+      id: crypto.randomUUID(),
+      idempotencyKey,
+      ...intentBase,
+      initiator: {
+        principalType: 'user',
+        userId,
+        globalRoles: [],
+        authMethod: req.headers.authorization ? 'jwt_bearer' : 'cookie_csrf',
+      },
+      authorization: {
+        mode: 'individual_approval',
+        approvalId: idempotencyKey,
+        approvedByUserId: userId,
+        intentDigest: computeIntentDigest(intentBase),
+      },
+    });
+
+    let orderResult: any;
+    try {
       if (!ccxtService) {
         throw new Error('CCXT service unavailable');
       }
-      // TODO: setLeverage before order (exchange-specific, must happen pre-order on most CEX)
       if (params.leverage > 1) {
-         await ccxtService.setLeverage(exchange, params.leverage, params.id);
+        const levRes = await ccxtService.setLeverageForCredential(
+          params.id,
+          userId,
+          params.leverage,
+          params.symbol
+        );
+        if (!levRes.success) {
+          throw new Error(levRes.error || 'Failed to set leverage on exchange');
+        }
       }
-      
+
       if (params.entryPrice) {
-        return await ccxtService.placeLimitOrderForCredential(
-          params.id,  // credentialId
+        orderResult = await ccxtService.placeLimitOrderForCredential(
+          params.id,
           userId,
           params.symbol,
-          params.side === 'long' ? 'buy' : 'sell',
+          side,
           params.amount,
-          params.entryPrice
+          params.entryPrice,
+          authCtx.financialOperationId
         );
       } else {
-        return await ccxtService.placeMarketOrderForCredential(
-          params.id,  // credentialId
+        orderResult = await ccxtService.placeMarketOrderForCredential(
+          params.id,
           userId,
           params.symbol,
-          params.side === 'long' ? 'buy' : 'sell',
-          params.amount
+          side,
+          params.amount,
+          authCtx.financialOperationId
         );
       }
-    }, 2, 1000);
+
+      const nextStatus = orderResult.status === 'closed' ? 'settled' : 'settlement_pending';
+      await cexFinancialOps.transitionOperation(authCtx.financialOperationId, nextStatus, {
+        actor: userId,
+        externalReference: orderResult.orderId,
+        details: nextStatus === 'settled'
+          ? { evidenceType: 'provider', evidenceReference: orderResult.orderId }
+          : { exchange, orderId: orderResult.orderId },
+      });
+    } catch (execErr) {
+      await cexFinancialOps
+        .transitionOperation(authCtx.financialOperationId, 'reconciliation_required', {
+          actor: userId,
+          details: { error: execErr instanceof Error ? execErr.message : String(execErr) },
+        })
+        .catch(() => undefined);
+      throw execErr;
+    } finally {
+      await authCtx.lockHandle.release();
+    }
 
     // NOTE: Futures positions require dedicated table (futures_positions), not generic limit_orders.
     // Reasons:
@@ -659,19 +738,29 @@ router.post('/:id/futures', isAuthenticated, async (req: Request, res: Response)
 router.post('/:id/futures/close', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const params = futuresCloseSchema.parse({ id: req.params.id, ...req.body });
-    const userId = (req as any).user?.id;
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
 
     logger.info('[YUKI] Closing futures position', { userId, positionId: params.positionId });
 
-    // Verify ownership
-    // NOTE: Futures positions stored as limit_orders is a model mismatch.
-    // This should query a dedicated futures_positions table instead.
-    // TODO: Migrate to futures_positions table
-    const orderResult = await pool.query(
-      `SELECT exchange, symbol, side, amount FROM limit_orders 
-       WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
+    // Verify ownership against futures_positions (fallback to limit_orders for legacy rows)
+    const posResult = await pool.query(
+      `SELECT exchange, symbol, side, contracts AS amount, entry_price
+       FROM futures_positions
+       WHERE (id::text = $1 OR position_id = $1) AND user_id = $2 AND status = 'open'
+       LIMIT 1`,
       [params.positionId, userId]
     );
+
+    const orderResult = posResult.rows.length > 0
+      ? posResult
+      : await pool.query(
+          `SELECT exchange, symbol, side, amount, price AS entry_price FROM limit_orders
+           WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
+          [params.positionId, userId]
+        );
 
     if (orderResult.rows.length === 0) {
       return res.status(404).json({
@@ -683,33 +772,99 @@ router.post('/:id/futures/close', isAuthenticated, async (req: Request, res: Res
     const position = orderResult.rows[0];
     const closeAmount = (position.amount * params.closePercent) / 100;
 
-    // BUGFIX: position.side is 'buy' or 'sell' (from DB), but we need to reverse the action.
-    // If position.side === 'buy' (long), close with 'sell' (not 'buy').
-    // If position.side === 'sell' (short), close with 'buy' (not 'sell').
-    const closeAction = position.side === 'buy' ? 'sell' : 'buy';
+    // BUGFIX: position.side may be 'buy'/'long' or 'sell'/'short'
+    const isLong = position.side === 'buy' || position.side === 'long';
+    const closeAction = isLong ? 'sell' : 'buy';
 
-    // Close position with retry
-    // NOTE: CCXT requires credential_id (params.id) to route to correct account
-    const closeResult = await withRetry(async () => {
+    // Close position via ExecutionPolicyService + per-credential CCXT (no blind retry)
+    const [baseAsset, quoteAsset] = String(position.symbol).split('/');
+    const idempotencyKey = (req.headers['idempotency-key'] as string) || crypto.randomUUID();
+    const closeIntentBase = {
+      domain: 'cex_order' as const,
+      scope: {
+        type: 'personal_cex' as const,
+        userId,
+        credentialId: params.id,
+        exchange: String(position.exchange || 'unknown'),
+      },
+      params: {
+        exchange: String(position.exchange || 'unknown'),
+        tokenIn: (closeAction === 'sell' ? baseAsset : quoteAsset || baseAsset).toUpperCase(),
+        tokenOut: (closeAction === 'sell' ? quoteAsset : baseAsset)?.toUpperCase(),
+        amountIn: String(closeAmount),
+        orderType: 'market' as const,
+        side: closeAction as 'buy' | 'sell',
+        recipientAddress: 'cex_subaccount',
+        slippageBps: 50,
+      },
+    };
+    const closeAuthCtx = await executionPolicyService.authorizeAndPrepare({
+      id: crypto.randomUUID(),
+      idempotencyKey,
+      ...closeIntentBase,
+      initiator: {
+        principalType: 'user',
+        userId,
+        globalRoles: [],
+        authMethod: req.headers.authorization ? 'jwt_bearer' : 'cookie_csrf',
+      },
+      authorization: {
+        mode: 'individual_approval',
+        approvalId: idempotencyKey,
+        approvedByUserId: userId,
+        intentDigest: computeIntentDigest(closeIntentBase),
+      },
+    });
+
+    let closeResult: any;
+    try {
       if (!ccxtService) {
         throw new Error('CCXT service unavailable');
       }
-      return await ccxtService.placeMarketOrderForCredential(
-        params.id,  // credentialId
+      closeResult = await ccxtService.placeMarketOrderForCredential(
+        params.id,
         userId,
         position.symbol,
         closeAction,
-        closeAmount
+        closeAmount,
+        closeAuthCtx.financialOperationId
       );
-    }, 2, 1000);
+      await cexFinancialOps.transitionOperation(
+        closeAuthCtx.financialOperationId,
+        closeResult.status === 'closed' ? 'settled' : 'settlement_pending',
+        {
+          actor: userId,
+          externalReference: closeResult.orderId,
+          details: closeResult.status === 'closed'
+            ? { evidenceType: 'provider', evidenceReference: closeResult.orderId }
+            : { orderId: closeResult.orderId },
+        }
+      );
+    } catch (closeExecErr) {
+      await cexFinancialOps
+        .transitionOperation(closeAuthCtx.financialOperationId, 'reconciliation_required', {
+          actor: userId,
+          details: { error: closeExecErr instanceof Error ? closeExecErr.message : String(closeExecErr) },
+        })
+        .catch(() => undefined);
+      throw closeExecErr;
+    } finally {
+      await closeAuthCtx.lockHandle.release();
+    }
 
     // Update futures position in database
     if (params.closePercent === 100) {
-      // Full close: mark position as closed with realized P&L
+      // Full close: mark position as closed with realized P&L = (exit - entry) * qty * direction - fee
       try {
-        const realizedPnl = closeResult.average || 0; // Simplified: use close price as proxy
+        const entryPrice = Number(position.entry_price || 0);
+        const exitPrice = Number(closeResult.average || 0);
+        const fee = Number(closeResult.fee || 0);
+        const direction = isLong ? 1 : -1;
+        const realizedPnl = entryPrice > 0 && exitPrice > 0
+          ? (exitPrice - entryPrice) * closeAmount * direction - fee
+          : 0;
         await futuresPositionRepository.closePosition(params.positionId, userId, realizedPnl);
-        logger.info('[YUKI] Futures position fully closed', { positionId: params.positionId });
+        logger.info('[YUKI] Futures position fully closed', { positionId: params.positionId, realizedPnl });
       } catch (closeErr) {
         logger.error('[YUKI] Failed to mark position as closed in DB (non-blocking)', { error: closeErr });
       }
@@ -764,16 +919,26 @@ router.post('/:id/futures/close', isAuthenticated, async (req: Request, res: Res
 router.post('/:id/futures/leverage', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const params = futuresLeverageSchema.parse({ id: req.params.id, ...req.body });
-    const userId = (req as any).user?.id;
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
 
     logger.info('[YUKI] Adjusting futures leverage', { userId, leverage: params.leverage });
 
-    // Verify ownership
-    const orderResult = await pool.query(
-      `SELECT exchange, symbol FROM limit_orders
-       WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
+    const posResult = await pool.query(
+      `SELECT id, exchange, symbol FROM futures_positions
+       WHERE (id::text = $1 OR position_id = $1) AND user_id = $2 AND status = 'open'
+       LIMIT 1`,
       [params.positionId, userId]
     );
+    const orderResult = posResult.rows.length > 0
+      ? posResult
+      : await pool.query(
+          `SELECT exchange, symbol FROM limit_orders
+           WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
+          [params.positionId, userId]
+        );
 
     if (orderResult.rows.length === 0) {
       return res.status(404).json({
@@ -783,27 +948,26 @@ router.post('/:id/futures/leverage', isAuthenticated, async (req: Request, res: 
     }
 
     const position = orderResult.rows[0];
-
-    // Actually call setLeverage via CCXT (was previously a no-op)
-    // NOTE: CCXT requires credential_id (params.id) to route to correct account
-    await withRetry(async () => {
-      if (!ccxtService) {
-        throw new Error('CCXT service unavailable');
-      }
-      // Implement exchange-specific leverage change
-      // await ccxtService.setLeverage(position.exchange, params.leverage, params.id, position.symbol);
-      // TODO: Implement setLeverage in ccxtService with exchange-specific handling
-      // Different exchanges require different calls (POST /leverage, setMarginType, etc.)
-      logger.warn('[YUKI] Leverage adjustment requested but not yet implemented', 
-        { exchange: position.exchange, symbol: position.symbol, leverage: params.leverage }
-      );
-    }, 2, 1000);
-
-    // Update database
-    await pool.query(
-      `UPDATE limit_orders SET status = 'pending', updated_at = NOW() WHERE id = $1`,
-      [params.positionId]
+    const levRes = await ccxtService.setLeverageForCredential(
+      params.id,
+      userId,
+      params.leverage,
+      position.symbol
     );
+    if (!levRes.success) {
+      return res.status(501).json({
+        success: false,
+        code: 'LEVERAGE_ADJUSTMENT_UNSUPPORTED',
+        error: levRes.error || 'Exchange does not support leverage adjustment',
+      });
+    }
+
+    if (posResult.rows.length > 0) {
+      await pool.query(
+        `UPDATE futures_positions SET leverage = $1, updated_at = NOW() WHERE id = $2`,
+        [params.leverage, posResult.rows[0].id]
+      );
+    }
 
     return res.json({
       success: true,
@@ -816,6 +980,13 @@ router.post('/:id/futures/leverage', isAuthenticated, async (req: Request, res: 
       },
     });
   } catch (error) {
+    if (error instanceof ExecutionPolicyError || error instanceof ExecutionLockError) {
+      return res.status(error.status).json({
+        success: false,
+        code: error.code,
+        error: error.message,
+      });
+    }
     if (error instanceof z.ZodError) {
       return res.status(400).json({
         success: false,
@@ -828,6 +999,68 @@ router.post('/:id/futures/leverage', isAuthenticated, async (req: Request, res: 
     return res.status(500).json({
       success: false,
       error: error instanceof Error ? error.message : 'Failed to adjust leverage',
+    });
+  }
+});
+
+/**
+ * GET /v1/yuki/exchanges/accounts/:id/positions/risk
+ * Sync open futures positions with the exchange and compute funding accrual + ATR liquidation risk.
+ */
+router.get('/:id/positions/risk', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const { id } = exchangeIdSchema.parse(req.params);
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+
+    const credResult = await pool.query(
+      `SELECT exchange FROM cex_credentials WHERE id = $1 AND user_id = $2 AND is_active = true LIMIT 1`,
+      [id, userId]
+    );
+    if (credResult.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Exchange account not found' });
+    }
+
+    const exchange = String(credResult.rows[0].exchange).toLowerCase();
+    const snapshots = await futuresMarketSupport.getTrackedPositionRisk(id, userId, exchange);
+    return res.json({ success: true, data: { exchangeId: id, exchange, positions: snapshots } });
+  } catch (error) {
+    logger.error('[YUKI] Failed to compute position risk', { error });
+    return res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to compute position risk',
+    });
+  }
+});
+
+/**
+ * POST /v1/yuki/exchanges/accounts/:id/positions/size
+ * Volatility-adjusted position sizing with ATR liquidation buffer enforcement.
+ */
+router.post('/:id/positions/size', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const sizeSchema = z.object({
+      equity: z.number().positive(),
+      riskPercent: z.number().positive().max(100),
+      atr: z.number().positive(),
+      atrMultiplier: z.number().positive(),
+      side: z.enum(['long', 'short']),
+      entryPrice: z.number().positive(),
+      liquidationPrice: z.number().positive(),
+      minimumLiquidationDistanceAtr: z.number().positive().optional(),
+    });
+    const body = sizeSchema.parse(req.body);
+    const result = futuresMarketSupport.calculatePositionSize(body);
+    return res.json({ success: true, data: result });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid sizing parameters', details: error.errors });
+    }
+    return res.status(400).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Position sizing failed',
     });
   }
 });

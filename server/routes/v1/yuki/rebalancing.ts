@@ -25,6 +25,7 @@ import { dexRoutingExecution } from '../../../services/dexRoutingExecution';
 import { db } from '../../../db';
 import { authenticate } from '../../../auth';
 import { advancedModeGuard } from '../../../middleware/advancedModeGuard';
+import { requireSimulationEnabled } from '../../../middleware/simulationQuarantine';
 import { assessSwapRisk } from '../../../services/swapRiskGate';
 import { strategiesTable, strategyRebalancesTable } from '../../../db/schema/strategies';
 import { and, eq } from 'drizzle-orm';
@@ -217,7 +218,7 @@ const cancelLimiter = rateLimit({
  * exposure, same category as bridge/swap + bridge/transfer) and the shared
  * risk gate (blocks per-order if microstructure signals are toxic/illiquid).
  */
-router.post('/trigger', triggerLimiter, advancedModeGuard, async (req: Request, res: Response) => {
+router.post('/trigger', triggerLimiter, requireSimulationEnabled('Simulated strategy rebalancing'), advancedModeGuard, async (req: Request, res: Response) => {
   try {
     const { strategyId } = req.body;
     if (!strategyId || typeof strategyId !== 'string') {

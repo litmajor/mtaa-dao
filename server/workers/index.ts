@@ -17,6 +17,7 @@ import { refreshOpenActions } from '../services/treasurySignerService';
 import { refreshOpenWithdrawals } from '../services/treasuryWithdrawalService';
 import { refreshOpenActivations } from '../services/treasuryActivationService';
 import { refreshSignerChanges } from '../services/treasurySignerChangeService';
+import { yukiReconciliationWorker } from '../services/execution/yukiReconciliationWorker';
 import { logger } from '../utils/logger';
 
 /**
@@ -88,6 +89,14 @@ export async function initializeWorkers(): Promise<void> {
       setInterval(checkSignerDrift, 600_000).unref();
       logger.info('[Workers] Treasury deployment recovery scheduled');
     }
+
+    // Schedule YUKI execution reconciliation worker (DEX receipts & CEX order state)
+    setInterval(() => {
+      yukiReconciliationWorker.runOnce().catch((err) =>
+        logger.error('[Workers] YUKI reconciliation failed:', err)
+      );
+    }, 60_000).unref();
+    logger.info('[Workers] YUKI reconciliation worker scheduled');
 
     logger.info('[Workers] All job workers initialized successfully');
   } catch (error) {

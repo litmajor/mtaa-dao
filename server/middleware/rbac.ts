@@ -5,6 +5,7 @@ import { users, daoMemberships } from '../../shared/schema';
 import { eq, and } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { AppError } from './errorHandler';
+import { getAuthenticatedUserId } from '../auth';
 
 const logger = new Logger('rbac-middleware');
 
@@ -134,7 +135,7 @@ declare global {
 export const requireRole = (...allowedRoles: string[]) => {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const userId = (req as any).user?.userId || (req as any).user?.claims?.sub;
+      const userId = getAuthenticatedUserId(req);
       if (!userId) {
         return res.status(401).json({
           success: false,
@@ -197,7 +198,7 @@ function mergePermissions(global: UserPermissions = ROLE_PERMISSIONS.user, dao: 
 export const requireDAORole = (...allowedRoles: string[]) => {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const userId = (req as any).user?.userId || (req as any).user?.claims?.sub;
+      const userId = getAuthenticatedUserId(req);
       const daoId = req.params.daoId;
 
       if (!userId || !daoId) {
@@ -264,7 +265,7 @@ export const requirePermission = (permission: keyof UserPermissions) => {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!req.userPermissions || !req.userPermissions[permission]) {
       logger.warn('Access denied - missing permission', { 
-        userId: (req as any).user?.userId,
+        userId: getAuthenticatedUserId(req),
         permission,
         userPermissions: req.userPermissions,
       });

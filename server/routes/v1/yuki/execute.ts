@@ -17,6 +17,7 @@ import express from 'express';
 import type { Request, Response } from 'express'
 import { z } from 'zod';
 import { isAuthenticated } from '../../../auth';
+import { requireSimulationEnabled } from '../../../middleware/simulationQuarantine';
 import { logger } from '../../../utils/logger';
 import { db } from '../../../storage';
 import advancedModeGuard from '../../../middleware/advancedModeGuard';
@@ -100,115 +101,12 @@ const moveSchema = z.object({
 router.post(
   '/swap',
   isAuthenticated,
-  async (req: Request, res: Response) => {
-    try {
-      const userId = (req as any).user?.id;
-      const data = swapSchema.parse(req.body);
-
-      logger.info('[YUKI] Swap execution initiated', {
-        userId,
-        fromToken: data.fromToken,
-        toToken: data.toToken,
-        amount: data.amount,
-      });
-
-      // 1. Get real swap quote from DEX service
-      const quote = await dexService.getSwapQuote(
-        data.fromToken,
-        data.toToken,
-        parseFloat(data.amount),
-        'ubeswap_celo',
-        'celo'
-      );
-
-      if (!quote) {
-        return res.status(404).json({
-          success: false,
-          error: 'No swap route found - insufficient liquidity',
-        });
-      }
-
-      // 2. Validate slippage tolerance
-      const slippagePercent = parseFloat(data.slippage);
-      const priceImpact = quote.priceImpact;
-      
-      if (priceImpact > slippagePercent) {
-        return res.status(400).json({
-          success: false,
-          error: `Price impact (${priceImpact.toFixed(2)}%) exceeds slippage tolerance (${slippagePercent}%)`,
-        });
-      }
-
-      // 3. Execute real swap on-chain
-      const swapResult = await dexService.executeSwap(
-        data.fromToken,
-        data.toToken,
-        parseFloat(data.amount),
-        slippagePercent,
-        'ubeswap'
-      );
-
-      if (!swapResult.success) {
-        return res.status(400).json({
-          success: false,
-          error: swapResult.error || 'Swap execution failed',
-        });
-      }
-
-      // 4. Record transaction
-      const swapId = `swap_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      
-      try {
-        await db.insert(walletTransactions).values({
-          walletAddress: data.walletId || '',
-          fromUserId: userId,
-          toUserId: userId,
-          type: 'swap',
-          amount: data.amount,
-          currency: data.fromToken,
-          transactionHash: swapResult.transactionHash || '',
-          status: swapResult.success ? 'completed' : 'failed',
-          metadata: {
-            priceImpact: quote.priceImpact,
-            gasUsed: swapResult.gasUsed,
-            dex: quote.dex,
-          },
-        });
-      } catch (dbError) {
-        logger.warn('[YUKI] Failed to record transaction', { error: dbError });
-      }
-
-      return res.json({
-        success: true,
-        data: {
-          swapId,
-          fromToken: data.fromToken,
-          toToken: data.toToken,
-          fromAmount: data.amount,
-          toAmount: swapResult.amountOut?.toString() || quote.estimatedAmountOut.toString(),
-          executionRate: swapResult.actualRate || quote.exchangeRate,
-          priceImpact: quote.priceImpact,
-          gasUsed: swapResult.gasUsed,
-          transactionHash: swapResult.transactionHash,
-          dex: quote.dex,
-        },
-      });
-    } catch (error) {
-      logger.error('[YUKI] Swap failed', { error });
-      
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({
-          success: false,
-          error: 'Invalid request format',
-          details: error.errors,
-        });
-      }
-
-      return res.status(500).json({
-        success: false,
-        error: error instanceof Error ? error.message : 'Internal server error',
-      });
-    }
+  async (_req: Request, res: Response) => {
+    return res.status(501).json({
+      success: false,
+      code: 'NON_CUSTODIAL_FLOW_REQUIRED',
+      error: 'Direct server-signed swaps are disabled. Use /api/v1/yuki/dex/swap/prepare and /confirm.',
+    });
   }
 );
 
@@ -456,6 +354,7 @@ router.post(
 router.post(
   '/flash-loan',
   isAuthenticated,
+  requireSimulationEnabled('Flash loan simulation'),
   advancedModeGuard,
   async (req: Request, res: Response) => {
     try {
@@ -618,32 +517,8 @@ router.post(
         }
       }
 
-      // 6. Record composite transaction
-      const flashLoanId = `flashloan_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-
-      try {
-        await db.insert(walletTransactions).values({
-          walletAddress: data.walletId || '',
-          fromUserId: userId,
-          toUserId: userId,
-          type: 'flash_loan',
-          amount: data.amount,
-          currency: data.token,
-          transactionHash: '',
-          status: 'completed',
-          metadata: {
-            loanAmount,
-            flashFee,
-            executionCost,
-            estimatedProfit,
-            operationCount: data.operations.length,
-            operationTypes: data.operations.map(op => op.type),
-            operationResults,
-          },
-        });
-      } catch (dbError) {
-        logger.warn('[YUKI] Failed to record flash loan transaction', { error: dbError });
-      }
+      // 6. Record composite transaction (skipped: simulated operations must not write real settlement records)
+      const flashLoanId = `sim_flashloan_${Date.now()}`;
 
       return res.json({
         success: true,
@@ -692,6 +567,7 @@ router.post(
 router.post(
   '/move',
   isAuthenticated,
+  requireSimulationEnabled('Simulated asset transfer'),
   async (req: Request, res: Response) => {
     try {
       const userId = (req as any).user?.id;
@@ -766,43 +642,19 @@ router.post(
         reason: 'Assuming wallet balance verified in user session',
       });
 
-      // 4. Execute transfer on-chain (simulate with DEX service for now)
-      const transferId = `transfer_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      // 4. Execute transfer on-chain (local simulation only; never writes real settlement records)
+      const transferId = `sim_transfer_${Date.now()}`;
       
-      // In production, this would call an actual blockchain transfer function
       const transferResult = {
         success: true,
-        transactionHash: `0x${Math.random().toString(16).substr(2)}`,
-        status: 'pending', // Will be confirmed in next block
+        simulated: true,
+        transactionHash: null as string | null,
+        status: 'simulated',
       };
 
-      logger.info('[YUKI] Transfer executed', {
+      logger.info('[YUKI] Simulated transfer executed', {
         transferId,
-        transactionHash: transferResult.transactionHash,
       });
-
-      // 5. Record transaction
-      try {
-        await db.insert(walletTransactions).values({
-          walletAddress: data.walletId || '',
-          fromUserId: userId,
-          toUserId: data.recipient || userId,
-          type: 'transfer',
-          amount: data.amount,
-          currency: data.token,
-          transactionHash: transferResult.transactionHash,
-          status: transferResult.status,
-          metadata: {
-            recipientAddress: data.recipient,
-            chainId: data.chainId,
-            gasUsed: gasEstimate.toString(),
-            gasPrice: gasPriceGwei,
-            gasFee: gasFeeInEther.toFixed(8),
-          },
-        });
-      } catch (dbError) {
-        logger.warn('[YUKI] Failed to record transfer transaction', { error: dbError });
-      }
 
       return res.json({
         success: true,

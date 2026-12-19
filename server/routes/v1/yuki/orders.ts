@@ -205,6 +205,25 @@ async function listAdvancedOrders(userId: string, orderType?: string) {
 async function cancelAdvancedOrder(orderId: string, userId: string) {
   await ensureAdvancedOrdersTable();
 
+  const existing = await pool.query(
+    `SELECT * FROM yuki_advanced_orders WHERE id = $1 AND user_id = $2 LIMIT 1`,
+    [orderId, userId]
+  );
+  if (existing.rows.length === 0) return null;
+
+  const row = existing.rows[0];
+  const meta = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata || {});
+  if (meta.exchangeOrderId && meta.credentialId) {
+    try {
+      const { cexCredentialManager } = await import('../../../services/cexCredentialManager');
+      const client = await cexCredentialManager.getClientForCredential(String(meta.credentialId), userId);
+      await client.cancelOrder(String(meta.exchangeOrderId), row.symbol);
+    } catch (err) {
+      logger.error('[YUKI][ORDERS] Failed to cancel conditional order on exchange', { orderId, error: err });
+      throw new Error(`Failed to cancel order on exchange: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   const result = await pool.query(
     `UPDATE yuki_advanced_orders SET status = 'canceled', updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND user_id = $2 RETURNING *`,
     [orderId, userId]
@@ -267,7 +286,7 @@ async function checkUserExposure(userId: string, symbol: string, orderAmount: nu
 
     // Get user's CEX credentials
     const credResult = await pool.query(
-      `SELECT exchange FROM cex_credentials WHERE user_id = $1 AND is_active = true`,
+      `SELECT id, exchange FROM cex_credentials WHERE user_id = $1 AND is_active = true LIMIT 1`,
       [userId]
     );
 
@@ -280,18 +299,18 @@ async function checkUserExposure(userId: string, symbol: string, orderAmount: nu
       };
     }
 
-    const exchange = credResult.rows[0].exchange;
+    const credentialId = credResult.rows[0].id;
 
-    // Get account balance from CCXT
+    // Get account balance from user-scoped CCXT credential (never global keys)
     let balance = 0;
     try {
       if (ccxtService) {
-        const balances = await ccxtService.getBalances(exchange);
+        const balances = await ccxtService.getBalancesForCredential(credentialId, userId);
         const quoteAsset = symbol.split('/')[1] || 'USDT';
         balance = balances?.[quoteAsset]?.free || 0;
       }
     } catch (error) {
-      logger.warn('[YUKI] Failed to fetch balance', { error });
+      logger.warn('[YUKI] Failed to fetch credential balance', { error });
     }
 
     // Get current symbol exposure
@@ -890,24 +909,38 @@ router.post('/limit', isAuthenticated, async (req: Request, res: Response) => {
     const orderId = `limit_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
     const expiresAt = new Date(Date.now() + data.expiresInDays * 24 * 60 * 60 * 1000);
 
-    // Submit to exchange with retry
-    let exchangeOrderId = null;
-    try {
-      if (ccxtService) {
-        const result = await withRetry(async () => {
-          return await ccxtService.placeLimitOrder(
-            data.exchange,
-            data.symbol,
-            data.side,
-            data.amount,
-            data.price
-          );
-        }, 2);
+    // Resolve user's active credential for this exchange (never fall back to global keys or fake DB-only orders)
+    const credLookup = await pool.query(
+      `SELECT id FROM cex_credentials WHERE user_id = $1 AND LOWER(exchange) = LOWER($2) AND is_active = true LIMIT 1`,
+      [userId, data.exchange]
+    );
+    if (credLookup.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: `No active ${data.exchange} credential found for user`,
+      });
+    }
+    const credentialId = credLookup.rows[0].id as string;
 
-        exchangeOrderId = result?.orderId;
-      }
-    } catch (error) {
-      logger.warn('[YUKI] Failed to submit to exchange, storing locally', { error });
+    // Submit to exchange via per-credential CCXT (no blind retry, no silent fake fallback)
+    const idempotencyKey =
+      (req.headers['idempotency-key'] as string) ||
+      `limit:${userId}:${credentialId}:${data.symbol}:${data.side}:${data.amount}:${data.price}`;
+    const orderPlacement = await ccxtService.placeLimitOrderForCredential(
+      credentialId,
+      userId,
+      data.symbol,
+      data.side,
+      data.amount,
+      data.price,
+      idempotencyKey
+    );
+    const exchangeOrderId = orderPlacement?.orderId;
+    if (!exchangeOrderId) {
+      return res.status(502).json({
+        success: false,
+        error: 'Exchange did not return an order ID',
+      });
     }
 
     // Store in database
@@ -963,13 +996,20 @@ router.post('/stop-loss', isAuthenticated, async (req: Request, res: Response) =
     const userId = (req as any).user?.id;
 
     let status = 'active';
+    let credentialId: string | null = null;
+    let exchangeOrderId: string | null = null;
     if (data.exchange && ccxtService) {
-      try {
-        await ccxtService.placeStopOrder(data.exchange, data.symbol, data.side, data.amount, data.stopPrice, data.type);
-        status = 'placed';
-      } catch (err) {
-        logger.warn('[YUKI][STOP] Failed to place stop order on exchange, storing locally', { error: err });
+      const credLookup = await pool.query(
+        `SELECT id FROM cex_credentials WHERE user_id = $1 AND LOWER(exchange) = LOWER($2) AND is_active = true LIMIT 1`,
+        [userId, data.exchange]
+      );
+      if (credLookup.rows.length === 0) {
+        return res.status(404).json({ success: false, error: `No active ${data.exchange} credential found for user` });
       }
+      credentialId = credLookup.rows[0].id as string;
+      const placed = await ccxtService.placeStopOrder(data.exchange, data.symbol, data.side, data.amount, data.stopPrice, data.type);
+      exchangeOrderId = (placed as any)?.orderId || (placed as any)?.id || null;
+      status = 'placed';
     }
 
     const order = await persistAdvancedOrder({
@@ -982,7 +1022,7 @@ router.post('/stop-loss', isAuthenticated, async (req: Request, res: Response) =
       stopPrice: data.stopPrice,
       price: data.stopPrice,
       status,
-      metadata: { type: data.type }
+      metadata: { type: data.type, credentialId, exchangeOrderId }
     });
 
     return res.json({ success: true, data: order });
@@ -1086,13 +1126,20 @@ router.post('/trailing-stop', isAuthenticated, async (req: Request, res: Respons
     const userId = (req as any).user?.id;
 
     let status = 'active';
+    let credentialId: string | null = null;
+    let exchangeOrderId: string | null = null;
     if (data.exchange && ccxtService) {
-      try {
-        await ccxtService.placeTrailingStopOrder(data.exchange, data.symbol, data.side, data.amount, data.trailPercent, data.trailAmount);
-        status = 'placed';
-      } catch (err) {
-        logger.warn('[YUKI][TRAIL] Failed to place trailing-stop on exchange, storing locally', { error: err });
+      const credLookup = await pool.query(
+        `SELECT id FROM cex_credentials WHERE user_id = $1 AND LOWER(exchange) = LOWER($2) AND is_active = true LIMIT 1`,
+        [userId, data.exchange]
+      );
+      if (credLookup.rows.length === 0) {
+        return res.status(404).json({ success: false, error: `No active ${data.exchange} credential found for user` });
       }
+      credentialId = credLookup.rows[0].id as string;
+      const placed = await ccxtService.placeTrailingStopOrder(data.exchange, data.symbol, data.side, data.amount, data.trailPercent, data.trailAmount);
+      exchangeOrderId = (placed as any)?.orderId || (placed as any)?.id || null;
+      status = 'placed';
     }
 
     const order = await persistAdvancedOrder({
@@ -1105,7 +1152,7 @@ router.post('/trailing-stop', isAuthenticated, async (req: Request, res: Respons
       trailPercent: data.trailPercent ?? null,
       trailAmount: data.trailAmount ?? null,
       status,
-      metadata: {}
+      metadata: { credentialId, exchangeOrderId }
     });
 
     return res.json({ success: true, data: order });
@@ -1151,13 +1198,20 @@ router.post('/take-profit', isAuthenticated, async (req: Request, res: Response)
     const userId = (req as any).user?.id;
 
     let status = 'active';
+    let credentialId: string | null = null;
+    let exchangeOrderId: string | null = null;
     if (data.exchange && ccxtService) {
-      try {
-        await ccxtService.placeTakeProfitOrder(data.exchange, data.symbol, data.side, data.amount, data.takeProfitPrice);
-        status = 'placed';
-      } catch (err) {
-        logger.warn('[YUKI][TP] Failed to place take-profit on exchange, storing locally', { error: err });
+      const credLookup = await pool.query(
+        `SELECT id FROM cex_credentials WHERE user_id = $1 AND LOWER(exchange) = LOWER($2) AND is_active = true LIMIT 1`,
+        [userId, data.exchange]
+      );
+      if (credLookup.rows.length === 0) {
+        return res.status(404).json({ success: false, error: `No active ${data.exchange} credential found for user` });
       }
+      credentialId = credLookup.rows[0].id as string;
+      const placed = await ccxtService.placeTakeProfitOrder(data.exchange, data.symbol, data.side, data.amount, data.takeProfitPrice);
+      exchangeOrderId = (placed as any)?.orderId || (placed as any)?.id || null;
+      status = 'placed';
     }
 
     const order = await persistAdvancedOrder({
@@ -1170,7 +1224,7 @@ router.post('/take-profit', isAuthenticated, async (req: Request, res: Response)
       takeProfitPrice: data.takeProfitPrice,
       price: data.takeProfitPrice,
       status,
-      metadata: {}
+      metadata: { credentialId, exchangeOrderId }
     });
 
     return res.json({ success: true, data: order });

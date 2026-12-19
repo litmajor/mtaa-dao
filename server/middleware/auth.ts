@@ -67,12 +67,22 @@ export const authenticateToken = async (req: Request, res: Response, next: NextF
   }
 
   const userClaims: TokenPayload = payload;
+  const normalizedRoles = userClaims.roles ?? userClaims.role;
+  const daos = Array.isArray(userClaims.daos) ? userClaims.daos : [];
   req.user = {
     id: userClaims.sub,
+    userId: userClaims.sub,
     email: userClaims.email,
     role: userClaims.role,
-    roles: userClaims.roles,
-    daos: userClaims.daos ?? [],
+    roles: normalizedRoles,
+    daos,
+    claims: {
+      sub: userClaims.sub,
+      email: userClaims.email,
+      role: userClaims.role,
+      roles: normalizedRoles,
+      daos,
+    },
   };
 
   next();

@@ -383,7 +383,7 @@ export class ServiceAccountManager {
     }
 
     try {
-      if (priceOracle.isValuationAllowlisted?.(tokenSymbol)) {
+      if (await priceOracle.isValuationAllowlisted?.(tokenSymbol)) {
         const v = await priceOracle.getValuationPrice(tokenSymbol);
         if (!v) return { usd: '0', priced: false };
         const px = v.haircutPriceUsd ?? v.priceUsd;

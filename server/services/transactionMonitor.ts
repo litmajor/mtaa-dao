@@ -234,7 +234,7 @@ export class TransactionMonitor {
         logger.info(`Retrying transaction ${txId} (attempt ${retry.attempt})`);
         
         // Re-trigger monitoring check
-        this.checkPendingTransactions();
+        void this.checkPendingTransactions('interval');
       }
     }
   }

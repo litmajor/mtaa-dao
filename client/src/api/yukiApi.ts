@@ -49,12 +49,45 @@ export async function previewSwap(fromToken: string, toToken: string, amount: nu
   });
 }
 
-export async function executeSwap(fromToken: string, toToken: string, amount: number, minOutput: number) {
-  return authClient.post(`${API_BASE}/yuki/execute/swap`, {
-    fromToken,
-    toToken,
-    amount,
-    minOutput,
+export async function prepareDexSwap(params: {
+  walletId: string;
+  walletAddress: string;
+  chainId?: number;
+  fromAsset: string;
+  toAsset: string;
+  amountIn: string;
+  recipientAddress: string;
+  slippageBps?: number;
+}) {
+  return authClient.post(`${API_BASE}/yuki/dex/swap/prepare`, params);
+}
+
+export async function confirmDexSwap(financialOperationId: string, txHash: string) {
+  return authClient.post(`${API_BASE}/yuki/dex/swap/confirm`, {
+    financialOperationId,
+    txHash,
+  });
+}
+
+export async function executeSwap(
+  fromToken: string,
+  toToken: string,
+  amount: number,
+  _minOutput: number,
+  walletAddress?: string,
+  chainId: number = 42220
+) {
+  if (!walletAddress) {
+    throw new Error('walletAddress is required for non-custodial swap preparation');
+  }
+  return prepareDexSwap({
+    walletId: walletAddress,
+    walletAddress,
+    chainId,
+    fromAsset: fromToken,
+    toAsset: toToken,
+    amountIn: String(amount),
+    recipientAddress: walletAddress,
   });
 }
 

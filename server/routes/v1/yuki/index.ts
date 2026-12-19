@@ -24,6 +24,7 @@
 import { Router } from 'express';
 import executeRouter from './execute';
 import exchangesRouter from './exchange';
+import exchangeAccountsRouter from './exchanges';
 import analyticsRouter from './analytics';
 import routingRouter from './routing';
 import ordersRouter from './orders';
@@ -61,6 +62,7 @@ router.use('/execute', executeRouter);
  * Exchanges (2 endpoints)
  * GET    /v1/yuki/exchanges                 - List available exchanges
  */
+router.use('/exchanges/accounts', exchangeAccountsRouter);
 router.use('/exchanges', exchangesRouter);
 
 /**
