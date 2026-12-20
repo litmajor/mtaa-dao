@@ -284,6 +284,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     error AlreadyInLiveMode();
     error ZeroAmount();
     error ZeroAddress();
+    error InvalidRecipient(); // the treasury itself or its own token: funds sent there cannot be recovered
     error StrategyNotActive();
     error NamesLengthMismatch();
     error DuplicateSigner();
@@ -479,6 +480,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         address proposer
     ) internal returns (uint256 proposalId) {
         if (recipient == address(0)) revert ZeroAddress();
+        if (recipient == address(this) || recipient == address(stablecoin)) revert InvalidRecipient();
         if (amount == 0) revert ZeroAmount();
 
         if (mode == TreasuryMode.LIVE_VAULT) {
