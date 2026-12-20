@@ -40,8 +40,10 @@ const ERC20_TRANSFER_ABI = [
 
 const FACTORY_ABI = [
   'function stablecoin() view returns (address)',
+  'function defaultFastLaneCap() view returns (uint256)',
+  'function defaultFastLaneBps() view returns (uint256)',
   'function deployTreasury(string chamaName, string daoId, address[] signers, string[] signerNames, uint256 requiredSignatures, uint8 daoType) returns (address treasury)',
-  'function deployTreasuryCustom(string chamaName, string daoId, address[] signers, string[] signerNames, uint256 requiredSignatures, uint8 daoType, uint256 smallTransferLimit, uint256 smallTransferDelay, uint256 largeTransferDelay) returns (address treasury)',
+  'function deployTreasuryCustom(string chamaName, string daoId, address[] signers, string[] signerNames, uint256 requiredSignatures, uint8 daoType, uint256 smallTransferLimit, uint256 smallTransferDelay, uint256 largeTransferDelay, uint256 fastLaneCap, uint256 fastLaneBps) returns (address treasury)',
   'event TreasuryDeployed(address indexed treasury, string indexed daoId, string chamaName, address indexed deployer, uint8 daoType, uint256 deploymentFee, uint256 timestamp)'
 ] as const;
 
@@ -119,6 +121,8 @@ export interface TreasuryDeploymentOptions {
   smallTransferLimit?: string | bigint;
   smallTransferDelay?: number;
   largeTransferDelay?: number;
+  fastLaneCap?: string | bigint;
+  fastLaneBps?: number;
 }
 
 export interface ProposeWithdrawalOptions {
@@ -400,7 +404,9 @@ export class TreasuryOnchainService {
       const useCustom =
         deployment.smallTransferLimit !== undefined ||
         deployment.smallTransferDelay !== undefined ||
-        deployment.largeTransferDelay !== undefined;
+        deployment.largeTransferDelay !== undefined ||
+        deployment.fastLaneCap !== undefined ||
+        deployment.fastLaneBps !== undefined;
       // When only the delays are customised, the limit stays at 50 whole tokens of the factory's own asset.
       const defaultSmallLimit = deployment.smallTransferLimit === undefined && useCustom
         ? 50n * 10n ** BigInt(await this.getTokenDecimals(ethers.getAddress(await factory.getFunction('stablecoin')())))
@@ -419,6 +425,8 @@ export class TreasuryOnchainService {
               deployment.smallTransferLimit !== undefined ? BigInt(deployment.smallTransferLimit) : defaultSmallLimit,
               BigInt(deployment.smallTransferDelay ?? 3600),
               BigInt(deployment.largeTransferDelay ?? 86400),
+              deployment.fastLaneCap !== undefined ? BigInt(deployment.fastLaneCap) : await factory.getFunction('defaultFastLaneCap')(),
+              BigInt(deployment.fastLaneBps ?? await factory.getFunction('defaultFastLaneBps')()),
             ],
             `deploy custom treasury for DAO ${daoId}`
           )

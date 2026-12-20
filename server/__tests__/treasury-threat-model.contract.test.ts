@@ -66,7 +66,7 @@ const HOUR = 3600;
 const DAY = 24 * HOUR;
 const E18 = 10n ** 18n;
 // ChamaTreasury enums
-const AdminAction = { ADD_SIGNER: 0, REMOVE_SIGNER: 1, SWAP_SIGNER: 2, SET_THRESHOLD: 3, SET_TIMELOCKS: 4, ACTIVATE_LIVE: 5, SET_PAUSE: 6, SET_APPROVED_MODULE: 7, SET_SUBSCRIPTION: 8 };
+const AdminAction = { ADD_SIGNER: 0, REMOVE_SIGNER: 1, SWAP_SIGNER: 2, SET_THRESHOLD: 3, SET_TIMELOCKS: 4, ACTIVATE_LIVE: 5, SET_PAUSE: 6, SET_APPROVED_MODULE: 7, SET_SUBSCRIPTION: 8, SET_FAST_LANE: 9 };
 const Status = { PENDING: 0, APPROVED: 1, EXECUTED: 2, CANCELLED: 3 };
 const Z = ethers.ZeroAddress;
 
@@ -122,14 +122,20 @@ describe.skipIf(!solc || !ganache)('treasury threat model', () => {
   async function propose(t: ethers.Contract, who: ethers.JsonRpcSigner, amount: bigint, to: number) {
     const c = as(t, who);
     const id = await c.proposeWithdrawal.staticCall(addr[to], amount, 0, 'r', 0, 0);
-    await (await c.proposeWithdrawal(addr[to], amount, 0, 'r', 0, 0)).wait();
+    await (await c.proposeWithdrawal(addr[to], amount, 0, 'r', 0, 0, { gasLimit: 900000 })).wait(); // explicit gas: see treasury-fast-lane test
     return id as bigint;
   }
   async function adminProposal(t: ethers.Contract, who: ethers.JsonRpcSigner, action: number, target = Z, target2 = Z, a = 0n, b = 0n, c = 0n) {
     const k = as(t, who);
     const id = await k.proposeAdmin.staticCall(action, target, target2, a, b, c, '');
-    await (await k.proposeAdmin(action, target, target2, a, b, c, '')).wait();
+    await (await k.proposeAdmin(action, target, target2, a, b, c, '', { gasLimit: 900000 })).wait();
     return id as bigint;
+  }
+  /** Move the chain clock just past a proposal's own timelock, whatever delay the contract chose for it. */
+  async function advanceUntil(t: ethers.Contract, id: bigint) {
+    const due = Number((await t.getProposal(id)).executableAfter);
+    const now = (await provider.getBlock('latest'))!.timestamp;
+    if (due >= now) await advance(due - now + 1);
   }
   /** An admin action passed by the named signers: proposer first, then confirmers, then the timelock. */
   async function passAdmin(t: ethers.Contract, signers: ethers.JsonRpcSigner[], action: number, target = Z, target2 = Z, a = 0n, b = 0n, c = 0n) {
@@ -138,7 +144,7 @@ describe.skipIf(!solc || !ganache)('treasury threat model', () => {
       if ((await t.getProposal(id)).status === BigInt(Status.APPROVED)) break;
       await (await as(t, s).confirmProposal(id)).wait();
     }
-    await advance(Number(await t.largeTransferDelay()) + 1);
+    await advanceUntil(t, id);
     await (await as(t, signers[0]).executeProposal(id)).wait();
     return id;
   }
@@ -298,6 +304,11 @@ describe.skipIf(!solc || !ganache)('treasury threat model', () => {
       const p = await t.getProposal(id);
       const mined = (await provider.getBlock('latest'))!.timestamp; // the proposal's own block
       expect(Number(p.executableAfter) - mined).toBe(HOUR); // nothing slower than one hour remains
+      // ...but getting there was public for at least the security delay, not one hour.
+      const loosen = await adminProposal(t, A(), AdminAction.SET_TIMELOCKS, Z, Z, big, BigInt(HOUR), BigInt(HOUR));
+      const lp = await t.getProposal(loosen);
+      const lmined = (await provider.getBlock('latest'))!.timestamp;
+      expect(Number(lp.executableAfter) - lmined).toBeGreaterThanOrEqual(3 * DAY);
     });
   });
 
