@@ -5,6 +5,7 @@ import "./ChamaTreasury.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import "@openzeppelin/contracts/proxy/Clones.sol";
 
 /**
@@ -40,7 +41,7 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
     }
 
     struct FeeTier {
-        uint256 fee;        // in stablecoin units (18 decimals). 0 = free
+        uint256 fee;        // in the stablecoin's own units (not always 18 decimals). 0 = free
         bool active;
     }
 
@@ -66,7 +67,7 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
     address[] public deployedTreasuries;
     mapping(address => address[]) public treasuriesByDeployer;
 
-    uint256 public defaultSmallTransferLimit;   // 50 cUSD default
+    uint256 public defaultSmallTransferLimit;   // 50 whole tokens by default, in the asset's own units
     uint256 public defaultSmallTransferDelay;   // 1 hour
     uint256 public defaultLargeTransferDelay;   // 24 hours
 
@@ -131,7 +132,8 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         treasuryImplementation = _treasuryImplementation;
         authorizedDeployers[msg.sender] = true;
 
-        defaultSmallTransferLimit = 50 * 1e18; // 50 cUSD
+        // 50 whole tokens in the asset's own units (the Mento dollar has 18 decimals, USDC and USDT have 6).
+        defaultSmallTransferLimit = 50 * (10 ** uint256(IERC20Metadata(_stablecoin).decimals()));
         defaultSmallTransferDelay = 1 hours;
         defaultLargeTransferDelay = 24 hours;
 

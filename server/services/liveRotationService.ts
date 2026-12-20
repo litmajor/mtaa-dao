@@ -8,6 +8,7 @@
  *   sync(daoId)        index new module events (safe blocks only) and apply their effects; safe to repeat
  *   prepare(...)       an unsigned module call for the caller's own wallet, after checking it on chain
  */
+import { verifiedDecimals } from './assetRegistry';
 import { ethers } from 'ethers';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../db';
@@ -87,6 +88,8 @@ export interface RotationChain {
   moduleApproved(treasury: string, module: string): Promise<boolean>;
   treasuryMode(treasury: string): Promise<string>;
   depositFeeBps(treasury: string): Promise<number>;
+  /** Decimals of the token this treasury holds (6 for USDC and USDT, 18 for the Mento dollar). */
+  decimals(treasury: string): Promise<number>;
   encode(fn: string, args: unknown[]): string;
 }
 
@@ -112,6 +115,7 @@ export function createEthersRotationChain(): RotationChain {
     'function mode() view returns (uint8)',
     'function approvedProposers(address) view returns (bool)',
     'function registry() view returns (address)',
+    'function stablecoin() view returns (address)',
   ], p());
   return {
     async chainId() { return Number((await p().getNetwork()).chainId); },
@@ -159,6 +163,11 @@ export function createEthersRotationChain(): RotationChain {
         return Number(await r.getFunction('feeBps')());
       } catch { return 0; }
     },
+    async decimals(treasury) {
+      const token = await tre(treasury).getFunction('stablecoin')();
+      const raw = await new ethers.Contract(token, ['function decimals() view returns (uint8)'], p()).getFunction('decimals')();
+      return verifiedDecimals(token, Number(raw));
+    },
     encode(fn, args) { return iface.encodeFunctionData(fn, args); },
   };
 }
@@ -190,7 +199,8 @@ export interface RotationPlan {
   treasury: string;
   module: string;
   order: Array<{ userId: string; name: string; address: string; skipped: boolean }>;
-  contribution: string; // stablecoin units, net of the deposit fee
+  decimals: number;
+  contribution: string; // whole tokens, net of the deposit fee
   depositNeeded: string; // what a member must deposit so that the net credit covers one contribution
   minimumBps: number;
   cycleSeconds: number;
@@ -231,7 +241,10 @@ export async function planRotation(
   if (ordered.length < 2) problems.push('At least two members with verified wallets are needed.');
   if (ordered.length > 50) problems.push('A live rotation supports at most 50 members.');
 
-  const contribution = opts.contribution && /^\d{1,18}(\.\d{1,18})?$/.test(opts.contribution) ? ethers.parseUnits(opts.contribution, 18) : 0n;
+  const decimals = await chain.decimals(dep.address);
+  const amountPattern = new RegExp(`^\\d{1,18}(\\.\\d{1,${Math.max(decimals, 1)}})?$`);
+  if (opts.contribution && !amountPattern.test(opts.contribution)) problems.push(`The contribution can have at most ${decimals} decimal places.`);
+  const contribution = opts.contribution && amountPattern.test(opts.contribution) ? ethers.parseUnits(opts.contribution, decimals) : 0n;
   if (contribution <= 0n) problems.push('Set the contribution per member per cycle.');
   const minimumBps = opts.minimumBps ?? DEFAULT_MINIMUM_BPS;
   if (!Number.isInteger(minimumBps) || minimumBps < 5000 || minimumBps > 10000) problems.push('Minimum participation must be between 50% and 100%.');
@@ -241,7 +254,7 @@ export async function planRotation(
   const ok = problems.length === 0;
   return {
     treasury: dep.address, module, order: ordered,
-    contribution: ethers.formatUnits(contribution, 18), depositNeeded: ethers.formatUnits(depositNeeded, 18),
+    contribution: ethers.formatUnits(contribution, decimals), depositNeeded: ethers.formatUnits(depositNeeded, decimals), decimals,
     minimumBps, cycleSeconds: seconds ?? 0, problems,
     setup: ok ? { order: ordered.map((o) => o.address), contribution: contribution.toString(), minimumBps, cycleSeconds: seconds, startAt: opts.startAt ?? 0 } : null,
   };
@@ -254,6 +267,7 @@ export async function rotationState(daoId: string, viewerUserId: string | null, 
   const dep = await deploymentFor(daoId);
   const module = moduleAddress();
   const r = await chain.rotation(module, dep.address);
+  const decimals = await chain.decimals(dep.address);
   const base = { treasury: dep.address, module, rotation: null as null | Record<string, unknown> };
   if (r.members === 0) return base;
   const order = await chain.order(module, dep.address);
@@ -270,11 +284,11 @@ export async function rotationState(daoId: string, viewerUserId: string | null, 
   return {
     ...base,
     rotation: {
-      active: r.active, completed: r.completed, members: r.members, contribution: ethers.formatUnits(r.contribution, 18),
+      active: r.active, completed: r.completed, members: r.members, contribution: ethers.formatUnits(r.contribution, decimals),
       minimumBps: r.minimumBps, cycleSeconds: r.cycleSeconds, startedAt: r.startedAt, currentCycle: cycle,
-      cycle: { recipient, recipientUserId: recipient ? await walletOwner(daoId, recipient) : null, pool: ethers.formatUnits(cv.pool, 18), paid: cv.paid, closed: cv.closed, distributed: cv.distributed, payoutRequested: cv.payoutProposal > 0n, onchainProposalId: cv.payoutProposal > 0n ? (cv.payoutProposal - 1n).toString() : null, endsAt: cycleEnd },
+      cycle: { recipient, recipientUserId: recipient ? await walletOwner(daoId, recipient) : null, pool: ethers.formatUnits(cv.pool, decimals), paid: cv.paid, closed: cv.closed, distributed: cv.distributed, payoutRequested: cv.payoutProposal > 0n, onchainProposalId: cv.payoutProposal > 0n ? (cv.payoutProposal - 1n).toString() : null, endsAt: cycleEnd },
       order: people,
-      viewer: mine ? { position: myPosition >= 0 ? myPosition + 1 : null, paidThisCycle: mePaid, creditAvailable: myCredit !== null ? ethers.formatUnits(myCredit, 18) : null } : null,
+      viewer: mine ? { position: myPosition >= 0 ? myPosition + 1 : null, paidThisCycle: mePaid, creditAvailable: myCredit !== null ? ethers.formatUnits(myCredit, decimals) : null } : null,
     },
   };
 }
@@ -333,6 +347,7 @@ export async function syncLiveRotation(daoId: string, chain: RotationChain = cre
   const safe = head - ROTATION_CONFIRMATIONS;
   const from = cursor ? cursor.lastBlock + 1 : 0;
   const events = await chain.events(module, dep.address, from, safe);
+  const decimals = await chain.decimals(dep.address);
 
   let applied = 0;
   for (const ev of events) {
@@ -342,7 +357,7 @@ export async function syncLiveRotation(daoId: string, chain: RotationChain = cre
     const cycle = ev.args.cycle !== undefined ? Number(ev.args.cycle) : null;
     const inserted = await db.insert(rotationLiveEvents).values({
       daoId, treasuryAddress: dep.address.toLowerCase(), chainId, eventName: ev.name, cycle, memberWallet: wallet ? ethers.getAddress(wallet) : null, userId,
-      amount: amountRaw ? ethers.formatUnits(amountRaw, 18) : null, txHash: ev.txHash.toLowerCase(), logIndex: ev.logIndex, blockNumber: ev.blockNumber, data: ev.args as any,
+      amount: amountRaw ? ethers.formatUnits(amountRaw, decimals) : null, txHash: ev.txHash.toLowerCase(), logIndex: ev.logIndex, blockNumber: ev.blockNumber, data: ev.args as any,
     }).onConflictDoNothing().returning({ id: rotationLiveEvents.id });
     if (!inserted.length) continue; // already applied
     applied++;

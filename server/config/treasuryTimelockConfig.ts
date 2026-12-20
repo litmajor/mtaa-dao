@@ -171,8 +171,14 @@ export async function resolveChamaTimelockConfig(
     daoType?: string;
     kesPerUsd?: number;
     allowLiveFx?: boolean;
+    /** Decimals of the treasury's settlement token: 18 for the Mento dollar, 6 for USDC and USDT. */
+    decimals?: number;
   } = {}
 ): Promise<ResolvedChamaTimelockConfig> {
+  const decimals = options.decimals ?? 18;
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new TimelockConfigValidationError('decimals must be an integer between 0 and 18');
+  }
   const presetKey = normalizePresetKey(input.preset || options.daoType);
   const presetCfg = DAO_TIMELOCK_PRESETS[presetKey];
 
@@ -321,7 +327,7 @@ export async function resolveChamaTimelockConfig(
     limitKes = kesPerUsd ? Number((limitCusd * kesPerUsd).toFixed(2)) : null;
   }
 
-  const smallTransferLimitWei = ethers.parseUnits(limitCusd.toFixed(6), 18).toString();
+  const smallTransferLimitWei = ethers.parseUnits(limitCusd.toFixed(Math.min(6, decimals)), decimals).toString();
 
   return {
     preset: presetKey,

@@ -6,11 +6,48 @@ import { eq, and } from 'drizzle-orm';
 import { pendingActionService } from './pendingActionService';
 import { logger } from '../utils/logger';
 
+/**
+ * Action types that move treasury money. An agent-prepared action never executes these:
+ * spending needs the DAO's own authorization path (withdrawal proposal, signers and
+ * timelock), and a pending-action token plus membership is not that.
+ */
+const MONEY_MOVING_ACTIONS = new Set(['withdraw', 'open_withdrawal']);
+
+export class KwetuActionError extends Error {
+  constructor(public code: string, message: string) {
+    super(message);
+    this.name = 'KwetuActionError';
+  }
+}
+
+function assertMayExecute(pending: { userId: string; daoId?: string | null; actionType: string }, executingUserId: string) {
+  // The token belongs to the user it was prepared for.
+  if (!pending.userId || pending.userId !== executingUserId) {
+    throw new KwetuActionError('NOT_ACTION_OWNER', 'This pending action was not prepared for you');
+  }
+  // Every action is scoped to a DAO; without one there is nothing to authorize against.
+  if (!pending.daoId) {
+    throw new KwetuActionError('DAO_REQUIRED', 'Pending action has no DAO to authorize against');
+  }
+  if (MONEY_MOVING_ACTIONS.has(pending.actionType)) {
+    throw new KwetuActionError(
+      'AGENT_EXECUTION_NOT_AUTHORIZED',
+      'Agents prepare treasury withdrawals but cannot execute them. Submit a withdrawal proposal through the DAO treasury.'
+    );
+  }
+}
+
 class KwetuService {
   async safeExecuteAction(pendingActionToken: string, executingUserId: string) {
-    // Consume pending action
+    // Check before consuming, so a refused action does not burn the token.
+    const preview = await pendingActionService.getPendingAction(pendingActionToken);
+    if (!preview) throw new Error('Pending action not found or expired');
+    assertMayExecute(preview, executingUserId);
+
+    // Consume pending action (atomic claim), then check again on what was actually claimed.
     const pending = await pendingActionService.consumePendingAction(pendingActionToken);
     if (!pending) throw new Error('Pending action not found or expired');
+    assertMayExecute(pending, executingUserId);
 
     // Enforce creator binding: only the user for whom the action was created may confirm it
     if (!pending.userId || pending.userId !== executingUserId) {
@@ -49,7 +86,8 @@ class KwetuService {
           break;
         case 'open_withdrawal':
         case 'withdraw':
-          throw new Error(
+          throw new KwetuActionError(
+            'AGENT_EXECUTION_NOT_AUTHORIZED',
             'Direct agent-initiated treasury execution is disabled. Use governance proposals and multisig approval under /api/v1/daos/:daoId/treasury/multisig.'
           );
         default:

@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { findAssetByAddress } from './assetRegistry';
 import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
@@ -31,6 +32,8 @@ export interface ExpectedSigner {
 }
 
 export interface PostDeployConfig {
+  /** The settlement asset this treasury must hold, chosen at creation and checked on the contract. */
+  asset?: { symbol: string; address: string; decimals: number } | null;
   multiAssetVaultAddress?: string | null;
   loanFacility?: { initialFunding: number } | null;
   rewards?: { managerAddress: string; initialFunding: number } | null;
@@ -55,6 +58,8 @@ export interface TreasuryConfigRead {
   smallTransferLimit?: string;
   smallTransferDelay?: number;
   largeTransferDelay?: number;
+  stablecoin?: string;
+  stablecoinDecimals?: number;
 }
 
 export type TxState =
@@ -94,6 +99,7 @@ export interface ReadBackExpectation {
   smallTransferLimit?: string;
   smallTransferDelay?: number;
   largeTransferDelay?: number;
+  asset?: { address: string; decimals: number };
 }
 
 export interface ReadBackResult {
@@ -149,6 +155,13 @@ export async function verifyTreasuryReadBack(
   if (config.mode !== LEDGER_ONLY_MODE) {
     mismatches.push(`mode ${config.mode} is not LEDGER_ONLY: a new treasury must not start live`);
   }
+  if (expected.asset) {
+    if (!config.stablecoin || config.stablecoin.toLowerCase() !== expected.asset.address.toLowerCase()) {
+      mismatches.push(`treasury asset ${config.stablecoin ?? 'unreadable'} is not the chosen asset ${expected.asset.address}`);
+    } else if (config.stablecoinDecimals !== expected.asset.decimals) {
+      mismatches.push(`asset decimals on chain ${config.stablecoinDecimals ?? 'unreadable'} do not match expected ${expected.asset.decimals}`);
+    }
+  }
   if (
     expected.smallTransferLimit !== undefined &&
     config.smallTransferLimit !== undefined &&
@@ -192,6 +205,7 @@ const TREASURY_READ_ABI = [
   'function smallTransferLimit() view returns (uint256)',
   'function smallTransferDelay() view returns (uint256)',
   'function largeTransferDelay() view returns (uint256)',
+  'function stablecoin() view returns (address)',
 ];
 
 export function createEthersTreasuryChain(): TreasuryChain {
@@ -212,7 +226,7 @@ export function createEthersTreasuryChain(): TreasuryChain {
     getCode: (address) => getProvider().getCode(address),
     async readConfig(address) {
       const c = new ethers.Contract(address, TREASURY_READ_ABI, getProvider());
-      const [signers, required, mode, version, smallLimit, smallDelay, largeDelay] = await Promise.all([
+      const [signers, required, mode, version, smallLimit, smallDelay, largeDelay, token] = await Promise.all([
         c.getFunction('getSigners')(),
         c.getFunction('requiredSignatures')(),
         c.getFunction('mode')(),
@@ -220,8 +234,16 @@ export function createEthersTreasuryChain(): TreasuryChain {
         c.getFunction('smallTransferLimit')().catch(() => undefined),
         c.getFunction('smallTransferDelay')().catch(() => undefined),
         c.getFunction('largeTransferDelay')().catch(() => undefined),
+        c.getFunction('stablecoin')().catch(() => undefined),
       ]);
+      let stablecoinDecimals: number | undefined;
+      if (token) {
+        stablecoinDecimals = Number(await new ethers.Contract(token, ['function decimals() view returns (uint8)'], getProvider()).getFunction('decimals')().catch(() => NaN));
+        if (!Number.isInteger(stablecoinDecimals)) stablecoinDecimals = undefined;
+      }
       return {
+        stablecoin: token ? ethers.getAddress(token) : undefined,
+        stablecoinDecimals,
         version: Number(version),
         signers: (signers as string[]).map((s) => ethers.getAddress(s)),
         requiredSignatures: Number(required),
@@ -337,6 +359,7 @@ export async function runDeployment(
       chainId: row.chainId,
       signers: signers.map((s) => s.address),
       threshold,
+      ...((row.postDeployConfig as PostDeployConfig | null)?.asset ? { asset: (row.postDeployConfig as PostDeployConfig).asset! } : {}),
       ...(timelockConfig ? {
         smallTransferLimit: timelockConfig.smallTransferLimitWei,
         smallTransferDelay: timelockConfig.smallTransferDelaySeconds,
@@ -545,12 +568,17 @@ async function runPostDeploy(daoId: string, treasuryAddress: string): Promise<vo
   }
 
   const stablecoinAddr = process.env.STABLECOIN_ADDRESS || null;
-  if (config.loanFacility) {
+  // Funding amounts are in the asset's own units. If the asset is unknown, skip rather than guess 18 decimals.
+  const fundingDecimals = config.asset?.decimals ?? (stablecoinAddr ? findAssetByAddress(stablecoinAddr)?.decimals : undefined) ?? null;
+  if (config.loanFacility && fundingDecimals === null) {
+    logger.warn('Cannot fund the LoanFacility: the treasury asset and its decimals are unknown');
+  }
+  if (config.loanFacility && fundingDecimals !== null) {
     if (!stablecoinAddr) {
       logger.warn('STABLECOIN_ADDRESS not configured; skipping LoanFacility deploy');
     } else {
       try {
-        const fundingAtomic = BigInt(Math.round(config.loanFacility.initialFunding * 1e18));
+        const fundingAtomic = ethers.parseUnits(String(config.loanFacility.initialFunding), fundingDecimals);
         const result = await getChamaTreasuryDeployer().deployLoanFacility({
           chamaName: dao?.name ?? daoId,
           daoId,
@@ -578,6 +606,7 @@ async function runPostDeploy(daoId: string, treasuryAddress: string): Promise<vo
 
   if (config.rewards && config.rewards.initialFunding > 0) {
     try {
+      if (fundingDecimals === null) throw new Error('Treasury asset decimals are unknown; not guessing 18');
       if (!rpcUrl || !pk) throw new Error('Missing PLATFORM_PRIVATE_KEY or RPC URL');
       const provider = new ethers.JsonRpcProvider(rpcUrl);
       const wallet = createWalletIfValid(pk, provider);
@@ -587,7 +616,7 @@ async function runPostDeploy(daoId: string, treasuryAddress: string): Promise<vo
         ['function pullRewardsFrom(address from, uint256 amount) external'],
         wallet
       );
-      const tx = await contract.pullRewardsFrom(treasuryAddress, ethers.parseUnits(String(config.rewards.initialFunding), 18));
+      const tx = await contract.pullRewardsFrom(treasuryAddress, ethers.parseUnits(String(config.rewards.initialFunding), fundingDecimals));
       await tx.wait();
       logger.info('pullRewardsFrom executed');
     } catch (err: any) {

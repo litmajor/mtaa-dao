@@ -60,6 +60,8 @@ class PendingActionService {
           { keys: [key], arguments: [] }
         );
       } else {
+        const claimed = await redis.setnx(`${this.prefix}claim:${token}`, '1', 120);
+        if (!claimed) return null;
         raw = await redis.get(key);
         if (raw) {
           await redis.del(key);

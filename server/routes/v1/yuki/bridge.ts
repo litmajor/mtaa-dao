@@ -16,6 +16,7 @@
 
 import crypto from 'crypto';
 import { Router } from 'express';
+import { serverWalletExecutionGate } from '../../../middleware/serverWalletExecution';
 import type { Request, Response } from 'express';
 import { computeIntentDigest } from '../../../services/execution/executionIntent';
 import {
@@ -326,6 +327,7 @@ router.get('/swap/quote', isAuthenticated, quoteLimiter, asyncHandler(async (req
 router.post(
   '/swap',
   isAuthenticated,
+  serverWalletExecutionGate,
   advancedModeGuard,
   swapLimiter,
   asyncHandler(async (req: Request, res: Response) => {
@@ -590,6 +592,7 @@ router.post(
 router.post(
   '/transfer',
   isAuthenticated,
+  serverWalletExecutionGate,
   advancedModeGuard,
   requirePINVerification,
   checkAmountThreshold('5000'),

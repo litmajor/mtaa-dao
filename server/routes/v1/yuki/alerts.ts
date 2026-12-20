@@ -97,7 +97,6 @@ router.get('/', async (req: Request, res: Response) => {
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
       createdBy: r.user_id,
     }));
-
     res.json(ApiResponse.success(list).addMeta({ total: list.length, timestamp: Date.now() }));
   } catch (error) {
     logger.error('[YUKI][ALERTS] Failed to list alerts', { error });
@@ -176,7 +175,6 @@ router.delete('/:id', async (req: Request, res: Response) => {
     if (deleted.rows.length === 0) {
       return res.status(404).json(ApiResponse.error('Alert not found'));
     }
-
     res.json(ApiResponse.success({ id }).addMeta({ deleted: true }));
   } catch (error) {
     logger.error('[YUKI][ALERTS] Failed to delete alert', { error });

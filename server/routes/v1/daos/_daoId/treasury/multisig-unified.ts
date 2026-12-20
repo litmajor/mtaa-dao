@@ -171,7 +171,8 @@ function asRecord(value: unknown): Record<string, unknown> {
 function matchesProposalRecord(
   approval: typeof treasuryMultisigTransactions.$inferSelect,
   metadata: Record<string, unknown>,
-  proposal: Awaited<ReturnType<typeof treasuryOnchainService.getProposalState>>
+  proposal: Awaited<ReturnType<typeof treasuryOnchainService.getProposalState>>,
+  decimals: number
 ): boolean {
   const proposedBy = metadata.proposedByAddress ?? metadata.proposerAddress;
   if (typeof proposedBy !== 'string' || proposal.proposedBy.toLowerCase() !== proposedBy.toLowerCase()) {
@@ -188,7 +189,7 @@ function matchesProposalRecord(
   return proposal.proposalType === 0 &&
     typeof recipient === 'string' &&
     proposal.recipient.toLowerCase() === recipient.toLowerCase() &&
-    BigInt(proposal.amount) === BigInt(TreasuryOnchainService.parseAmount(approval.amount, 18)) &&
+    BigInt(proposal.amount) === BigInt(TreasuryOnchainService.parseAmount(approval.amount, decimals)) &&
     proposal.reason === approval.purpose;
 }
 
@@ -484,7 +485,7 @@ router.get(
         treasuryOnchainService.getNetworkInfo(),
       ]);
       const smallLimitCusd = runtimeConfig.smallTransferLimit !== null
-        ? Number(ethers.formatUnits(runtimeConfig.smallTransferLimit, 18))
+        ? Number(ethers.formatUnits(runtimeConfig.smallTransferLimit, runtimeConfig.stablecoinDecimals))
         : null;
       const config = {
         configured: true,
@@ -539,7 +540,7 @@ router.get(
         currentOnchain = {
           smallTransferLimitWei: runtime.smallTransferLimit,
           smallTransferLimitCusd: runtime.smallTransferLimit !== null
-            ? Number(ethers.formatUnits(runtime.smallTransferLimit, 18))
+            ? Number(ethers.formatUnits(runtime.smallTransferLimit, runtime.stablecoinDecimals))
             : null,
           smallTransferDelaySeconds: runtime.smallTransferDelay,
           largeTransferDelaySeconds: runtime.largeTransferDelay,
@@ -592,7 +593,7 @@ router.post(
       let fallbackPotCusd: number | undefined;
       if (body.smallTransferMode === 'percent_of_target' && !body.targetAmountCusd && !body.targetAmountKes && !body.currentPotCusd) {
         const rawBal = await treasuryOnchainService.getTreasuryStablecoinBalance(dao.chamaTreasuryAddress).catch(() => '0');
-        const onchainBalCusd = Number(ethers.formatUnits(rawBal, 18));
+        const onchainBalCusd = Number(ethers.formatUnits(rawBal, await treasuryOnchainService.getTreasuryDecimals(dao.chamaTreasuryAddress)));
         const dbBalCusd = Number(dao.treasuryBalance || 0);
         fallbackPotCusd = onchainBalCusd > 0 ? onchainBalCusd : dbBalCusd > 0 ? dbBalCusd : undefined;
       }
@@ -1055,7 +1056,7 @@ router.get(
         .limit(1);
       if (wallet) {
         const proposal = await treasuryOnchainService.getProposalState(wallet.contractAddress, String(onChainProposalId));
-        if (!matchesProposalRecord(approval, metadata, proposal)) {
+        if (!matchesProposalRecord(approval, metadata, proposal, await treasuryOnchainService.getTreasuryDecimals(wallet.contractAddress))) {
           return res.status(409).json({ success: false, error: 'On-chain proposal does not match this record' });
         }
         currentSignatures = Number(proposal.confirmations);
@@ -1133,7 +1134,7 @@ router.post(
         wallet.contractAddress,
         String(onChainProposalId)
       );
-      if (!matchesProposalRecord(approval, metadata, proposal)) {
+      if (!matchesProposalRecord(approval, metadata, proposal, await treasuryOnchainService.getTreasuryDecimals(wallet.contractAddress))) {
         return res.status(409).json({ success: false, error: 'On-chain proposal does not match this record' });
       }
 
@@ -1411,7 +1412,7 @@ router.post(
         wallet.contractAddress,
         String(onChainProposalId)
       );
-      if (!matchesProposalRecord(approval, metadata, proposalState)) {
+      if (!matchesProposalRecord(approval, metadata, proposalState, await treasuryOnchainService.getTreasuryDecimals(wallet.contractAddress))) {
         return res.status(409).json({ success: false, error: 'On-chain proposal does not match this record' });
       }
       if (proposalState.status !== 0 && proposalState.status !== 1) {
@@ -1611,7 +1612,7 @@ router.post(
             ...asRecord(metadata.timelockConfig),
             smallTransferLimitWei: updatedRuntime.smallTransferLimit,
             smallTransferLimitCusd: updatedRuntime.smallTransferLimit !== null
-              ? Number(ethers.formatUnits(updatedRuntime.smallTransferLimit, 18))
+              ? Number(ethers.formatUnits(updatedRuntime.smallTransferLimit, updatedRuntime.stablecoinDecimals))
               : asRecord(metadata.timelockConfig).smallTransferLimitCusd,
             smallTransferDelaySeconds: updatedRuntime.smallTransferDelay,
             largeTransferDelaySeconds: updatedRuntime.largeTransferDelay,

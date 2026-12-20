@@ -13,6 +13,34 @@ import { gatewayAggregator, type TreasuryProfile } from '../../services/gatewayA
 import { tokenRegistry } from '../../services/tokenRegistry';
 import type { AssetStateSnapshot } from '../../types/assetGraph';
 import { getMarketSnapshot } from '../nuru/market_integration';
+import { ethers } from 'ethers';
+
+/** What the monitor needs from a chain. Injectable so settlement checks are testable. */
+export interface ReceiptSource {
+  getReceipt(txHash: string): Promise<{
+    status: number | null;
+    blockNumber: number;
+    logs: Array<{ address: string; topics: readonly string[]; data: string }>;
+  } | null>;
+  getBlockNumber(): Promise<number>;
+}
+
+export type MonitorStatus = 'pending' | 'completed' | 'anomaly' | 'failed' | 'unverified';
+
+const ERC20_TRANSFER_TOPIC = ethers.id('Transfer(address,address,uint256)');
+
+function defaultReceiptSource(): ReceiptSource | undefined {
+  const url = process.env.CELO_RPC_URL ?? process.env.CELO_ALFAJORES_RPC_URL;
+  if (!url) return undefined;
+  const provider = new ethers.JsonRpcProvider(url);
+  return {
+    getReceipt: async (h) => {
+      const r = await provider.getTransactionReceipt(h);
+      return r ? { status: r.status, blockNumber: r.blockNumber, logs: r.logs.map((l) => ({ address: l.address, topics: l.topics, data: l.data })) } : null;
+    },
+    getBlockNumber: () => provider.getBlockNumber(),
+  };
+}
 
 export interface ExecutionPlan {
   transactionId: string;
@@ -343,6 +371,14 @@ export class TreasuryExecutionRouter {
  */
 export class TreasuryOperationExecutor {
   private executionLog: Map<string, ExecutionPlan> = new Map();
+  private txHashes: Map<string, string> = new Map();
+  private receipts?: ReceiptSource;
+  private minConfirmations: number;
+
+  constructor(options: { receipts?: ReceiptSource; minConfirmations?: number } = {}) {
+    this.receipts = options.receipts;
+    this.minConfirmations = options.minConfirmations ?? Number(process.env.EXECUTION_CONFIRMATIONS ?? 3);
+  }
 
   /**
    * Execute a planned transaction
@@ -381,6 +417,9 @@ export class TreasuryOperationExecutor {
         plan.selectedVenue
       );
 
+      // Remember the hash so monitoring can verify the real receipt later.
+      if (result.transactionHash) this.txHashes.set(plan.transactionId, result.transactionHash);
+
       return {
         success: result.success,
         txHash: result.transactionHash,
@@ -396,42 +435,86 @@ export class TreasuryOperationExecutor {
   }
 
   /**
-   * Monitor execution and detect anomalies
+   * Verify an execution against the chain. Nothing here is simulated:
+   *  - no recorded transaction hash, no receipt, or too few confirmations → pending
+   *  - reverted transaction → failed
+   *  - confirmed → the ERC-20 Transfer logs to the recipient are summed and compared
+   *    with the expected output (completed or anomaly)
+   *  - confirmed but the output token cannot be resolved → unverified (never "completed")
+   * If no chain source is configured the answer is always pending.
    */
   async monitorExecution(
     transactionId: string,
     expectedOutput: string,
     tolerancePercent: number = 5
   ): Promise<{
-    status: 'pending' | 'completed' | 'anomaly';
+    status: MonitorStatus;
     message: string;
     actualOutput?: string;
+    txHash?: string;
+    confirmations?: number;
   }> {
     const plan = this.executionLog.get(transactionId);
     if (!plan) {
       return { status: 'pending', message: `No execution record for ${transactionId}` };
     }
+    const txHash = this.txHashes.get(transactionId);
+    if (!txHash) {
+      return { status: 'pending', message: 'No transaction hash recorded; settlement cannot be verified' };
+    }
+    const source = this.receipts ?? defaultReceiptSource();
+    if (!source) {
+      return { status: 'pending', txHash, message: 'No chain connection configured; settlement cannot be verified' };
+    }
 
-    // Fetch actual execution result
     try {
-      // Real implementation would query blockchain
-      const tolerance = (parseFloat(expectedOutput) * tolerancePercent) / 100;
-      const expected = parseFloat(expectedOutput);
-
-      // Simulate check
-      if (Math.random() > 0.95) {
+      const receipt = await source.getReceipt(txHash);
+      if (!receipt) {
+        return { status: 'pending', txHash, message: 'Transaction not yet included in a block' };
+      }
+      if (receipt.status !== 1) {
+        return { status: 'failed', txHash, message: 'Transaction reverted on chain' };
+      }
+      const head = await source.getBlockNumber();
+      const confirmations = Math.max(0, head - receipt.blockNumber + 1);
+      if (confirmations < this.minConfirmations) {
         return {
-          status: 'anomaly',
-          message: `Execution anomaly: Expected ≈${expected}, got significantly different output`,
-          actualOutput: (expected * 0.8).toString(), // Example
+          status: 'pending', txHash, confirmations,
+          message: `Included with ${confirmations}/${this.minConfirmations} confirmations`,
         };
       }
 
-      return { status: 'completed', message: 'Execution completed normally', actualOutput: expectedOutput };
+      const token = tokenRegistry.filterTokens({ chain: 'celo', symbol: plan.toAsset.toUpperCase() })[0];
+      if (!token) {
+        return { status: 'unverified', txHash, confirmations, message: `Confirmed, but ${plan.toAsset} is not in the token registry so the output was not checked` };
+      }
+
+      const recipient = plan.recipient.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+      let received = 0n;
+      for (const log of receipt.logs) {
+        if (log.address.toLowerCase() !== token.address.toLowerCase()) continue;
+        if (log.topics[0] !== ERC20_TRANSFER_TOPIC || log.topics.length < 3) continue;
+        if (log.topics[2].toLowerCase().replace(/^0x/, '') !== recipient) continue;
+        received += BigInt(log.data);
+      }
+
+      const actual = Number(ethers.formatUnits(received, token.decimals));
+      const expected = parseFloat(expectedOutput);
+      if (!Number.isFinite(expected) || expected <= 0) {
+        return { status: 'unverified', txHash, confirmations, actualOutput: String(actual), message: 'Confirmed, but the expected output is not a positive number' };
+      }
+      const deviationPct = (Math.abs(actual - expected) / expected) * 100;
+      if (deviationPct > tolerancePercent) {
+        return {
+          status: 'anomaly', txHash, confirmations, actualOutput: String(actual),
+          message: `Execution anomaly: expected ≈${expected}, received ${actual} (${deviationPct.toFixed(2)}% off)`,
+        };
+      }
+      return { status: 'completed', txHash, confirmations, actualOutput: String(actual), message: 'Execution confirmed on chain' };
     } catch (error) {
       return {
-        status: 'pending',
-        message: `Monitoring in progress...`,
+        status: 'pending', txHash,
+        message: `Chain check failed, will retry: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
   }
