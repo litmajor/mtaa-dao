@@ -42,6 +42,9 @@ import intelligenceRouter from './intelligence';
 import alertsRouter from './alerts';
 import watchlistRouter from './watchlist';
 import indicatorsRouter from './indicators';
+import telegramRouter from './telegram';
+import rampsRouter from './ramps';
+import lendingRouter from './lending';
 
 const router = Router();
 
@@ -213,5 +216,23 @@ router.use('/indicators', indicatorsRouter);
  * GET/POST/DELETE /v1/yuki/watchlist
  */
 router.use('/watchlist', watchlistRouter);
+
+/**
+ * Telegram Bot Integration (link code, status, unlink, webhook)
+ * GET/POST/DELETE /v1/yuki/telegram
+ */
+router.use('/telegram', telegramRouter);
+
+/**
+ * Lending & Yield (Aave V3, Moola, Morpho Blue, Euler V2)
+ * GET/POST /v1/yuki/lending
+ */
+router.use('/lending', lendingRouter);
+
+/**
+ * KES <-> USDC/USDT/cUSD Fund & Cash Out Ramps
+ * GET/POST /v1/yuki/ramps
+ */
+router.use('/ramps', rampsRouter);
 
 export default router;

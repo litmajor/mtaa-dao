@@ -256,8 +256,7 @@ const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 const SuperuserRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => <AdminRoute>{children}</AdminRoute>;
 
 const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isAuthenticated, isLoading } = useAuth();
-  if (isLoading) return <PageLoading message="Loading Mtaa DAO..." />;
+  const { isAuthenticated } = useAuth();
   if (isAuthenticated) return <Navigate to="/dashboard" />;
   return <>{children}</>;
 };
@@ -298,11 +297,7 @@ function App() {
   }, []);
 
   try {
-    const { isAuthenticated, isLoading, user } = useAuth();
-
-    if (isLoading) {
-      return <PageLoading message="Loading Mtaa DAO..." />;
-    }
+    const { isAuthenticated, user } = useAuth();
 
     const userId = user?.id || undefined;
 
@@ -322,7 +317,7 @@ function App() {
               <MorioProvider userId={userId} daoId={user?.currentDaoId}>
                 <div className="min-h-screen bg-background text-foreground">
                   {/* Real-time Alert/Toast Manager */}
-                  <AlertToastManager />
+                  {isAuthenticated && <AlertToastManager />}
                   {/* Global Sonner Toast Notifications */}
                   <Toaster richColors position="top-right" />
 
@@ -343,7 +338,7 @@ function App() {
                     <main id="main-content" className={isAuthenticated ? "pt-16 pb-24 lg:pt-4 lg:pb-0" : "w-full"} role="main">
                       <Routes>
                         {/* Public routes - Authentication & Info Pages */}
-                        <Route path="/" element={isAuthenticated ? <Navigate to="/dashboard" /> : <Landing />} />
+                        <Route path="/" element={<PublicRoute><Landing /></PublicRoute>} />
                         <Route path="/maonovault" element={<Suspense fallback={<PageLoading />}><MaonoVaultLandingLazy /></Suspense>} />
                         <Route path="/login" element={<Suspense fallback={<PageLoading message="Loading..." />}><LoginLazy /></Suspense>} />
                         <Route path="/register" element={<Suspense fallback={<PageLoading message="Loading..." />}><RegisterLazy /></Suspense>} />

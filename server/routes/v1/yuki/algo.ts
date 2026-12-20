@@ -89,7 +89,7 @@ const readLimiter = createRateLimiter({
  */
 router.post('/twap', writeLimiter, async (req: Request, res: Response) => {
   try {
-    const { symbol, side, amount, durationMinutes, chunks } = req.body;
+    const { symbol, side, amount, durationMinutes, chunks, exchange, credentialId } = req.body;
     const userId = getAuthenticatedUserId(req);
 
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -135,6 +135,8 @@ router.post('/twap', writeLimiter, async (req: Request, res: Response) => {
           chunkIndex: i + 1,
           totalChunks: chunks,
           durationMinutes,
+          exchange: exchange || undefined,
+          credentialId: credentialId || undefined,
           createdBy: userId,
         }),
       ]);

@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { ArrowRight, Vote, TrendingUp, ShieldCheck, Smartphone, Users, Lock, CheckCircle2 } from "lucide-react";
+import { ArrowRight, Vote, TrendingUp, ShieldCheck, Smartphone, Users, Lock, CheckCircle2, FileText } from "lucide-react";
 import { useState, useEffect } from "react";
 import { Logo } from "@/components/ui/logo";
 import { Link } from "react-router-dom";
@@ -47,25 +47,49 @@ function WhyWeExistSection() {
           </span>
         </div>
         <h2 className="text-3xl md:text-4xl font-black text-white tracking-tight mb-6 text-center">
-          Chamas run on trust. We think trust should be verifiable, not assumed.
+          Shared savings work. Manual money management makes trust harder.
         </h2>
         <div className="text-slate-300 text-lg leading-relaxed space-y-4">
           <p>
-            Millions of people across East Africa pool money through chamas — informal savings
-            and investment groups built on relationships. That model works because people show
-            up for each other. It also has a single point of failure: whoever holds the money.
+            In many groups, one treasurer collects everyone's contributions while balances,
+            payment screenshots, and notes are spread across chats and spreadsheets. That can
+            make it difficult to confirm what came in, what was approved, and why money moved.
           </p>
           <p>
-            MtaaDAO moves the "holding" part onto a shared treasury that your group controls
-            together. Contributions go in through M-Pesa. Withdrawals go out only after your
-            group proposes and approves them. Nobody — including us — can move funds by
-            themselves once a group's rules are set.
+            MtaaDAO brings contributions and group decisions into a shared treasury with
+            records members can review. Your group sets its governance rules; proposal votes
+            and any required treasury signer approvals are separate steps.
           </p>
           <p>
-            We built this because the informal economy that runs on chamas deserves
-            infrastructure as serious as the money moving through it, without asking people to
-            give up the group-based way they already save and invest.
+            The goal is better infrastructure behind the way communities already save and
+            decide together—not a new way of being a community.
           </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function BuiltForCommunitiesSection() {
+  const communities = ["Chamas", "Investment groups", "Savings circles", "Cooperatives", "Community funds"];
+
+  return (
+    <section className="py-20 px-6">
+      <div className="max-w-5xl mx-auto text-center">
+        <SectionHeading
+          eyebrow="Built for the way communities already work"
+          title="You don't need to change how your community works. You need better infrastructure behind it."
+          sub="Bring familiar group savings practices into a more structured, reviewable workflow—and adopt new tools at your own pace."
+        />
+        <div className="flex flex-wrap justify-center gap-3">
+          {communities.map((community) => (
+            <span
+              key={community}
+              className="rounded-full border border-orange-500/25 bg-orange-500/10 px-4 py-2 text-sm font-medium text-orange-100"
+            >
+              {community}
+            </span>
+          ))}
         </div>
       </div>
     </section>
@@ -80,50 +104,47 @@ function WhatYouGetSection() {
       body: "Create a chama, invite members, and hold contributions in one shared vault instead of one person's account.",
     },
     {
+      icon: Smartphone,
+      title: "M-Pesa contributions",
+      body: "Use familiar mobile-money rails to contribute without needing to start with crypto.",
+    },
+    {
       icon: Vote,
-      title: "Proposals and votes",
-      body: "Payouts, expenses, and investments go through a proposal your group votes on before anything moves.",
+      title: "Proposals and voting",
+      body: "Put payouts, expenses, and investments to a member vote under the rules your group sets.",
     },
     {
-      icon: Smartphone,
-      title: "M-Pesa in, stablecoin treasury",
-      body: "Contribute the way you already do. Funds are held on-chain so every member can see the balance and history.",
+      icon: FileText,
+      title: "Shared financial records",
+      body: "Give members one place to review contribution records, proposal decisions, and treasury activity.",
     },
     {
-      icon: TrendingUp,
-      title: "A path into DeFi and trading",
-      body: "Groups and individuals who want to go further can put treasury funds to work through on-chain markets, at whatever pace your group decides.",
-      alt: "Trending growth icon",
+      icon: CheckCircle2,
+      title: "Multisignature approvals",
+      body: "Where configured, required treasury signers authorize execution separately from the member vote.",
     },
     {
-      icon: Smartphone,
-      title: "WhatsApp & SMS notifications",
-      body: "Get secure OTP verification tokens and critical group notifications delivered straight to WhatsApp or SMS, built for volatile mobile networks.",
-      alt: "Smartphone notifications icon",
-    },
-    {
-      icon: ShieldCheck,
-      title: "VASP-compliant infrastructure",
-      body: "True non-custodial ownership that satisfies strict virtual asset regulations. Your secret keys stay encrypted client-side via your master passphrase.",
-      alt: "Security shield icon",
+      icon: Lock,
+      title: "Non-custodial architecture",
+      body: "Wallet keys are encrypted client-side; control depends on the wallet and treasury settings your group uses.",
     },
   ];
 
   return (
     <section className="py-20 px-6 bg-slate-900/60 border-y border-white/10">
       <SectionHeading
-        eyebrow="What's inside"
-        title="One platform for how your group actually saves and grows money"
+        eyebrow="Core product"
+        title="Everything your group needs to save and decide together"
       />
       <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {items.map(({ icon: Icon, title, body, alt }) => (
+        {items.map(({ icon: Icon, title, body }) => (
           <Card
             key={title}
             className="bg-slate-900/90 border border-white/10 hover:border-orange-500/40 transition-colors shadow-lg"
           >
             <CardContent className="p-6">
               <div className="w-11 h-11 rounded-xl bg-orange-500/15 border border-orange-500/25 flex items-center justify-center mb-4">
-                <Icon className="w-5 h-5 text-orange-400" aria-label={alt || title} role="img" />
+                <Icon className="w-5 h-5 text-orange-400" aria-hidden="true" />
               </div>
               <h3 className="text-white font-bold text-lg mb-2">{title}</h3>
               <p className="text-slate-300 text-sm leading-relaxed">{body}</p>
@@ -135,24 +156,103 @@ function WhatYouGetSection() {
   );
 }
 
+function AdvancedFeaturesSection() {
+  const items = [
+    {
+      icon: TrendingUp,
+      title: "Markets access with Yuki",
+      body: "Explore market data and compare supported exchanges when you're ready. It is an optional expansion, not a requirement for running a chama.",
+    },
+    {
+      icon: ShieldCheck,
+      title: "Stablecoin settlement",
+      body: "Supported payment flows can connect familiar contributions with digital-asset treasury settlement.",
+    },
+    {
+      icon: CheckCircle2,
+      title: "On-chain execution",
+      body: "Where enabled for a treasury, approved transactions can be executed and checked on-chain.",
+    },
+  ];
+
+  return (
+    <section className="py-16 px-6 bg-slate-900/60">
+      <div className="max-w-6xl mx-auto">
+        <SectionHeading
+          eyebrow="When you're ready"
+          title="More tools—not a requirement"
+          sub="Explore digital-asset and market features at your group's pace. The core savings and governance workflow comes first."
+        />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {items.map(({ icon: Icon, title, body }) => (
+            <Card key={title} className="bg-slate-950/70 border border-white/10">
+              <CardContent className="p-6">
+                <Icon className="w-5 h-5 text-orange-400 mb-4" aria-hidden="true" />
+                <h3 className="text-white font-bold text-lg mb-2">{title}</h3>
+                <p className="text-slate-300 text-sm leading-relaxed">{body}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+        <div className="mt-8 text-center">
+          <Link to="/exchange-markets" className="inline-flex items-center gap-2 text-orange-300 hover:text-orange-200 font-semibold">
+            Explore Yuki markets
+            <ArrowRight className="w-4 h-4" />
+          </Link>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function TransparencySection() {
+  return (
+    <section className="py-20 px-6 border-y border-white/10">
+      <div className="max-w-5xl mx-auto">
+        <SectionHeading
+          eyebrow="Transparency by design"
+          title="Every contribution matters. Every decision leaves a record."
+          sub="Members can review treasury activity and proposal decisions. The featured community snapshot below uses public group data—not sample figures."
+        />
+        <DaoOfTheWeekBanner />
+      </div>
+    </section>
+  );
+}
+
+function OriginStorySection() {
+  return (
+    <section className="py-20 px-6">
+      <div className="max-w-3xl mx-auto text-center">
+        <SectionHeading
+          eyebrow="Our origin"
+          title="From Mtaa, for Mtaa."
+          sub="In 2015, a youth football fundraiser showed how KSh 50 contributions could add up through collective goodwill—and how scattered money management could make that generosity harder to organize. MtaaDAO grew from that experience: building better infrastructure for communities that already know how to come together."
+        />
+      </div>
+    </section>
+  );
+}
+
 function HowItWorksSection() {
   const steps = [
-    { label: "Create a group", detail: "Set your rules: who's in, how often you contribute, how votes are decided." },
-    { label: "Contribute", detail: "Members pay in through M-Pesa. Funds land in the group's on-chain treasury." },
-    { label: "Propose", detail: "Anyone in the group can propose a payout, expense, or change to the rules." },
-    { label: "Vote", detail: "The group votes according to the rules it set. No single approver." },
-    { label: "Funds move", detail: "Only once a proposal passes does money leave the treasury — and it's logged." },
+    { label: "Create a group", detail: "Set membership, contribution habits, and governance rules." },
+    { label: "Contribute", detail: "Members contribute through supported payment methods, including M-Pesa." },
+    { label: "Propose", detail: "Submit a payout, expense, or rule change for group consideration." },
+    { label: "Vote", detail: "Members vote according to the group's configured governance rules." },
+    { label: "Authorize", detail: "If required, configured treasury signers approve the transaction separately." },
+    { label: "Execute and record", detail: "The transaction proceeds when its required conditions are met, then activity can be reconciled." },
   ];
 
   return (
     <section className="py-20 px-6">
-      <SectionHeading eyebrow="How it works" title="Five steps, no exceptions" />
+      <SectionHeading eyebrow="How it works" title="From group decision to treasury activity" />
       <div className="max-w-5xl mx-auto relative">
         <div
           className="hidden md:block absolute top-5 left-[10%] right-[10%] h-px bg-gradient-to-r from-orange-500/10 via-orange-500/40 to-orange-500/10"
           aria-hidden="true"
         />
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-6 relative">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-6 relative">
           {steps.map((step, i) => (
             <div key={step.label} className="text-center">
               <div className="w-10 h-10 mx-auto mb-4 rounded-full bg-slate-950 border border-orange-500/50 shadow-[0_0_20px_rgba(255,127,63,0.2)] flex items-center justify-center text-orange-300 font-bold tabular-nums">
@@ -171,20 +271,20 @@ function HowItWorksSection() {
 function FAQSection() {
   const faqs = [
     {
-      q: "Does anyone — including MtaaDAO — control our group's money?",
-      a: "No. Your keys are generated entirely inside your browser and encrypted with a master passphrase known only to your members. We back up a blind, encrypted copy of this keystore so your group can never be locked out by device updates, but because our servers do not have your passphrase, we physically cannot access or move your funds.",
+      q: "Who can authorize a treasury transaction?",
+      a: "A member vote and treasury authorization are separate steps. The group’s governance rules determine whether a proposal passes; configured signer thresholds, contract permissions, and any deployment-specific administrative or emergency controls determine what can execute afterward. Review those settings for your treasury before depositing funds.",
     },
     {
-      q: "What happens if my phone clears its cache or I lose my device?",
-      a: "Mobile operating systems frequently clean browser environments to preserve memory. If your local storage gets wiped out, you don't lose access. When you log back in and enter your master passphrase, your browser automatically pulls and decrypts your secure vault copy from our storage.",
+      q: "What if I lose my phone or browser data?",
+      a: "Wallet recovery depends on the recovery material available for your wallet. Keep your recovery phrase or exported encrypted keystore and its password somewhere secure and offline. Do not assume browser data is backed up or recoverable; without the required recovery material, access to a self-custody wallet may be permanently lost.",
     },
     {
       q: "What happens if someone posts a fake payment screenshot?",
-      a: "Contributions are recorded on-chain when they clear through the API, not from a screenshot a member shares. The group's balance reflects what's actually in the treasury.",
+      a: "A screenshot alone is not proof of a settled contribution. Members should verify contributions against the payment and treasury records available to their group.",
     },
     {
       q: "Do I need to understand crypto or blockchain to use this?",
-      a: "No. You contribute and receive payouts through familiar rails like M-Pesa. The on-chain treasury runs transparently underneath that experience.",
+      a: "No crypto experience is needed to explore the core group workflow. Supported payment methods and on-chain features depend on the product flow and treasury configuration you use.",
     },
     {
       q: "What is the MTAA token for?",
@@ -192,7 +292,7 @@ function FAQSection() {
     },
     {
       q: "Is MtaaDAO regulated or insured?",
-      a: "MtaaDAO is a non-custodial software platform for group treasury management and on-chain finance. It is not a bank, and funds are not insured the way a bank deposit would be. Read this carefully before treating it as a substitute for regulated financial services.",
+      a: "MtaaDAO is software for group treasury management and on-chain finance, not a bank. Digital assets are not insured like bank deposits, and this service should not be treated as a substitute for regulated financial services. Review applicable terms and the configuration of your treasury.",
     },
   ];
 
@@ -225,15 +325,15 @@ export default function MtaaDAOLanding() {
       <Helmet>
         <title>MtaaDAO - Chama Treasury Management Made Simple | From Mtaa, For Mtaa</title>
         <meta name="theme-color" content="#FF7F3F" />
-        <meta name="description" content="MtaaDAO brings chama groups onto blockchain. Contribute via M-Pesa, vote on spending, track finances transparently. Non-custodial treasury for East African communities." />
+        <meta name="description" content="MtaaDAO helps chamas and community groups coordinate contributions, proposals, and treasury decisions with reviewable records and optional on-chain tools." />
         <meta property="og:title" content="MtaaDAO - Secure Chama Treasury Management" />
-        <meta property="og:description" content="Contribute via M-Pesa. Vote on spending. Track every shilling on-chain. No single person controls your group's money." />
+        <meta property="og:description" content="Coordinate group contributions and treasury decisions with reviewable records. Explore optional on-chain tools at your community's pace." />
         <meta property="og:image" content="/mtaa_dao_logos/full_logo_light_banner.png" />
         <meta property="og:url" content="https://mtaadao.com" />
         <meta property="og:type" content="website" />
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:title" content="MtaaDAO - Chama Treasury Management" />
-        <meta name="twitter:description" content="Secure, transparent, group-controlled treasury. From Mtaa, For Mtaa." />
+        <meta name="twitter:description" content="Coordinate group contributions and treasury decisions with reviewable records. From Mtaa, For Mtaa." />
         <meta name="twitter:image" content="/mtaa_dao_logos/full_logo_light_banner.png" />
         <meta name="keywords" content="chama, DAO, treasury management, M-Pesa, blockchain, East Africa, Kenya, group savings" />
         <link rel="canonical" href="https://mtaadao.com" />
@@ -269,8 +369,6 @@ export default function MtaaDAOLanding() {
         <main className="flex-1 relative z-10">
           <section className="relative py-20 sm:py-28 px-6">
             <div className="max-w-6xl mx-auto text-center">
-              <DaoOfTheWeekBanner />
-
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-orange-500/10 border border-orange-500/25 text-orange-300 text-xs font-semibold uppercase tracking-wider mb-6">
                 <span className="w-2 h-2 rounded-full bg-[#FF7F3F] motion-safe:animate-pulse" aria-hidden="true" />
                 From Mtaa, For Mtaa
@@ -284,9 +382,9 @@ export default function MtaaDAOLanding() {
               </h1>
 
               <p className="text-lg sm:text-xl text-slate-300 max-w-2xl mx-auto mb-10 leading-relaxed">
-                MtaaDAO holds your group's contributions in a shared treasury that only moves
-                when your group votes. Contribute with M-Pesa. Track every shilling on-chain.
-                Grow into DeFi when you're ready.
+                MtaaDAO helps your group manage contributions and treasury decisions together.
+                Use familiar payment methods, review group activity, and explore on-chain tools
+                when your community is ready.
               </p>
 
               <div className="flex flex-col sm:flex-row justify-center items-center gap-4 mb-5">
@@ -296,7 +394,6 @@ export default function MtaaDAOLanding() {
                     className="w-full sm:w-auto px-8 bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950 font-bold shadow-[0_10px_30px_rgba(255,127,63,0.28)]"
                   >
                     Create your group
-                    <ArrowRight className="w-4 h-4 ml-2" />
                   </Button>
                 </Link>
                 <Link to="/demo" className="w-full sm:w-auto">
@@ -316,27 +413,27 @@ export default function MtaaDAOLanding() {
                 <div className="rounded-xl border border-white/10 bg-slate-900/70 p-4 flex items-start gap-3">
                   <Smartphone className="w-5 h-5 text-orange-400 flex-shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-sm font-semibold text-white">M-Pesa to Shared Vault</div>
+                    <div className="text-sm font-semibold text-white">Contributions, together</div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Local STK contributions settle into transparent stablecoin ledgers.
+                      Keep contribution and treasury activity reviewable by your group.
                     </p>
                   </div>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-slate-900/70 p-4 flex items-start gap-3">
                   <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-sm font-semibold text-white">Multi-Signer Approvals</div>
+                    <div className="text-sm font-semibold text-white">Votes and signers</div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Payouts wait for member quorum and multisig confirmation on-chain.
+                      Member approval and any required treasury signer authorization are distinct.
                     </p>
                   </div>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-slate-900/70 p-4 flex items-start gap-3">
                   <Lock className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-sm font-semibold text-white">Non-Custodial Keys</div>
+                    <div className="text-sm font-semibold text-white">Wallet recovery</div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Keys stay encrypted in your browser with your group's passphrase.
+                      Secure your wallet's recovery phrase or encrypted keystore and password.
                     </p>
                   </div>
                 </div>
@@ -345,8 +442,12 @@ export default function MtaaDAOLanding() {
           </section>
 
           <WhyWeExistSection />
+          <BuiltForCommunitiesSection />
           <WhatYouGetSection />
           <HowItWorksSection />
+          <TransparencySection />
+          <OriginStorySection />
+          <AdvancedFeaturesSection />
           <FAQSection />
 
           <section className="py-20 px-6 relative overflow-hidden">

@@ -20,6 +20,7 @@ import {
 } from '../../../services/execution/executionPolicyService';
 import { ExecutionLockError } from '../../../services/execution/executionLockService';
 import { FinancialOperationService } from '../../../services/financialOperationService';
+import { solanaDexService } from '../../../services/solanaDexService';
 
 const dexFinancialOps = new FinancialOperationService();
 import { rateLimit } from 'express-rate-limit';
@@ -110,7 +111,7 @@ router.get('/quote', quoteLimiter, async (req: Request, res: Response) => {
     }
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo'];
+    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
     
     if (!supportedChains.includes(chainStr)) {
       return res.status(400).json({
@@ -204,7 +205,7 @@ router.get('/route/best', routeLimiter, async (req: Request, res: Response) => {
     }
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo'];
+    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
     
     if (!supportedChains.includes(chainStr)) {
       return res.status(400).json({
@@ -414,7 +415,7 @@ router.post('/swap', swapLimiter, async (req: Request, res: Response) => {
     }
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo'];
+    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
     
     if (!supportedChains.includes(chainStr)) {
       return res.status(400).json({
@@ -498,7 +499,7 @@ router.post('/swap/batch', batchSwapLimiter, async (req: Request, res: Response)
     }
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo'];
+    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
     
     if (!supportedChains.includes(chainStr)) {
       return res.status(400).json({
@@ -624,7 +625,7 @@ router.get('/opportunities', async (req: Request, res: Response) => {
     const { chain = 'ethereum', minAPY = 10, minLiquidity = 50000, limit = 20 } = req.query;
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo'];
+    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
     
     if (!supportedChains.includes(chainStr)) {
       return res.status(400).json({
@@ -748,7 +749,7 @@ router.get('/supported/:chain', async (req: Request, res: Response) => {
     if (dexes.length === 0) {
       return res.status(404).json({
         error: `No DEXes available for chain: ${chain}`,
-        supportedChains: ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo']
+        supportedChains: ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood']
       });
     }
 
@@ -817,5 +818,81 @@ router.get('/cache', getCacheStats);
  * Clear response cache (admin only)
  */
 router.delete('/cache', isAuthenticated, requireAdmin, clearCache);
+
+// ════════════════════════════════════════════════════════════════════════════════
+// SOLANA JUPITER V6 DEX (Quote, Non-Custodial Prepare, Receipt Confirm)
+// ════════════════════════════════════════════════════════════════════════════════
+
+/**
+ * GET /v1/yuki/dex/solana/quote?inputMint=SOL&outputMint=USDC&amount=1000000000
+ */
+router.get('/solana/quote', quoteLimiter, async (req: Request, res: Response) => {
+  try {
+    const schema = z.object({
+      inputMint: z.string().min(1),
+      outputMint: z.string().min(1),
+      amount: z.string().regex(/^\d+$/, 'amount must be an integer in base units'),
+      slippageBps: z.coerce.number().int().min(1).max(1000).optional(),
+    });
+    const params = schema.parse(req.query);
+    const quote = await solanaDexService.getQuote(params);
+    return res.json({ success: true, data: quote });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid Solana quote params', details: error.errors });
+    }
+    return res.status(502).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Jupiter quote failed',
+    });
+  }
+});
+
+/**
+ * POST /v1/yuki/dex/solana/swap/prepare
+ * Returns base64 unsigned Jupiter V6 versioned transaction for Phantom/Solflare signing.
+ */
+router.post('/solana/swap/prepare', isAuthenticated, swapLimiter, async (req: Request, res: Response) => {
+  try {
+    const schema = z.object({
+      userPublicKey: z.string().min(32).max(44),
+      inputMint: z.string().min(1),
+      outputMint: z.string().min(1),
+      amount: z.string().regex(/^\d+$/, 'amount must be an integer in base units'),
+      slippageBps: z.number().int().min(1).max(1000).optional(),
+    });
+    const body = schema.parse(req.body);
+    const prepared = await solanaDexService.prepareSwap(body);
+    return res.json({ success: true, data: prepared });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid Solana swap prepare payload', details: error.errors });
+    }
+    return res.status(400).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to prepare Solana swap',
+    });
+  }
+});
+
+/**
+ * POST /v1/yuki/dex/solana/swap/confirm
+ * Verifies Solana transaction finality on-chain.
+ */
+router.post('/solana/swap/confirm', isAuthenticated, swapLimiter, async (req: Request, res: Response) => {
+  try {
+    const { signature } = z.object({ signature: z.string().min(32) }).parse(req.body);
+    const status = await solanaDexService.confirmSwap(signature);
+    return res.json({ success: true, data: status });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid signature', details: error.errors });
+    }
+    return res.status(400).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to confirm Solana swap',
+    });
+  }
+});
 
 export default router;

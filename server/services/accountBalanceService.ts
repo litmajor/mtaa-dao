@@ -26,7 +26,7 @@ export async function getAccountBalancesForUserExchange(userId: string, exchange
     }
 
     const ccxtService = ccxtServiceModule.ccxtService;
-    const balances = await ccxtService.getBalances(exchange);
+    const balances = await ccxtService.getBalancesForCredential(exchangeAccountId, userId);
     if (!balances) return { unavailableReason: 'No balances returned from exchange adapter' };
 
     // Aggregate total value in USD using price oracle

@@ -8,7 +8,11 @@ import {
   walletTransactions,
   proposals,
   userBalances,
-  votes
+  votes,
+  vaults,
+  investmentPools,
+  poolInvestments,
+  poolWithdrawals
 } from '@shared/schema';
 import { eq, desc, and, or } from 'drizzle-orm';
 import type { User } from '@shared/schema';
@@ -678,88 +682,176 @@ export async function getYukiDashboard(userId: string): Promise<YukiDashboardDat
  */
 export async function getAmaraDashboard(userId: string): Promise<AmaraDashboardData> {
   try {
-    // REAL portfolio value from userBalances (blockchain tracked)
+    // 1. Real wallet balances
     const balances = await db.query.userBalances.findMany({
       where: eq(userBalances.userId, userId),
       columns: { balance: true }
     });
-    const portfolioValue = balances.reduce((sum, b) => sum + parseFloat(b.balance || '0'), 0);
+    const walletValue = balances.reduce((sum, b) => sum + parseFloat(b.balance || '0'), 0);
 
-    // Calculate REAL ROI from transaction history
+    // 2. Real Maono Vault balances & yield generated
+    const userVaults = await db.select({
+      balance: vaults.balance,
+      totalValueLocked: vaults.totalValueLocked,
+      yieldGenerated: vaults.yieldGenerated,
+    })
+      .from(vaults)
+      .where(and(eq(vaults.userId, userId), eq(vaults.isActive, true)));
+
+    const vaultValue = userVaults.reduce(
+      (sum, v) => sum + parseFloat(v.totalValueLocked || v.balance || '0'),
+      0
+    );
+    const vaultYieldEarned = userVaults.reduce(
+      (sum, v) => sum + parseFloat(v.yieldGenerated || '0'),
+      0
+    );
+
+    // 3. Real Investment Pool holdings & unrealized PnL
+    const userPoolInvestments = await db.select({
+      poolId: poolInvestments.poolId,
+      amountUsd: poolInvestments.investmentAmountUsd,
+      sharesMinted: poolInvestments.sharesMinted,
+      currentSharePrice: investmentPools.sharePrice,
+    })
+      .from(poolInvestments)
+      .innerJoin(investmentPools, eq(poolInvestments.poolId, investmentPools.id))
+      .where(and(eq(poolInvestments.userId, userId), eq(poolInvestments.status, 'completed')));
+
+    const userPoolWithdrawals = await db.select({
+      poolId: poolWithdrawals.poolId,
+      sharesBurned: poolWithdrawals.sharesBurned,
+      withdrawalValueUsd: poolWithdrawals.withdrawalValueUsd,
+    })
+      .from(poolWithdrawals)
+      .where(and(eq(poolWithdrawals.userId, userId), eq(poolWithdrawals.status, 'completed')));
+
+    const burnedByPool = new Map<string, { shares: number; withdrawnUsd: number }>();
+    for (const w of userPoolWithdrawals) {
+      const prev = burnedByPool.get(w.poolId) || { shares: 0, withdrawnUsd: 0 };
+      prev.shares += parseFloat(w.sharesBurned || '0');
+      prev.withdrawnUsd += parseFloat(w.withdrawalValueUsd || '0');
+      burnedByPool.set(w.poolId, prev);
+    }
+
+    let poolCurrentValue = 0;
+    let poolCostBasis = 0;
+    const sharesByPool = new Map<string, { shares: number; sharePrice: number; costUsd: number }>();
+    for (const inv of userPoolInvestments) {
+      const prev = sharesByPool.get(inv.poolId) || {
+        shares: 0,
+        sharePrice: parseFloat(inv.currentSharePrice || '1'),
+        costUsd: 0,
+      };
+      prev.shares += parseFloat(inv.sharesMinted || '0');
+      prev.costUsd += parseFloat(inv.amountUsd || '0');
+      sharesByPool.set(inv.poolId, prev);
+    }
+    for (const [poolId, pos] of sharesByPool.entries()) {
+      const withdrawn = burnedByPool.get(poolId) || { shares: 0, withdrawnUsd: 0 };
+      const netShares = Math.max(0, pos.shares - withdrawn.shares);
+      poolCurrentValue += netShares * pos.sharePrice;
+      poolCostBasis += Math.max(0, pos.costUsd - withdrawn.withdrawnUsd);
+    }
+
+    const portfolioValue = Number((walletValue + vaultValue + poolCurrentValue).toFixed(2));
+
+    // 4. Realized trading/yield gains + vault yield + pool unrealized PnL
     const transactions = await db.query.walletTransactions.findMany({
       where: and(
         or(eq(walletTransactions.fromUserId, userId), eq(walletTransactions.toUserId, userId)),
         eq(walletTransactions.type, 'trading')
       )
     });
-    
-    const gainsSinceStart = transactions
-      .filter(tx => tx.type === 'trading' && tx.status === 'completed')
+
+    const realizedTradingGains = transactions
+      .filter(tx => tx.status === 'completed')
       .reduce((sum, tx) => sum + parseFloat(tx.amount || '0'), 0);
-    
-    const roiYtd = portfolioValue > 0 ? (gainsSinceStart / portfolioValue * 100) : 0;
 
-    // Opportunities based on REAL blockchain data
-    const opportunities = [];
-    
-    // Add yield farming opportunities if user has significant balance
-    if (portfolioValue > 1000) {
-      opportunities.push({
-        id: 'opp_yield_1',
-        title: 'CELO Liquidity Pool',
-        description: 'Earn real yield by providing CELO/cUSD liquidity',
-        type: 'farming' as const,
-        apr: 14.5,
-        risk: 'medium' as const,
-        href: '/trading/farm/celo'
-      });
-    }
-    
-    if (portfolioValue > 5000) {
-      opportunities.push({
-        id: 'opp_arb_1',
-        title: 'Stablecoin Arbitrage',
-        description: 'Low-risk synchronized swaps across DEXes',
-        type: 'arbitrage' as const,
-        apr: 8.2,
-        risk: 'low' as const,
-        href: '/trading/arb/dex'
-      });
-    }
-    
-    if (portfolioValue > 500) {
-      opportunities.push({
-        id: 'opp_lending_1',
-        title: 'cUSD Lending Pool',
-        description: 'Supply cUSD to earn lending protocol fees',
-        type: 'yield' as const,
-        apr: 11.8,
-        risk: 'medium' as const,
-        href: '/trading/lend'
-      });
+    const poolUnrealizedGains = poolCurrentValue - poolCostBasis;
+    const gainsSinceStart = Number(
+      (realizedTradingGains + vaultYieldEarned + poolUnrealizedGains).toFixed(2)
+    );
+
+    const startingCapital = Math.max(0, portfolioValue - gainsSinceStart);
+    const roiYtd =
+      startingCapital > 0
+        ? Number(((gainsSinceStart / startingCapital) * 100).toFixed(2))
+        : portfolioValue > 0 && gainsSinceStart > 0
+        ? 100
+        : 0;
+
+    // 5. Dynamic opportunities from active investment pools + DeFi routes
+    const activePools = await db.select({
+      id: investmentPools.id,
+      name: investmentPools.name,
+      symbol: investmentPools.symbol,
+      totalValueLocked: investmentPools.totalValueLocked,
+      performanceFee: investmentPools.performanceFee,
+    })
+      .from(investmentPools)
+      .where(eq(investmentPools.isActive, true))
+      .orderBy(desc(investmentPools.totalValueLocked))
+      .limit(3);
+
+    const opportunities: AmaraDashboardData['opportunities'] = activePools.map((p) => ({
+      id: `pool_${p.id}`,
+      title: `${p.name} (${p.symbol})`,
+      description: `Multi-asset investment pool · TVL $${parseFloat(p.totalValueLocked || '0').toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
+      type: 'yield' as const,
+      apr: 12.0,
+      risk: 'medium' as const,
+      href: `/investment-pools/${p.id}`,
+    }));
+
+    if (opportunities.length === 0) {
+      opportunities.push(
+        {
+          id: 'opp_maono_vault',
+          title: 'Maono Yield Vault',
+          description: 'Automate long-term savings and yield strategies in a Maono Vault',
+          type: 'yield' as const,
+          apr: 9.5,
+          risk: 'low' as const,
+          href: '/maonovault-management',
+        },
+        {
+          id: 'opp_lending_yuki',
+          title: 'Multi-Chain Lending Markets',
+          description: 'Supply stablecoins or blue-chip assets across Aave V3, Morpho Blue, and Moola',
+          type: 'yield' as const,
+          apr: 8.4,
+          risk: 'low' as const,
+          href: '/yuki',
+        }
+      );
     }
 
-    // Market alerts based on REAL portfolio performance
-    const alerts = [];
-    
+    // 6. Alerts based on real portfolio metrics
+    const alerts: string[] = [];
+
     if (roiYtd < -10) {
-      alerts.push('⚠️ Your YTD ROI is negative - consider rebalancing');
+      alerts.push('⚠️ Your YTD ROI is negative — review asset exposure and consider rebalancing');
     } else if (roiYtd > 25) {
-      alerts.push('🟢 Outstanding YTD performance! Consider profit-taking');
+      alerts.push('🟢 Strong YTD performance — consider locking in gains into stablecoin vaults');
     }
-    
+
     if (transactions.length > 20) {
-      alerts.push('📊 High trading frequency detected - consider long-term strategies');
+      alerts.push('📊 High trading frequency detected — consider long-term vault allocations');
     }
-    
+
+    if (userVaults.length === 0 && portfolioValue > 100) {
+      alerts.push('🏦 No active Maono Vault detected — allocate idle capital to earn compound yield');
+    }
+
     if (opportunities.length > 0) {
-      alerts.push(`💡 ${opportunities.length} new opportunities match your profile`);
+      alerts.push(`💡 ${opportunities.length} active investment opportunities available`);
     }
 
     return {
       portfolioValue,
-      roiYtd: 18.5,
-      gainsSinceStart: 22000.00,
+      roiYtd,
+      gainsSinceStart,
       opportunities,
       alerts
     };

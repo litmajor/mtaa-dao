@@ -5,10 +5,15 @@
  * Tests: HTTP endpoint validation, response formats, error handling
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 // @ts-ignore
 import request from 'supertest';
 import express from 'express';
+
+vi.mock('../middleware/auth', () => ({
+  authenticateToken: (_req: any, _res: any, next: any) => next(),
+}));
+
 import exchangeRoutes from '../routes/exchanges';
 
 // Create test app
@@ -490,9 +495,10 @@ describe('Exchange Routes API - Phase 1', () => {
       const res = await request(app).get('/api/exchanges/cache-stats');
 
       expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('prices');
-      expect(res.body).toHaveProperty('ohlcv');
-      expect(res.body).toHaveProperty('markets');
+      expect(res.body).toHaveProperty('cache');
+      expect(res.body.cache).toHaveProperty('prices');
+      expect(res.body.cache).toHaveProperty('ohlcv');
+      expect(res.body.cache).toHaveProperty('markets');
       expect(res.body).toHaveProperty('timestamp');
     });
 
@@ -500,7 +506,7 @@ describe('Exchange Routes API - Phase 1', () => {
       const res = await request(app).get('/api/exchanges/cache-stats');
 
       expect(res.status).toBe(200);
-      const priceStats = res.body.prices;
+      const priceStats = res.body.cache.prices;
 
       expect(priceStats).toHaveProperty('keys');
       expect(priceStats).toHaveProperty('size');
@@ -521,14 +527,14 @@ describe('Exchange Routes API - Phase 1', () => {
     it('should actually clear caches', async () => {
       // Get initial stats
       const stats1 = await request(app).get('/api/exchanges/cache-stats');
-      const initialKeys = stats1.body.prices.keys;
+      const initialKeys = stats1.body.cache.prices.keys;
 
       // Clear
       await request(app).post('/api/exchanges/cache/clear');
 
       // Get stats after clear
       const stats2 = await request(app).get('/api/exchanges/cache-stats');
-      const afterClearKeys = stats2.body.prices.keys;
+      const afterClearKeys = stats2.body.cache.prices.keys;
 
       expect(afterClearKeys).toBeLessThanOrEqual(initialKeys);
     });

@@ -66,6 +66,20 @@ const CHAINS: ChainConfig[] = [
     poolDataProvider: '0x243Aa95cAC2a25651eda86e80bEe66114413c43b',
     pool: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
   },
+  {
+    chain: 'base',
+    chainId: 8453,
+    rpcUrl: process.env.BASE_RPC_URL || 'https://mainnet.base.org',
+    poolDataProvider: '0x2d8A3C5677189723C4cB8873CfC9C8976FDF38Ac',
+    pool: '0xA238Dd80C259a72e81d7e4664a9801593F98d1c5',
+  },
+  {
+    chain: 'optimism',
+    chainId: 10,
+    rpcUrl: process.env.OPTIMISM_RPC_URL || 'https://mainnet.optimism.io',
+    poolDataProvider: '0x69FA688f1Dc47d4B5d8029D5a35FB7a548310654',
+    pool: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+  },
 ];
 
 // Minimal ABI fragments — only what we call.

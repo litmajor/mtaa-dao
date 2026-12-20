@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { useAuth } from './auth-context';
 
 /**
  * Persona/Subprofile Context
@@ -63,6 +64,7 @@ const SUBPROFILE_DETAILS_KEY = 'mtaa_dao_subprofile_details';
  * Wraps app to provide subprofile context to all children
  */
 export function PersonaProvider({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated } = useAuth();
   const [activeSubprofile, setActiveSubprofile] = useState<SubprofileType | null>(null);
   const [subprofileDetails, setSubprofileDetails] = useState<SubprofileDetails | null>(null);
   const [preferences, setPreferences] = useState<SubprofilePreferences>({});
@@ -118,6 +120,15 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
    * Fetch current active subprofile from backend
    */
   const refreshSubprofile = useCallback(async () => {
+    if (!isAuthenticated) {
+      setActiveSubprofile(null);
+      setSubprofileDetails(null);
+      setPreferences({});
+      setIsLoading(false);
+      setError(null);
+      return;
+    }
+
     try {
       setIsLoading(true);
       setError(null);
@@ -167,7 +178,7 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [isAuthenticated]);
 
   /**
    * Switch to a different subprofile
@@ -234,6 +245,15 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
    * Load subprofile on mount
    */
   useEffect(() => {
+    if (!isAuthenticated) {
+      setActiveSubprofile(null);
+      setSubprofileDetails(null);
+      setPreferences({});
+      setIsLoading(false);
+      setError(null);
+      return;
+    }
+
     // Check localStorage first for immediate load
     const storedSubprofile = localStorage.getItem(SUBPROFILE_STORAGE_KEY) as SubprofileType | null;
     const storedDetails = localStorage.getItem(SUBPROFILE_DETAILS_KEY);
@@ -250,7 +270,7 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
 
     // Then sync with backend
     refreshSubprofile();
-  }, [refreshSubprofile, loadPreferencesForProfile]);
+  }, [isAuthenticated, refreshSubprofile, loadPreferencesForProfile]);
 
   const value: PersonaContextType = {
     activeSubprofile,

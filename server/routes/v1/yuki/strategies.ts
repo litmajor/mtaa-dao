@@ -300,6 +300,44 @@ router.get('/jobs/:jobId', isAuthenticated, async (req: Request, res: Response) 
   }
 });
 
+// GET /v1/yuki/strategies/executions - List user's deployed strategy bots/executions
+router.get('/executions', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
+
+    const execRes = await pool.query(
+      `SELECT se.id, se.strategy_id, se.status, se.deployment_config, se.real_trading_enabled,
+              se.started_at, se.stopped_at, se.created_at, s.name AS strategy_name
+       FROM strategy_executions se
+       JOIN strategies s ON s.id = se.strategy_id
+       WHERE se.user_id = $1
+       ORDER BY se.created_at DESC
+       LIMIT 50`,
+      [userId]
+    );
+
+    const executions = execRes.rows.map((row: any) => ({
+      id: row.id,
+      strategyId: row.strategy_id,
+      strategyName: row.strategy_name,
+      status: row.status,
+      realTradingEnabled: Boolean(row.real_trading_enabled),
+      deploymentConfig:
+        typeof row.deployment_config === 'string'
+          ? JSON.parse(row.deployment_config)
+          : (row.deployment_config || {}),
+      startedAt: row.started_at ? new Date(row.started_at).toISOString() : null,
+      stoppedAt: row.stopped_at ? new Date(row.stopped_at).toISOString() : null,
+    }));
+
+    return res.json({ success: true, data: { executions } });
+  } catch (error) {
+    logger.error('[YUKI-STRATEGIES] Failed to list strategy executions', { error });
+    return res.status(500).json({ success: false, error: 'Failed to list strategy executions' });
+  }
+});
+
 // ════════════════════════════════════════════════════════════════════════════════
 // GET /v1/yuki/strategies/:id - Get strategy details
 // ════════════════════════════════════════════════════════════════════════════════
@@ -494,6 +532,7 @@ router.post('/:id/deploy', isAuthenticated, async (req: Request, res: Response) 
     const deploymentConfig = {
       tradingPair: params.tradingPair,
       exchanges: exchangeNames,
+      exchangeConnections: params.exchangeConnections,
       maxOrderSize: params.maxOrderSize || null,
       dailyLossLimit: params.dailyLossLimit || null,
       realTrading: params.enableRealTrading,
@@ -562,6 +601,48 @@ router.post('/:id/deploy', isAuthenticated, async (req: Request, res: Response) 
       success: false,
       error: 'Failed to deploy strategy',
     });
+  }
+});
+
+/**
+ * POST /v1/yuki/strategies/:id/executions/:executionId/pause
+ */
+router.post('/:id/executions/:executionId/pause', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    const { id, executionId } = req.params;
+    const result = await pool.query(
+      `UPDATE strategy_executions SET status = 'paused' WHERE id = $1 AND strategy_id = $2 AND user_id = $3 AND status = 'active' RETURNING id, status`,
+      [executionId, id, userId]
+    );
+    if (result.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'Active strategy execution not found' });
+    }
+    return res.json({ success: true, data: result.rows[0] });
+  } catch (error) {
+    logger.error('[YUKI-STRATEGIES] Pause failed', { error });
+    return res.status(500).json({ success: false, error: 'Failed to pause strategy execution' });
+  }
+});
+
+/**
+ * POST /v1/yuki/strategies/:id/executions/:executionId/stop
+ */
+router.post('/:id/executions/:executionId/stop', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    const { id, executionId } = req.params;
+    const result = await pool.query(
+      `UPDATE strategy_executions SET status = 'stopped', stopped_at = NOW() WHERE id = $1 AND strategy_id = $2 AND user_id = $3 AND status IN ('active', 'paused') RETURNING id, status`,
+      [executionId, id, userId]
+    );
+    if (result.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'Running or paused strategy execution not found' });
+    }
+    return res.json({ success: true, data: result.rows[0] });
+  } catch (error) {
+    logger.error('[YUKI-STRATEGIES] Stop failed', { error });
+    return res.status(500).json({ success: false, error: 'Failed to stop strategy execution' });
   }
 });
 

@@ -18,6 +18,9 @@ import { refreshOpenWithdrawals } from '../services/treasuryWithdrawalService';
 import { refreshOpenActivations } from '../services/treasuryActivationService';
 import { refreshSignerChanges } from '../services/treasurySignerChangeService';
 import { yukiReconciliationWorker } from '../services/execution/yukiReconciliationWorker';
+import { advancedOrderMonitor } from '../services/advancedOrderMonitor';
+import { yukiAlgoWorker } from './yukiAlgoWorker';
+import { yukiStrategyRunner } from './yukiStrategyRunner';
 import { logger } from '../utils/logger';
 
 /**
@@ -98,6 +101,12 @@ export async function initializeWorkers(): Promise<void> {
     }, 60_000).unref();
     logger.info('[Workers] YUKI reconciliation worker scheduled');
 
+    // Start YUKI CEX conditional order monitor, TWAP algo worker & live strategy runner
+    advancedOrderMonitor.start();
+    yukiAlgoWorker.start();
+    yukiStrategyRunner.start();
+    logger.info('[Workers] YUKI conditional order monitor, algo worker, and strategy runner started');
+
     logger.info('[Workers] All job workers initialized successfully');
   } catch (error) {
     logger.error('[Workers] Failed to initialize workers:', error);
@@ -117,6 +126,9 @@ export async function shutdownWorkers(): Promise<void> {
     await shutdownOutboxWorker();
     await shutdownTreasuryEventListener();
     await PaymentCompletedConsumerWorker.shutdown();
+    advancedOrderMonitor.stop();
+    yukiAlgoWorker.stop();
+    yukiStrategyRunner.stop();
 
     // Close all queues
     const queues = require('./jobQueueService').jobQueueService.getQueues();

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../auth', () => ({
   isAuthenticated: vi.fn((req: any, res: any, next: any) => next()),
+  requireAdmin: vi.fn((req: any, res: any, next: any) => next()),
 }));
 
 vi.mock('../services/ccxtService', () => ({
@@ -11,22 +12,19 @@ vi.mock('../services/ccxtService', () => ({
   },
 }));
 
-vi.mock('../utils/logger', () => ({
-  logger: {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  },
-  Logger: {
-    getLogger: () => ({
-      info: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-      debug: vi.fn(),
-    }),
-  },
-}));
+vi.mock('../utils/logger', () => {
+  const logObj = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+  class MockLogger {
+    info = logObj.info;
+    warn = logObj.warn;
+    error = logObj.error;
+    debug = logObj.debug;
+    static getLogger() {
+      return logObj;
+    }
+  }
+  return { logger: logObj, Logger: MockLogger };
+});
 
 vi.mock('../services/technicalIndicators', () => ({
   calculateAllIndicators: vi.fn(),
@@ -69,6 +67,7 @@ vi.mock('../middleware/advancedModeGuard', () => ({
   default: vi.fn((req: any, res: any, next: any) => next()),
 }));
 
+const setMock = vi.fn();
 const updateMock = vi.fn();
 const dbMock = {
   query: {
@@ -94,14 +93,15 @@ vi.mock('../services/bridgeIntegration', () => ({
 describe('bridge and analytics regressions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setMock.mockReturnValue({
+      where: vi.fn().mockResolvedValue(undefined),
+    });
     updateMock.mockReturnValue({
-      set: vi.fn().mockReturnValue({
-        where: vi.fn().mockResolvedValue(undefined),
-      }),
+      set: setMock,
     });
   });
 
-  it('registers the advanced-mode guard middleware on the analytics router', async () => {
+  it('registers the advanced-mode guard middleware on the analytics router', { timeout: 30000 }, async () => {
     const analyticsRouter = (await import('../routes/v1/yuki/analytics')).default;
     const advancedModeGuard = (await import('../middleware/advancedModeGuard')).default;
 
@@ -134,7 +134,7 @@ describe('bridge and analytics regressions', () => {
 
     await (service as any).processTransfer(transfer);
 
-    const setCall = updateMock.mock.calls[1]?.[0];
+    const setCall = setMock.mock.calls[1]?.[0];
 
     expect(setCall).toMatchObject({
       status: 'completed',

@@ -85,6 +85,16 @@ vi.mock('../services/futuresMarketSupport', () => ({
   },
 }));
 
+vi.mock('../services/cexRiskService', () => ({
+  CexRiskError: class CexRiskError extends Error {
+    statusCode = 403;
+    code = 'RISK_LIMIT_EXCEEDED';
+  },
+  cexRiskService: {
+    enforceOrderRisk: vi.fn().mockResolvedValue({ allowed: true, notionalUsd: 100 }),
+  },
+}));
+
 import { generateTokens } from '../auth';
 import exchangeAccountsRouter from '../routes/v1/yuki/exchanges';
 

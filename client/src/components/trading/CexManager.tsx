@@ -49,38 +49,116 @@ type Order = {
 
 export default function CexManager() {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
-  const [showAPIModal, setShowAPIModal] = useState(false);
-  const [selectedExchange, setSelectedExchange] = useState<Exchange | null>(null);
   const [hiddenBalances, setHiddenBalances] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activeOrderExchange, setActiveOrderExchange] = useState<Exchange | null>(null);
+  const [openOrders, setOpenOrders] = useState<Order[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [orderForm, setOrderForm] = useState({
+    symbol: 'CELO/USDC',
+    side: 'buy' as 'buy' | 'sell',
+    type: 'market' as 'market' | 'limit',
+    amount: '10',
+    price: '',
+  });
+  const [orderStatusMsg, setOrderStatusMsg] = useState<string | null>(null);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [routeSymbol, setRouteSymbol] = useState('CELO/USDC');
+  const [routeAmount, setRouteAmount] = useState('10');
+  const [routeResults, setRouteResults] = useState<any[]>([]);
+  const [routeLoading, setRouteLoading] = useState(false);
+
+  const loadExchanges = async () => {
+    setLoading(true);
+    try {
+      const res: any = await yukiApi.getConnectedExchanges();
+      const connectedExchanges = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+
+      const exchangesWithPositions = await Promise.all(
+        connectedExchanges.map(async (ex: any) => {
+          try {
+            const posRes: any = await yukiApi.getExchangePositions(ex.id);
+            const positions = Array.isArray(posRes?.data) ? posRes.data : Array.isArray(posRes) ? posRes : [];
+            return { ...ex, name: ex.name || ex.exchange, balance: Number(ex.balance ?? 0), balances: ex.balances || {}, positions };
+          } catch {
+            return { ...ex, name: ex.name || ex.exchange, balance: Number(ex.balance ?? 0), balances: ex.balances || {}, positions: [] };
+          }
+        })
+      );
+
+      setExchanges(exchangesWithPositions);
+    } catch (err) {
+      console.error('Failed to fetch exchanges:', err);
+      setExchanges([]);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const fetchExchanges = async () => {
-      try {
-        const connectedExchanges = await yukiApi.getConnectedExchanges();
-        
-        // Fetch positions for each exchange
-        const exchangesWithPositions = await Promise.all(
-          (connectedExchanges || []).map(async (ex: any) => {
-            try {
-              const positions = await yukiApi.getExchangePositions(ex.id);
-              return { ...ex, positions };
-            } catch (err) {
-              return { ...ex, positions: [] };
-            }
-          })
-        );
-        
-        setExchanges(exchangesWithPositions || []);
-      } catch (err) {
-        console.error('Failed to fetch exchanges:', err);
-        setExchanges([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchExchanges();
+    loadExchanges();
   }, []);
+
+  const handleOpenOrders = async (ex: Exchange) => {
+    setActiveOrderExchange(ex);
+    setOrderStatusMsg(null);
+    setOrdersLoading(true);
+    try {
+      const res: any = await yukiApi.listCexOpenOrders(ex.id);
+      const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setOpenOrders(list);
+    } catch (err: any) {
+      setOpenOrders([]);
+      setOrderStatusMsg(err?.message || 'Could not load open orders');
+    } finally {
+      setOrdersLoading(false);
+    }
+  };
+
+  const handlePlaceSpotOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeOrderExchange) return;
+    setSubmittingOrder(true);
+    setOrderStatusMsg(null);
+    try {
+      const res: any = await yukiApi.placeCexSpotOrder(activeOrderExchange.id, {
+        symbol: orderForm.symbol,
+        side: orderForm.side,
+        type: orderForm.type,
+        amount: Number(orderForm.amount),
+        price: orderForm.type === 'limit' ? Number(orderForm.price) : undefined,
+      });
+      setOrderStatusMsg(`Order placed (${res?.data?.orderId || 'submitted'})`);
+      await handleOpenOrders(activeOrderExchange);
+    } catch (err: any) {
+      setOrderStatusMsg(`Error: ${err?.message || 'Order failed'}`);
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
+  const handleCancelOrder = async (orderId: string, symbol?: string) => {
+    if (!activeOrderExchange) return;
+    try {
+      await yukiApi.cancelCexOrder(activeOrderExchange.id, orderId, symbol);
+      setOrderStatusMsg(`Canceled order ${orderId}`);
+      await handleOpenOrders(activeOrderExchange);
+    } catch (err: any) {
+      setOrderStatusMsg(`Cancel failed: ${err?.message || 'Unknown error'}`);
+    }
+  };
+
+  const handleCompareRoutes = async () => {
+    setRouteLoading(true);
+    try {
+      const res: any = await yukiApi.compareOrderRoutes(routeSymbol, Number(routeAmount) || 1, 'buy');
+      setRouteResults(Array.isArray(res?.data?.routes) ? res.data.routes : []);
+    } catch {
+      setRouteResults([]);
+    } finally {
+      setRouteLoading(false);
+    }
+  };
 
   const totalBalance = useMemo(() => {
     return exchanges.reduce((sum, ex) => sum + ex.balance, 0);
@@ -322,51 +400,168 @@ export default function CexManager() {
 
               {/* ACTIONS */}
               <div className="p-4 flex gap-2">
-                <button className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-sm font-semibold transition-colors flex-1">
-                  📊 View Orders
-                </button>
-                <button className="px-4 py-2 rounded bg-green-600 hover:bg-green-700 text-sm font-semibold transition-colors flex-1">
-                  ➕ Add API Key
-                </button>
-                <button className="px-2 py-2 rounded bg-red-600 hover:bg-red-700 text-sm font-semibold transition-colors" title="Delete">
-                  🗑️
+                <button
+                  onClick={() => handleOpenOrders(exchange)}
+                  className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-sm font-semibold transition-colors flex-1"
+                >
+                  📊 Spot Trade & Open Orders
                 </button>
               </div>
             </div>
           ))}
         </div>
 
+        {/* PER-CREDENTIAL SPOT ORDER & OPEN ORDERS DRAWER */}
+        {activeOrderExchange && (
+          <div className="bg-slate-800 rounded-lg p-5 border border-blue-500/40 space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="text-lg font-bold">
+                {activeOrderExchange.name} — Spot Orders & Execution
+              </h3>
+              <button
+                onClick={() => setActiveOrderExchange(null)}
+                className="text-xs px-2 py-1 rounded bg-slate-700 hover:bg-slate-600"
+              >
+                Close
+              </button>
+            </div>
+
+            {orderStatusMsg && (
+              <div className="text-xs px-3 py-2 rounded bg-slate-900 border border-slate-700 text-blue-300">
+                {orderStatusMsg}
+              </div>
+            )}
+
+            <form onSubmit={handlePlaceSpotOrder} className="grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Pair</label>
+                <input
+                  value={orderForm.symbol}
+                  onChange={(e) => setOrderForm({ ...orderForm, symbol: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Side</label>
+                <select
+                  value={orderForm.side}
+                  onChange={(e) => setOrderForm({ ...orderForm, side: e.target.value as 'buy' | 'sell' })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm"
+                >
+                  <option value="buy">Buy</option>
+                  <option value="sell">Sell</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Type</label>
+                <select
+                  value={orderForm.type}
+                  onChange={(e) => setOrderForm({ ...orderForm, type: e.target.value as 'market' | 'limit' })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm"
+                >
+                  <option value="market">Market</option>
+                  <option value="limit">Limit</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Amount</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={orderForm.amount}
+                  onChange={(e) => setOrderForm({ ...orderForm, amount: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm"
+                />
+              </div>
+              {orderForm.type === 'limit' && (
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Limit Price</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={orderForm.price}
+                    onChange={(e) => setOrderForm({ ...orderForm, price: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm"
+                  />
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={submittingOrder}
+                className="bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 rounded text-sm font-semibold disabled:opacity-50"
+              >
+                {submittingOrder ? 'Placing...' : 'Place Order'}
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold text-slate-400 uppercase">Open Exchange Orders</h4>
+              {ordersLoading ? (
+                <p className="text-xs text-slate-400">Loading open orders...</p>
+              ) : openOrders.length === 0 ? (
+                <p className="text-xs text-slate-500">No open orders on this account.</p>
+              ) : (
+                openOrders.map((ord: any) => (
+                  <div key={ord.id} className="bg-slate-900 rounded p-2.5 flex justify-between items-center text-xs">
+                    <span>
+                      <strong className="text-white">{ord.symbol}</strong> • {ord.side} {ord.amount} @ {ord.price ?? 'market'} ({ord.status})
+                    </span>
+                    <button
+                      onClick={() => handleCancelOrder(ord.id, ord.symbol)}
+                      className="px-2 py-1 rounded bg-rose-600/20 text-rose-300 hover:bg-rose-600/30"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
         {/* SMART ORDER ROUTING PREVIEW */}
         <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-          <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+          <h3 className="text-lg font-bold mb-2 flex items-center gap-2">
             <TrendingUp className="h-5 w-5" />
-            Smart Order Routing
+            Smart Order Routing Comparison
           </h3>
           <p className="text-slate-400 text-sm mb-4">
-            Execute orders across optimal venues (DEX/CEX) for best execution price
+            Compare live quotes across CEX & DEX venues via <code>/v1/yuki/routing/compare</code>
           </p>
-          <div className="bg-slate-700 rounded p-4">
-            <p className="text-sm text-slate-300 mb-3">
-              Example: Buy 10 ETH
-            </p>
-            <div className="space-y-2 text-sm">
-              <div className="flex justify-between items-center">
-                <span>Uniswap V3 (DEX)</span>
-                <span className="font-semibold">Price: $2,845 | Gas: $45 | Total: $28,495</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span>Kraken (CEX)</span>
-                <span className="font-semibold text-green-400">Price: $2,840 | Fee: $28.40 | Total: $28,428 ✓</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span>Coinbase (CEX)</span>
-                <span className="font-semibold">Price: $2,842 | Fee: $28.42 | Total: $28,450</span>
-              </div>
-            </div>
-            <button className="mt-4 w-full bg-green-600 hover:bg-green-700 px-4 py-2 rounded font-semibold transition-colors">
-              Execute Best Route (Save $67)
+          <div className="flex flex-wrap gap-2 mb-4">
+            <input
+              value={routeSymbol}
+              onChange={(e) => setRouteSymbol(e.target.value)}
+              className="bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-sm"
+              placeholder="CELO/USDC"
+            />
+            <input
+              type="number"
+              value={routeAmount}
+              onChange={(e) => setRouteAmount(e.target.value)}
+              className="bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-sm w-28"
+              placeholder="Amount"
+            />
+            <button
+              onClick={handleCompareRoutes}
+              disabled={routeLoading}
+              className="bg-blue-600 hover:bg-blue-500 px-4 py-1.5 rounded text-sm font-semibold"
+            >
+              {routeLoading ? 'Comparing...' : 'Compare Venues'}
             </button>
           </div>
+          {routeResults.length > 0 && (
+            <div className="bg-slate-700 rounded p-3 space-y-2 text-xs">
+              {routeResults.map((r: any) => (
+                <div key={r.id} className="flex justify-between items-center">
+                  <span className="font-semibold text-white">{r.venue} ({r.type})</span>
+                  <span className="text-slate-200">
+                    Price: ${Number(r.executionPrice).toFixed(4)} | Fee: ${Number(r.fee).toFixed(2)} | Total: ${Number(r.totalCost).toFixed(2)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

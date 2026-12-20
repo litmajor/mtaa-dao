@@ -26,59 +26,50 @@ export default function InvestmentPoolDetail() {
   const [investAmount, setInvestAmount] = useState('');
   const [withdrawShares, setWithdrawShares] = useState('');
 
-  // Fetch pool details - V1 endpoint (DAO-scoped)
-  // Currently extracting daoId from pool response
+  // Fetch pool details from /api/investment-pools/:id
   const { data: poolData, isLoading } = useQuery({
-    queryKey: [`/api/v1/daos/*/investment-pools/${id}`],
+    queryKey: [`/api/investment-pools/${id}`],
     queryFn: async () => {
-      const data = await authClient.get(`/api/v1/daos/*/investment-pools/${id}`);
-      if (data.daoId) setDaoId(data.daoId);
+      const data = await authClient.get(`/api/investment-pools/${id}`);
+      if (data.pool?.daoId) setDaoId(data.pool.daoId);
+      else if (data.daoId) setDaoId(data.daoId);
       return data;
     },
+    enabled: !!id,
   });
 
-  // Fetch user's investment - V1 endpoint
+  // Fetch user's investment
   const { data: myInvestment } = useQuery({
-    queryKey: daoId ? [daoId, `/api/v1/daos/${daoId}/investment-pools/${id}/my-investment`] : ['myInvestment-disabled'],
-    queryFn: async () => {
-      if (!daoId) return null;
-      return authClient.get(`/api/v1/daos/${daoId}/investment-pools/${id}/my-investment`);
-    },
-    enabled: !!daoId,
+    queryKey: [`/api/investment-pools/${id}/my-investment`],
+    queryFn: async () => authClient.get(`/api/investment-pools/${id}/my-investment`),
+    enabled: !!id,
   });
 
-  // Fetch pool analytics - V1 endpoint
+  // Fetch pool analytics
   const { data: analyticsData } = useQuery({
-    queryKey: daoId ? [daoId, `/api/v1/daos/${daoId}/investment-pools/${id}/analytics`] : ['analyticsData-disabled'],
-    queryFn: async () => {
-      if (!daoId) return null;
-      return authClient.get(`/api/v1/daos/${daoId}/investment-pools/${id}/analytics`);
-    },
-    enabled: !!daoId,
+    queryKey: [`/api/investment-pools/${id}/analytics`],
+    queryFn: async () => authClient.get(`/api/investment-pools/${id}/analytics`),
+    enabled: !!id,
   });
 
-  // Fetch performance chart data - V1 endpoint
+  // Fetch performance chart data
   const [chartPeriod, setChartPeriod] = useState('30');
   const { data: chartData } = useQuery({
-    queryKey: daoId ? [daoId, `/api/v1/daos/${daoId}/investment-pools/${id}/performance-chart`, chartPeriod] : ['chartData-disabled'],
-    queryFn: async () => {
-      if (!daoId) return null;
-      return authClient.get(`/api/v1/daos/${daoId}/investment-pools/${id}/performance-chart?days=${chartPeriod}`);
-    },
-    enabled: !!daoId,
+    queryKey: [`/api/investment-pools/${id}/performance-chart`, chartPeriod],
+    queryFn: async () =>
+      authClient.get(`/api/investment-pools/${id}/performance-chart?days=${chartPeriod}`),
+    enabled: !!id,
   });
 
-  // Invest mutation - V1 endpoint
+  // Invest mutation
   const investMutation = useMutation({
     mutationFn: async (amount: number) => {
-      if (!daoId) throw new Error('DAO context not loaded');
-      return authClient.post(`/api/v1/daos/${daoId}/investment-pools/${id}/invest`, { amountUsd: amount });
+      return authClient.post(`/api/investment-pools/${id}/invest`, { amountUsd: amount });
     },
     onSuccess: () => {
-      if (daoId) {
-        queryClient.invalidateQueries({ queryKey: [daoId, `/api/v1/daos/${daoId}/investment-pools/${id}`] });
-        queryClient.invalidateQueries({ queryKey: [daoId, `/api/v1/daos/${daoId}/investment-pools/${id}/my-investment`] });
-      }
+      queryClient.invalidateQueries({ queryKey: [`/api/investment-pools/${id}`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/investment-pools/${id}/my-investment`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/investment-pools/${id}/analytics`] });
       toast({
         title: 'Investment Successful!',
         description: 'Your shares have been minted',
@@ -95,17 +86,15 @@ export default function InvestmentPoolDetail() {
     },
   });
 
-  // Withdraw mutation - V1 endpoint
+  // Withdraw mutation
   const withdrawMutation = useMutation({
     mutationFn: async (shares: number) => {
-      if (!daoId) throw new Error('DAO context not loaded');
-      return authClient.post(`/api/v1/daos/${daoId}/investment-pools/${id}/withdraw`, { shares });
+      return authClient.post(`/api/investment-pools/${id}/withdraw`, { shares });
     },
     onSuccess: () => {
-      if (daoId) {
-        queryClient.invalidateQueries({ queryKey: [daoId, `/api/v1/daos/${daoId}/investment-pools/${id}`] });
-        queryClient.invalidateQueries({ queryKey: [daoId, `/api/v1/daos/${daoId}/investment-pools/${id}/my-investment`] });
-      }
+      queryClient.invalidateQueries({ queryKey: [`/api/investment-pools/${id}`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/investment-pools/${id}/my-investment`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/investment-pools/${id}/analytics`] });
       toast({
         title: 'Withdrawal Successful!',
         description: 'Funds sent to your wallet',

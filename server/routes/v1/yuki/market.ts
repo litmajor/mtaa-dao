@@ -299,24 +299,27 @@ router.get('/prices', async (req: Request, res: Response) => {
         // Fetch from primary price oracle
         const price = await priceOracle.getPrice(symbol);
 
-        if (price && typeof price === 'object' && 'price' in price) {
-          const priceValue = (price as any).price || 0;
+        if (price && typeof price === 'object' && ('priceUsd' in price || 'price' in price)) {
+          const priceValue = Number((price as any).priceUsd ?? (price as any).price ?? 0);
           prices[symbol] = {
             symbol,
             price: priceValue,
             currency: 'USD',
             timestamp: new Date().toISOString(),
-            source: 'priceOracle',
-            confidence: 0.95, // From oracle
+            source: (price as any).source || 'priceOracle',
+            confidence: (price as any).confidence ?? 0.95,
           };
 
-          // Optionally include 24h chart data
+          // Optionally include 24h chart summary from real oracle telemetry (no Math.random())
           if (query.include_charts === 'true') {
+            const change24h = Number((price as any).priceChange24h ?? 0);
+            const volume24h = Number((price as any).volume24h ?? 0);
+            const pct = Number.isFinite(change24h) ? Math.abs(change24h) / 100 : 0;
             prices[symbol].chart = {
-              high24h: priceValue * 1.05,
-              low24h: priceValue * 0.95,
-              change24h: (Math.random() - 0.5) * 10,
-              volume24h: Math.random() * 1000000,
+              high24h: Number((priceValue * (1 + pct)).toFixed(6)),
+              low24h: Number((priceValue * Math.max(0, 1 - pct)).toFixed(6)),
+              change24h,
+              volume24h,
             };
           }
         } else {

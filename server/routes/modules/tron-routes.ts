@@ -282,40 +282,13 @@ router.post('/tron/transfer/create', asyncHandler(async (req, res) => {
   }
 }));
 
-// Sign TRX transfer with private key
-router.post('/tron/transfer/sign', asyncHandler(async (req, res) => {
-  try {
-    const validated = z.object({
-      transaction: z.any(),
-      privateKey: z.string().length(66, { message: 'Private key must be 66 character hex string' })
-    }).parse(req.body);
-
-    const signingService = req.query.testnet === 'true' ? tronTestnetSigningService : tronSigningService;
-
-    const signedTx = await signingService.signTransactionWithPrivateKey(
-      validated.transaction,
-      validated.privateKey
-    );
-
-    res.json({
-      success: true,
-      message: 'Transaction signed successfully',
-      data: {
-        txID: signedTx.txID,
-        signature: signedTx.signature,
-        signedTx
-      }
-    });
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid input',
-        errors: error.errors
-      });
-    }
-    throw error;
-  }
+// Sign TRX transfer with private key (quarantined: use client-side TronLink signing + /broadcast)
+router.post('/tron/transfer/sign', asyncHandler(async (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    code: 'SERVER_KEY_SIGNING_DISABLED',
+    message: 'Server-side privateKey signing is disabled. Create an unsigned tx via /tron/transfer/create, sign in TronLink/wallet, and submit via /tron/transfer/broadcast.',
+  });
 }));
 
 // Broadcast signed TRON transaction

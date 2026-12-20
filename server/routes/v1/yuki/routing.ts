@@ -73,9 +73,9 @@ async function getQuoteWithTimeout<T>(
 
 const compareRoutesSchema = z.object({
   symbol: z.string().min(1, 'Symbol required'),
-  amount: z.number().positive('Amount must be positive'),
+  amount: z.coerce.number().positive('Amount must be positive'),
   side: z.enum(['buy', 'sell']).default('buy'),
-  exchanges: z.array(z.string()).optional(),
+  exchanges: z.union([z.array(z.string()), z.string().transform((s) => s.split(',').map((x) => x.trim()).filter(Boolean))]).optional(),
   goal: z.enum(['accumulate', 'execute', 'stealth', 'cheap']).optional(),
   urgency: z.enum(['low', 'medium', 'high']).optional(),
 });

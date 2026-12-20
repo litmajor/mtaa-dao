@@ -26,6 +26,7 @@ import { BalanceSummaryCache } from '../../../services/unifiedStatsCache';
 import { redis } from '../../../services/redis';
 import { futuresPositionRepository } from '../../../repositories/futuresPositionRepository';
 import { futuresMarketSupport } from '../../../services/futuresMarketSupport';
+import { cexRiskService, CexRiskError } from '../../../services/cexRiskService';
 import { computeIntentDigest } from '../../../services/execution/executionIntent';
 import {
   ExecutionPolicyError,
@@ -569,6 +570,13 @@ router.post('/:id/futures', isAuthenticated, async (req: Request, res: Response)
     }
 
     const exchange = credResult.rows[0].exchange?.toLowerCase();
+    await cexRiskService.enforceOrderRisk({
+      userId,
+      symbol: params.symbol,
+      amount: params.amount,
+      priceUsd: params.entryPrice,
+      leverage: params.leverage,
+    });
     const [baseAsset, quoteAsset] = params.symbol.split('/');
     const side = params.side === 'long' ? 'buy' : 'sell';
     const idempotencyKey = (req.headers['idempotency-key'] as string) || crypto.randomUUID();
@@ -1061,6 +1069,153 @@ router.post('/:id/positions/size', isAuthenticated, async (req: Request, res: Re
     return res.status(400).json({
       success: false,
       error: error instanceof Error ? error.message : 'Position sizing failed',
+    });
+  }
+});
+
+/**
+ * POST /v1/yuki/exchanges/accounts/:id/orders
+ * Place a spot market or limit order on a user-owned CEX credential.
+ */
+router.post('/:id/orders', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const spotOrderSchema = z.object({
+      symbol: z.string().min(3),
+      side: z.enum(['buy', 'sell']),
+      type: z.enum(['market', 'limit']).default('market'),
+      amount: z.number().positive(),
+      price: z.number().positive().optional(),
+    });
+    const body = spotOrderSchema.parse(req.body);
+    if (body.type === 'limit' && !body.price) {
+      return res.status(400).json({ success: false, error: 'price is required for limit orders' });
+    }
+
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+
+    const credentialId = String(req.params.id);
+    const credResult = await pool.query(
+      `SELECT id, exchange FROM cex_credentials WHERE id = $1 AND user_id = $2 AND is_active = true`,
+      [credentialId, userId]
+    );
+    if (credResult.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Exchange account not found' });
+    }
+
+    await cexRiskService.enforceOrderRisk({
+      userId,
+      symbol: body.symbol,
+      amount: body.amount,
+      priceUsd: body.price,
+    });
+
+    const idempotencyKey = (req.headers['idempotency-key'] as string) || crypto.randomUUID();
+    const result =
+      body.type === 'limit'
+        ? await ccxtService.placeLimitOrderForCredential(
+            credentialId,
+            userId,
+            body.symbol,
+            body.side,
+            body.amount,
+            body.price!,
+            idempotencyKey
+          )
+        : await ccxtService.placeMarketOrderForCredential(
+            credentialId,
+            userId,
+            body.symbol,
+            body.side,
+            body.amount,
+            idempotencyKey
+          );
+
+    return res.json({
+      success: true,
+      data: {
+        credentialId,
+        exchange: credResult.rows[0].exchange,
+        type: body.type,
+        ...result,
+      },
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid order parameters', details: error.errors });
+    }
+    if (error instanceof CexRiskError) {
+      return res.status(error.statusCode).json({ success: false, error: error.message, code: error.code });
+    }
+    logger.error('[YUKI][EXCHANGES] Failed to place spot order', { error });
+    return res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to place order',
+    });
+  }
+});
+
+/**
+ * GET /v1/yuki/exchanges/accounts/:id/orders
+ * List open orders on a user-owned CEX credential.
+ */
+router.get('/:id/orders', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+
+    const credentialId = String(req.params.id);
+    const credResult = await pool.query(
+      `SELECT id, exchange FROM cex_credentials WHERE id = $1 AND user_id = $2 AND is_active = true`,
+      [credentialId, userId]
+    );
+    if (credResult.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Exchange account not found' });
+    }
+
+    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : undefined;
+    const orders = await ccxtService.fetchOpenOrdersForCredential(credentialId, userId, symbol);
+    return res.json({ success: true, data: orders });
+  } catch (error) {
+    logger.error('[YUKI][EXCHANGES] Failed to list open orders', { error });
+    return res.status(500).json({ success: false, error: 'Failed to fetch open orders' });
+  }
+});
+
+/**
+ * DELETE /v1/yuki/exchanges/accounts/:id/orders/:orderId
+ * Cancel an open order on a user-owned CEX credential.
+ */
+router.delete('/:id/orders/:orderId', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+
+    const credentialId = String(req.params.id);
+    const orderId = String(req.params.orderId);
+    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : undefined;
+
+    const credResult = await pool.query(
+      `SELECT id, exchange FROM cex_credentials WHERE id = $1 AND user_id = $2 AND is_active = true`,
+      [credentialId, userId]
+    );
+    if (credResult.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Exchange account not found' });
+    }
+
+    const canceled = await ccxtService.cancelOrderForCredential(credentialId, userId, orderId, symbol);
+    return res.json({ success: true, data: canceled });
+  } catch (error) {
+    logger.error('[YUKI][EXCHANGES] Failed to cancel order', { error });
+    return res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to cancel order',
     });
   }
 });

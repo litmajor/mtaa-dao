@@ -85,8 +85,8 @@ import {
 } from '../middleware/simulationQuarantine';
 import dexRouter from '../routes/v1/yuki/dex';
 import alertsRouter from '../routes/v1/yuki/alerts';
-import portfolioRouter from '../routes/v1/yuki/portfolio';
-import riskRouter from '../routes/v1/yuki/risk';
+import executeRouter from '../routes/v1/yuki/execute';
+import stakingRouter from '../routes/v1/yuki/staking';
 import { kwetuService } from '../services/kwetuService';
 import { pendingActionService } from '../services/pendingActionService';
 import { KwetuCore } from '../core/kwetu';
@@ -148,22 +148,29 @@ describe('YUKI Phase 0 Execution-Authority Hardening', () => {
       expect(res3.body.ok).toBe(true);
     });
 
-    it('quarantines /v1/yuki/portfolio and /v1/yuki/risk/settings with 501', async () => {
+    it('quarantines /v1/yuki/execute/move and /v1/yuki/staking/stake with 501', async () => {
       const { accessToken } = generateTokens({ sub: 'user-1', role: 'user' });
       const app = express();
+      app.use(cookieParser());
       app.use(express.json());
-      app.use('/portfolio', portfolioRouter);
-      app.use('/risk', riskRouter);
+      app.use('/execute', executeRouter);
+      app.use('/staking', stakingRouter);
 
       const pRes = await request(app)
-        .get('/portfolio')
-        .set('Authorization', `Bearer ${accessToken}`);
+        .post('/execute/move')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .set('Cookie', 'csrf_token=csrf-1')
+        .set('x-csrf-token', 'csrf-1')
+        .send({ fromAccount: 'a', toAccount: 'b', token: 'USDC', amount: '10' });
       expect(pRes.status).toBe(501);
       expect(pRes.body.code).toBe('SIMULATION_QUARANTINED');
 
       const rRes = await request(app)
-        .get('/risk/settings')
-        .set('Authorization', `Bearer ${accessToken}`);
+        .post('/staking/stake')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .set('Cookie', 'csrf_token=csrf-1')
+        .set('x-csrf-token', 'csrf-1')
+        .send({ amount: 10, lockPeriodDays: 30 });
       expect(rRes.status).toBe(501);
       expect(rRes.body.code).toBe('SIMULATION_QUARANTINED');
     });

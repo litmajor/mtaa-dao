@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../utils/logger', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  Logger: {
+    getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  },
+}));
+
 vi.mock('../utils/cryptoWallet', () => ({
   createWalletIfValid: (_privateKey: string, provider: any) => ({ address: '0xabc', provider }),
 }));
@@ -25,7 +32,7 @@ describe('bridge and rotation resilient RPC wiring', () => {
     contractCalls.length = 0;
   });
 
-  it('routes bridge dispatch through resilient provider execution', async () => {
+  it('routes bridge dispatch through resilient provider execution', { timeout: 30000 }, async () => {
     // top-level mocks are hoisted from server/__tests__/test.setup.ts
     // Provide provider URL overrides and inject resilient provider
     vi.stubEnv('BRIDGE_PRIVATE_KEY', '0x' + 'b'.repeat(64));

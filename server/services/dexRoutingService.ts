@@ -268,6 +268,9 @@ class DexRoutingService {
     return [
       { name: 'Mento', id: 'mento', chain: 'celo', type: 'mento' },
       { name: 'Ubeswap', id: 'ubeswap', chain: 'celo', type: 'ubeswap' },
+      { name: 'Aerodrome', id: 'aerodrome', chain: 'base', type: 'aerodrome' },
+      { name: 'Uniswap V3 (Base)', id: 'uniswap-base', chain: 'base', type: 'uniswap' },
+      { name: 'Uniswap V3 (Robinhood)', id: 'uniswap-robinhood', chain: 'robinhood', type: 'uniswap' },
       { name: 'Uniswap', id: 'uniswap', chain: 'ethereum', type: 'uniswap' },
       { name: 'Curve', id: 'curve', chain: 'ethereum', type: 'curve' },
       { name: 'Balancer', id: 'balancer', chain: 'ethereum', type: 'balancer' },
@@ -281,6 +284,17 @@ class DexRoutingService {
       return [
         { name: 'Mento', id: 'mento', chain: 'celo', type: 'mento' },
         { name: 'Ubeswap', id: 'ubeswap', chain: 'celo', type: 'ubeswap' },
+      ];
+    }
+    if (chainName === 'base') {
+      return [
+        { name: 'Aerodrome', id: 'aerodrome', chain: 'base', type: 'aerodrome' },
+        { name: 'Uniswap V3 (Base)', id: 'uniswap-base', chain: 'base', type: 'uniswap' },
+      ];
+    }
+    if (chainName === 'robinhood') {
+      return [
+        { name: 'Uniswap V3 (Robinhood)', id: 'uniswap-robinhood', chain: 'robinhood', type: 'uniswap' },
       ];
     }
 

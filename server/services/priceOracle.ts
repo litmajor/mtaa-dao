@@ -132,10 +132,12 @@ const cfg = {
   valuationDexMinLiquidityUsd: Number(
     process.env.VALUATION_DEX_MIN_LIQUIDITY_USD ?? 25_000
   ),
-  /** Circuit: freeze if move exceeds this % vs last good within window */
+  /** Circuit: freeze if move exceeds this % vs either price anchor */
   circuitMaxJumpPct: Number(process.env.VALUATION_CIRCUIT_JUMP_PCT ?? 8),
   circuitWindowMs: Number(process.env.VALUATION_CIRCUIT_WINDOW_MS ?? 60_000),
 };
+
+const CIRCUIT_ANCHOR_HALF_LIFE_MS = 30 * 60_000;
 
 const COINGECKO_API = 'https://api.coingecko.com/api/v3';
 
@@ -295,9 +297,12 @@ export class PriceOracleService {
   private pendingValuationRequests = new Map<string, Promise<ValuationPrice | null>>();
   private failureCooldowns = new Map<string, FailureCooldown>();
   private lastGoodValuation = new Map<string, LastGoodValuation>();
+  private valuationAnchor = new Map<string, LastGoodValuation>();
   private frozenUntil = new Map<string, number>(); // circuit breaker
   private valuationCache = new TtlMap<ValuationPrice>();
   private valuationAllowlist = new Map<string, ValuationAssetConfig>();
+  private allowlistVersion = 0;
+  private allowlistReady: Promise<number> = Promise.resolve(0);
   /** Why a source last returned nothing, so an empty quorum can be explained instead of guessed. */
   private sourceNotes = new Map<string, string>();
   private note(symbol: string, source: string, reason: string): void {
@@ -348,7 +353,8 @@ export class PriceOracleService {
   constructor() {
     this.subscribeToGatewayEvents();
     this.chainlinkReady = this.initChainlinkFeeds();
-    void this.reloadValuationAllowlist().catch((err) => {
+    this.allowlistReady = this.reloadValuationAllowlist();
+    void this.allowlistReady.catch((err) => {
       logger.error('[PriceOracle] Failed to load valuation allowlist', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -372,6 +378,7 @@ export class PriceOracleService {
     symbol: string,
     options: ValuationOptions = {}
   ): Promise<ValuationPrice | null> {
+    await this.allowlistReady;
     const upper = symbol.toUpperCase();
     const allow = this.valuationAllowlist.get(upper);
     if (!allow) {
@@ -385,7 +392,8 @@ export class PriceOracleService {
       options.maxDeviationPct ?? allow.maxDeviationPct
     );
     const applyHaircut = options.applyHaircut !== false;
-    const cacheKey = `${upper}:${minSources}:${maxDeviationPct}:${applyHaircut ? 'haircut' : 'raw'}`;
+    const allowlistVersion = this.allowlistVersion;
+    const cacheKey = `${upper}:${minSources}:${maxDeviationPct}:${applyHaircut ? 'haircut' : 'raw'}:${allowlistVersion}`;
     const cached = this.valuationCache.get(cacheKey);
     if (cached && Date.now() - cached.asOf.getTime() <= cfg.valuationMaxAgeMs) {
       return cached;
@@ -393,7 +401,7 @@ export class PriceOracleService {
     const pending = this.pendingValuationRequests.get(cacheKey);
     if (pending) return pending;
 
-    const request = this.fetchValuationPrice(upper, allow, options);
+    const request = this.fetchValuationPrice(upper, allow, options, allowlistVersion);
     this.pendingValuationRequests.set(cacheKey, request);
     try {
       return await request;
@@ -407,6 +415,7 @@ export class PriceOracleService {
    * Reads live sources once (no cache, no circuit state change) and reports the reason each one is missing.
    */
   async diagnoseValuation(symbol: string) {
+    await this.allowlistReady;
     const upper = symbol.toUpperCase();
     const allow = this.valuationAllowlist.get(upper);
     if (!allow) return { symbol: upper, allowlisted: false as const };
@@ -423,7 +432,7 @@ export class PriceOracleService {
     const bySource = new Map<string, SourceQuote>();
     for (const q of [...quotes, ...(chainlinkQuote ? [chainlinkQuote] : [])]) if (!bySource.has(q.source)) bySource.set(q.source, q);
 
-    const rows = (['coingecko', 'dexscreener', 'uniswap-v3', 'chainlink'] as const).map((source) => {
+    const rows = (['ccxt', 'coingecko', 'dexscreener', 'uniswap-v3', 'chainlink'] as const).map((source) => {
       const q = bySource.get(source);
       let countsTowardQuorum = false;
       let reason: string | undefined;
@@ -446,7 +455,29 @@ export class PriceOracleService {
     });
     const counted = rows.filter((r) => r.countsTowardQuorum);
     const med = counted.length ? median(counted.map((r) => r.priceUsd as number)) : null;
-    const inBand = med === null ? [] : counted.filter((r) => relDeviation(r.priceUsd as number, med) <= allow.maxDeviationPct);
+    let inBand = med === null ? [] : counted.filter((r) => relDeviation(r.priceUsd as number, med) <= allow.maxDeviationPct);
+    if (counted.length === 2 && relDeviation(counted[0].priceUsd as number, counted[1].priceUsd as number) > allow.maxDeviationPct) {
+      inBand = [];
+    }
+    const consensusPrice = inBand.length
+      ? median(inBand.map((row) => row.priceUsd as number))
+      : null;
+    const chainlinkAnchorAgrees = Boolean(
+      feed?.mode === 'anchor' &&
+      chainlinkQuote &&
+      consensusPrice !== null &&
+      relDeviation(chainlinkQuote.priceUsd, consensusPrice) <= (feed.anchorMaxDeviationPct ?? 0)
+    );
+    const hasTrustedSource =
+      inBand.some((row) => row.source === 'ccxt') ||
+      Boolean(
+        feed?.mode === 'quorum' &&
+        inBand.some((row) => row.source === 'chainlink') &&
+        chainlinkQuote &&
+        consensusPrice !== null &&
+        relDeviation(chainlinkQuote.priceUsd, consensusPrice) <= allow.maxDeviationPct
+      ) ||
+      chainlinkAnchorAgrees;
     return {
       symbol: upper,
       allowlisted: true as const,
@@ -456,7 +487,8 @@ export class PriceOracleService {
       cexExcludedByDesign: CEX_INCOMPATIBLE_STABLES.has(upper),
       outliersRemoved: counted.length - inBand.length,
       sourcesInAgreement: inBand.length,
-      wouldPass: inBand.length >= minSources,
+      hasTrustedSource,
+      wouldPass: inBand.length >= minSources && hasTrustedSource,
       circuitOpenUntil: (this.frozenUntil.get(upper) ?? 0) > now ? new Date(this.frozenUntil.get(upper)!).toISOString() : null,
       chainlinkConfigInvalid: this.chainlinkGlobalConfigInvalid || this.chainlinkInvalidSymbols.has(upper),
     };
@@ -465,7 +497,8 @@ export class PriceOracleService {
   private async fetchValuationPrice(
     upper: string,
     allow: ValuationAssetConfig,
-    options: ValuationOptions
+    options: ValuationOptions,
+    allowlistVersion: number
   ): Promise<ValuationPrice | null> {
     // Circuit still open?
     const frozenUntil = this.frozenUntil.get(upper) ?? 0;
@@ -523,7 +556,14 @@ export class PriceOracleService {
 
     // Outlier rejection against the median of independent source families.
     const rawPrices = accepted.map((q) => q.priceUsd);
-    if (rawPrices.length >= 2) {
+    if (rawPrices.length === 2) {
+      if (relDeviation(rawPrices[0], rawPrices[1]) > maxDev) {
+        for (const quote of accepted) {
+          rejected.push({ ...quote, reason: `pairwise spread exceeds ${maxDev}%` });
+        }
+        accepted.length = 0;
+      }
+    } else if (rawPrices.length > 2) {
       const med = median(rawPrices);
       const kept: SourceQuote[] = [];
       for (const q of accepted) {
@@ -554,27 +594,51 @@ export class PriceOracleService {
       upper,
       feed,
       chainlinkQuote,
-      priceUsd
+      priceUsd,
+      maxDev
     );
     if (chainlinkEvaluation.reject) return null;
 
-    // Circuit breaker vs last good
-    const last = this.lastGoodValuation.get(upper);
-    if (last && Date.now() - last.at < cfg.circuitWindowMs) {
-      const jump = relDeviation(priceUsd, last.priceUsd);
-      if (jump > cfg.circuitMaxJumpPct) {
-        this.frozenUntil.set(upper, Date.now() + cfg.circuitWindowMs);
-        logger.error('[PriceOracle:Valuation] Circuit breaker tripped', {
-          symbol: upper,
-          previous: last.priceUsd,
-          next: priceUsd,
-          jumpPct: jump,
-        });
-        return null;
-      }
+    const hasTrustedSource =
+      accepted.some((quote) => quote.source === 'ccxt' || quote.source === 'chainlink') ||
+      (feed?.mode === 'anchor' && chainlinkEvaluation.status?.status === 'agreed');
+    if (!hasTrustedSource) {
+      logger.warn('[PriceOracle:Valuation] No trusted valuation source — fail closed', {
+        symbol: upper,
+        sources: accepted.map((quote) => quote.source),
+      });
+      return null;
     }
 
-    this.lastGoodValuation.set(upper, { priceUsd, at: Date.now() });
+    // Check both the latest accepted price and the slower-moving anchor.
+    const last = this.lastGoodValuation.get(upper);
+    const anchor = this.valuationAnchor.get(upper);
+    const lastJump = last ? relDeviation(priceUsd, last.priceUsd) : 0;
+    const anchorJump = anchor ? relDeviation(priceUsd, anchor.priceUsd) : 0;
+    if (lastJump > cfg.circuitMaxJumpPct || anchorJump > cfg.circuitMaxJumpPct) {
+      this.frozenUntil.set(upper, Date.now() + cfg.circuitWindowMs);
+      logger.error('[PriceOracle:Valuation] Circuit breaker tripped', {
+        symbol: upper,
+        previous: last?.priceUsd,
+        anchor: anchor?.priceUsd,
+        next: priceUsd,
+        jumpPct: Math.max(lastJump, anchorJump),
+      });
+      return null;
+    }
+
+    const valuationAt = Date.now();
+    this.lastGoodValuation.set(upper, { priceUsd, at: valuationAt });
+    if (!anchor) {
+      this.valuationAnchor.set(upper, { priceUsd, at: valuationAt });
+    } else {
+      const elapsedMs = Math.max(0, valuationAt - anchor.at);
+      const alpha = 1 - 0.5 ** (elapsedMs / CIRCUIT_ANCHOR_HALF_LIFE_MS);
+      this.valuationAnchor.set(upper, {
+        priceUsd: anchor.priceUsd + (priceUsd - anchor.priceUsd) * alpha,
+        at: valuationAt,
+      });
+    }
 
     const confidence = this.scoreConfidence(accepted, allow.assetClass);
 
@@ -588,8 +652,10 @@ export class PriceOracleService {
       haircutPriceUsd: this.applyHaircut(priceUsd, allow, options),
       ...(chainlinkEvaluation.status ? { chainlink: chainlinkEvaluation.status } : {}),
     };
-    const cacheKey = `${upper}:${minSources}:${maxDev}:${options.applyHaircut !== false ? 'haircut' : 'raw'}`;
-    this.valuationCache.set(cacheKey, result, Math.min(cfg.cacheTtlMs, cfg.valuationMaxAgeMs));
+    const cacheKey = `${upper}:${minSources}:${maxDev}:${options.applyHaircut !== false ? 'haircut' : 'raw'}:${allowlistVersion}`;
+    if (this.allowlistVersion === allowlistVersion) {
+      this.valuationCache.set(cacheKey, result, Math.min(cfg.cacheTtlMs, cfg.valuationMaxAgeMs));
+    }
 
     logger.info('[PriceOracle:Valuation] OK', {
       symbol: upper,
@@ -624,15 +690,23 @@ export class PriceOracleService {
   }
 
   /** Symbols permitted for settlement / TVL */
-  getValuationAllowlist(): string[] {
+  async getValuationAllowlist(): Promise<string[]> {
+    await this.allowlistReady;
     return Array.from(this.valuationAllowlist.keys()).sort();
   }
 
-  isValuationAllowlisted(symbol: string): boolean {
+  async isValuationAllowlisted(symbol: string): Promise<boolean> {
+    await this.allowlistReady;
     return this.valuationAllowlist.has(symbol.toUpperCase());
   }
 
-  async reloadValuationAllowlist(): Promise<number> {
+  reloadValuationAllowlist(): Promise<number> {
+    const reload = this.loadValuationAllowlist();
+    this.allowlistReady = reload;
+    return reload;
+  }
+
+  private async loadValuationAllowlist(): Promise<number> {
     const rows = await db
       .select()
       .from(valuationAssets)
@@ -673,6 +747,7 @@ export class PriceOracleService {
     }
 
     this.valuationAllowlist = next;
+    this.allowlistVersion += 1;
     this.valuationCache.clear();
     logger.info('[PriceOracle] Valuation allowlist reloaded', { count: next.size });
     return next.size;
@@ -802,7 +877,8 @@ export class PriceOracleService {
     symbol: string,
     feed: ChainlinkFeedConfig | undefined,
     quote: SourceQuote | null,
-    marketPriceUsd: number
+    marketPriceUsd: number,
+    maxDeviationPct: number
   ): { reject: boolean; status?: ChainlinkValuationStatus } {
     if (!feed || feed.mode === 'off') return { reject: false };
     const base = { mode: feed.mode, kind: feed.kind };
@@ -846,6 +922,15 @@ export class PriceOracleService {
     }
 
     if (feed.mode === 'quorum') {
+      if (deviationPct > maxDeviationPct) {
+        logger.error('[PriceOracle:Valuation] Chainlink quorum deviation — fail closed', {
+          symbol,
+          marketPriceUsd,
+          limitPct: maxDeviationPct,
+          ...detail,
+        });
+        return { reject: true };
+      }
       return {
         reject: false,
         status: { ...base, status: 'quorum', ...detail },
@@ -906,7 +991,7 @@ export class PriceOracleService {
         source: 'ccxt',
         priceUsd: median(validQuotes.map((quote) => quote.mid)),
         exchangeCount: validQuotes.length,
-        asOf: Math.max(...validQuotes.map((quote) => quote.timestamp)) || Date.now(),
+        asOf: Math.min(...validQuotes.map((quote) => quote.timestamp)),
       };
     } catch (err) {
       logger.debug('[PriceOracle:Valuation] CEX quote failed', {
@@ -1622,7 +1707,7 @@ export class PriceOracleService {
   private queueForDiscovery(symbol: string): void {
     const upper = symbol.toUpperCase();
     if (this.symbolToGeckoId.has(upper)) return;
-    if (this.isValuationAllowlisted(upper)) return; // discovery never grants valuation permission
+    if (this.valuationAllowlist.has(upper)) return; // discovery never grants valuation permission
     const retryAt = this.discovery.failedSymbols.get(upper);
     if (retryAt !== undefined) {
       if (retryAt > Date.now()) {
@@ -1861,7 +1946,7 @@ export class PriceOracleService {
       const batch = holdings.slice(index, index + maxConcurrency);
       const results = await Promise.all(batch.map(async (holding) => {
         const sym = holding.symbol.toUpperCase();
-        if (preferValuation && this.isValuationAllowlisted(sym)) {
+        if (preferValuation && await this.isValuationAllowlisted(sym)) {
           const valuation = await this.getValuationPrice(sym);
           if (!valuation) return { sym, missing: true as const };
           const px = valuation.haircutPriceUsd ?? valuation.priceUsd;

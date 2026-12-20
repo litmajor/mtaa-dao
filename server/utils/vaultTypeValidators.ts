@@ -442,10 +442,18 @@ export const validateWithdrawalRequest = (
   }
 
   // 1. Check if withdrawal is allowed for this vault type
-  if (!rules.allowWithdraw) {
+  // Savings vaults allow withdrawal once their lock period has expired
+  const isExpiredSavings =
+    vaultType === 'savings' && Boolean(lockedUntil) && new Date(lockedUntil!) <= new Date();
+
+  if (!rules.allowWithdraw && !isExpiredSavings) {
     return { 
       allowed: false, 
-      reason: `${vaultType} vault does not allow withdrawals`,
+      reason:
+        vaultType === 'savings'
+          ? 'Savings vault is locked until lock duration expires'
+          : `${vaultType} vault does not allow withdrawals`,
+      lockedUntil,
     };
   }
 
@@ -507,8 +515,8 @@ export const validateWithdrawalRequest = (
       }
     }
 
-    // Check if multisig is required (operational treasuries MUST have multisig)
-    const multisigRequired = rules.requiresMultisig || customConfig?.requiresMultisig || false;
+    // Check if multisig is required (operational DAO treasuries/vaults ALWAYS require multisig)
+    const multisigRequired = rules.requiresMultisig || customConfig?.requiresMultisig || isDAOVault;
     return {
       allowed: true,
       requiresMultisig: multisigRequired,

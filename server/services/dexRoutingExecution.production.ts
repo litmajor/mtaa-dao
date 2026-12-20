@@ -85,7 +85,7 @@ export interface SwapOrder {
 export interface RoutingResult {
   asset: string;
   action: 'buy' | 'sell';
-  venue: 'uniswap' | 'curve' | 'balancer' | 'cex' | 'mento' | 'ubeswap';
+  venue: 'uniswap' | 'curve' | 'balancer' | 'cex' | 'mento' | 'ubeswap' | 'aerodrome';
   expectedPrice: number;
   expectedSlippage: number;
   expectedGasCost: number;
@@ -106,6 +106,8 @@ const DEADLINE_SECONDS_BY_CHAIN: Record<string, number> = {
   arbitrum: 300,
   optimism: 300,
   celo: 180,
+  base: 180,
+  robinhood: 180,
 };
 
 function getDeadlineSeconds(chain: string, override?: number): number {
@@ -193,6 +195,8 @@ class ProductionDexRouting {
           arbitrum: process.env.ARBITRUM_RPC_URL,
           optimism: process.env.OPTIMISM_RPC_URL,
           celo: process.env.CELO_RPC_URL || 'https://forno.celo.org',
+          base: process.env.BASE_RPC_URL || 'https://mainnet.base.org',
+          robinhood: process.env.ROBINHOOD_RPC_URL || 'https://rpc.testnet.chain.robinhood.com',
         }[chain] || 'https://eth.llamarpc.com';
 
       const provider = new ethers.JsonRpcProvider(rpcUrl);
@@ -222,6 +226,15 @@ class ProductionDexRouting {
       if (uniswapRoute) results.push(uniswapRoute);
     } catch (error) {
       logger.warn('[DexRouting] Uniswap V3 routing failed:', { error });
+    }
+
+    if (chain === 'base') {
+      try {
+        const aeroRoute = await this.queryAerodrome(order);
+        if (aeroRoute) results.push(aeroRoute);
+      } catch (error) {
+        logger.warn('[DexRouting] Aerodrome (Base) routing failed:', { error });
+      }
     }
 
     try {
@@ -285,6 +298,55 @@ class ProductionDexRouting {
     }
   }
 
+  private async queryAerodrome(order: SwapOrder): Promise<RoutingResult | null> {
+    const AERODROME_ROUTER = '0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43';
+    const AERODROME_FACTORY = '0x420DD381b31aEf6683db6B902084cB0FFECe40Da';
+    const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+    const BASE_WETH = '0x4200000000000000000000000000000000000006';
+
+    const provider = this.getProvider('base');
+    const tokenIn = order.action === 'buy' ? BASE_USDC : await this.getTokenAddress(order.asset, 'base');
+    const tokenOut = order.action === 'buy' ? await this.getTokenAddress(order.asset, 'base') : BASE_USDC;
+
+    const router = new ethers.Contract(
+      AERODROME_ROUTER,
+      ['function getAmountsOut(uint256 amountIn, (address from, address to, bool stable, address factory)[] routes) view returns (uint256[] amounts)'],
+      provider
+    );
+    const inDecimals = await this.getTokenDecimals(tokenIn, provider);
+    const outDecimals = await this.getTokenDecimals(tokenOut, provider);
+    const amountIn = ethers.parseUnits(order.amountUsd.toString(), inDecimals);
+
+    let amounts: bigint[];
+    let path: string[] = [tokenIn, tokenOut];
+    try {
+      amounts = await router.getAmountsOut(amountIn, [{ from: tokenIn, to: tokenOut, stable: false, factory: AERODROME_FACTORY }]);
+    } catch {
+      path = [tokenIn, BASE_WETH, tokenOut];
+      amounts = await router.getAmountsOut(amountIn, [
+        { from: tokenIn, to: BASE_WETH, stable: false, factory: AERODROME_FACTORY },
+        { from: BASE_WETH, to: tokenOut, stable: false, factory: AERODROME_FACTORY },
+      ]);
+    }
+
+    const amountOut = amounts[amounts.length - 1];
+    const outFloat = Number(ethers.formatUnits(amountOut, outDecimals));
+    if (!Number.isFinite(outFloat) || outFloat <= 0) return null;
+
+    return {
+      asset: order.asset,
+      action: order.action,
+      venue: 'aerodrome',
+      expectedPrice: order.action === 'buy' ? order.amountUsd / outFloat : outFloat / order.amountUsd,
+      expectedSlippage: 0.25,
+      expectedGasCost: 0.05,
+      routableAmount: order.amountUsd,
+      routePath: path,
+      resolvedProvider: AERODROME_ROUTER,
+      confidence: 0.92,
+    };
+  }
+
   /**
    * Query Uniswap V3 for swap quotes.
    *
@@ -303,6 +365,8 @@ class ProductionDexRouting {
       polygon: 137,
       arbitrum: 42161,
       optimism: 10,
+      base: 8453,
+      robinhood: Number(process.env.ROBINHOOD_CHAIN_ID || 46630),
     };
     const chainId = CHAIN_IDS[chain];
     if (!chainId) {
@@ -873,26 +937,8 @@ class ProductionDexRouting {
       const swapUrl = ONE_INCH_SWAP_API.replace('{chainId}', chainId.toString());
       const provider = this.getProvider(chain);
 
-      if (process.env.NODE_ENV === 'test' || !process.env.ONE_INCH_API_KEY) {
-        logger.info('[DexRouting] 1inch API key missing or in test mode. Simulating swap transaction payload.');
-
-        const mockToken = await this.getTokenAddress(order.asset, chain);
-        const erc20Interface = new ethers.Interface(['function transfer(address to, uint256 amount)']);
-        const simulatedAmount = ethers.parseUnits('0.1', 6);
-
-        const fakeHash = '0x' + Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
-        const fakeTx: any = {
-          hash: fakeHash,
-          wait: async () => ({
-            transactionHash: fakeHash,
-            gasUsed: BigInt(100000),
-            gasPrice: BigInt(2000000000),
-            status: 1,
-          }),
-        };
-
-        logger.info(`[DexRouting] Returning simulated tx ${fakeHash}`);
-        return fakeTx as any;
+      if (!process.env.ONE_INCH_API_KEY) {
+        throw new Error('ONE_INCH_API_KEY is required for 1inch swap execution');
       }
 
       const response = await axios.get(swapUrl, {

@@ -39,14 +39,12 @@ export default function InvestmentPools() {
   const [showWalletConnect, setShowWalletConnect] = useState(false);
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['/api/v1/daos/*/investment-pools', { chainId, userAddress: address }],
+    queryKey: ['/api/investment-pools', { chainId, userAddress: address }],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (chainId) params.append('chainId', chainId.toString());
       if (address) params.append('userAddress', address);
-      
-      // TODO: Create V1 root-level pool listing endpoint or aggregate from accessible DAOs
-      return authClient.get(`/api/v1/daos/*/investment-pools?${params.toString()}`);
+      return authClient.get(`/api/investment-pools?${params.toString()}`);
     },
     enabled: isConnected, // Only fetch when wallet is connected
   });
@@ -54,11 +52,11 @@ export default function InvestmentPools() {
   // Show wallet connection prompt if not connected
   if (!isConnected) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-900 to-purple-900 flex items-center justify-center p-4">
-        <Card className="p-8 text-center max-w-md bg-white/80 backdrop-blur-xl rounded-2xl shadow-lg border border-white/20">
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+        <Card className="p-8 text-center max-w-md bg-slate-900/90 backdrop-blur-xl rounded-2xl shadow-lg border border-slate-700 text-white">
           <Crown className="w-16 h-16 mx-auto mb-4 text-purple-400" />
-          <h2 className="text-2xl font-bold mb-4 text-gray-900">Connect Your Wallet</h2>
-          <p className="text-gray-600 mb-6">
+          <h2 className="text-2xl font-bold mb-4 text-white">Connect Your Wallet</h2>
+          <p className="text-slate-300 mb-6">
             <strong>Web3 Required:</strong> Investment pools are secured on-chain. Choose your preferred wallet provider.
           </p>
           

@@ -14,6 +14,11 @@
 import express, { type Request, type Response } from 'express';
 import { isAuthenticated } from '../auth';
 import { assetGraphService } from '../services/assetGraphService';
+import {
+  getAmaraVaultsAndPools,
+  getAmaraForecastAndPlan,
+  type RiskProfile,
+} from '../services/amaraForecastService';
 import { Logger } from '../utils/logger';
 
 const logger = Logger.getLogger();
@@ -381,6 +386,63 @@ router.get('/summary', isAuthenticated, async (req: Request, res: Response) => {
     });
   } catch (error) {
     logger.error('[Amara] Summary endpoint error:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+  }
+});
+
+/**
+ * GET /api/dashboard/vaults-pools
+ * User's Maono Vaults and Investment Pool holdings
+ * SECURITY: User can only view their own positions
+ */
+router.get('/vaults-pools', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const userId = verifyUserOwnership(req);
+    if (!userId) {
+      return res.status(403).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const data = await getAmaraVaultsAndPools(userId);
+    res.json({ success: true, data });
+  } catch (error) {
+    logger.error('[Amara] Vaults & pools endpoint error:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+  }
+});
+
+/**
+ * GET /api/dashboard/forecast
+ * Long-term horizon projections (3M / 6M / 1Y / 3Y), drawdown stress tests, and target allocation drift
+ * SECURITY: User can only view their own forecast
+ */
+router.get('/forecast', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const userId = verifyUserOwnership(req);
+    if (!userId) {
+      return res.status(403).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const rawProfile = String(req.query.riskProfile || 'balanced').toLowerCase();
+    const riskProfile: RiskProfile =
+      rawProfile === 'conservative' || rawProfile === 'growth' ? rawProfile : 'balanced';
+
+    const rawMonthly = Number(req.query.monthlyContributionUsd ?? 0);
+    const monthlyContributionUsd = Number.isFinite(rawMonthly) && rawMonthly >= 0 ? rawMonthly : 0;
+
+    const forecast = await getAmaraForecastAndPlan(userId, {
+      riskProfile,
+      monthlyContributionUsd,
+    });
+
+    res.json({ success: true, data: forecast });
+  } catch (error) {
+    logger.error('[Amara] Forecast endpoint error:', error);
     res.status(500).json({
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error',

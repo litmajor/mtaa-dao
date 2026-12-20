@@ -194,17 +194,83 @@ class WatchlistAlertEvaluator {
 
   private async evaluateApyTvlAlerts(): Promise<void> {
     const { rows } = await pool.query<ActiveAlertRow>(
-      `SELECT id, watchlist_id, item_type, vault_id, pool_id, investment_pool_id,
-              alert_metric, alert_direction, alert_threshold
-       FROM yuki_watchlist_items
-       WHERE alert_active = true AND item_type IN ('vault', 'pool', 'investment_pool')`
+      `SELECT i.id, i.watchlist_id, i.item_type, i.vault_id, i.pool_id, i.investment_pool_id,
+              i.alert_metric, i.alert_direction, i.alert_threshold,
+              w.user_id, w.name AS watchlist_name
+       FROM yuki_watchlist_items i
+       JOIN yuki_watchlists w ON w.id = i.watchlist_id
+       WHERE i.alert_active = true AND i.item_type IN ('vault', 'pool', 'investment_pool')`
     );
 
     if (rows.length === 0) return;
 
-    logger.warn(
-      `[WatchlistEvaluator] ${rows.length} active apy/tvl alert(s) found but no live data source is wired yet.`
-    );
+    for (const row of rows) {
+      try {
+        const metrics = await this.getVaultOrPoolMetrics(row);
+        if (!metrics) continue;
+
+        const metricValue = row.alert_metric === 'apy' ? metrics.apy : metrics.tvl;
+        if (metricValue === null || !Number.isFinite(metricValue)) continue;
+
+        const threshold = Number(row.alert_threshold);
+        const crossed =
+          (row.alert_direction === 'above' && metricValue >= threshold) ||
+          (row.alert_direction === 'below' && metricValue <= threshold);
+        if (crossed) {
+          await this.fireAlert(row, metricValue, metrics.label);
+        }
+      } catch (err) {
+        logger.warn('[WatchlistEvaluator] Failed evaluating APY/TVL alert', { alertId: row.id, err });
+      }
+    }
+  }
+
+  private async getVaultOrPoolMetrics(
+    row: ActiveAlertRow
+  ): Promise<{ apy: number | null; tvl: number | null; label: string } | null> {
+    if (row.item_type === 'vault' && row.vault_id) {
+      const res = await pool.query(
+        `SELECT name, COALESCE(apy, 0) AS apy, COALESCE(tvl_usd, total_assets, 0) AS tvl
+         FROM vaults WHERE id = $1 LIMIT 1`,
+        [row.vault_id]
+      );
+      if (res.rows.length === 0) return null;
+      return {
+        apy: Number(res.rows[0].apy ?? 0),
+        tvl: Number(res.rows[0].tvl ?? 0),
+        label: String(res.rows[0].name || `vault:${row.vault_id}`),
+      };
+    }
+
+    if (row.item_type === 'pool' && row.pool_id) {
+      const res = await pool.query(
+        `SELECT name, COALESCE(apy, 0) AS apy, COALESCE(tvl_usd, total_liquidity, 0) AS tvl
+         FROM pools WHERE id = $1 LIMIT 1`,
+        [row.pool_id]
+      );
+      if (res.rows.length === 0) return null;
+      return {
+        apy: Number(res.rows[0].apy ?? 0),
+        tvl: Number(res.rows[0].tvl ?? 0),
+        label: String(res.rows[0].name || `pool:${row.pool_id}`),
+      };
+    }
+
+    if (row.item_type === 'investment_pool' && row.investment_pool_id) {
+      const res = await pool.query(
+        `SELECT name, COALESCE(apy, expected_apy, 0) AS apy, COALESCE(tvl_usd, total_value_locked, 0) AS tvl
+         FROM investment_pools WHERE id = $1 LIMIT 1`,
+        [row.investment_pool_id]
+      );
+      if (res.rows.length === 0) return null;
+      return {
+        apy: Number(res.rows[0].apy ?? 0),
+        tvl: Number(res.rows[0].tvl ?? 0),
+        label: String(res.rows[0].name || `investment_pool:${row.investment_pool_id}`),
+      };
+    }
+
+    return null;
   }
 
   /**

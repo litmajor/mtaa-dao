@@ -1731,6 +1731,280 @@ export class CCXTAggregator {
   }
 
   /**
+   * Fetch open orders for a user-owned credential.
+   */
+  async fetchOpenOrdersForCredential(
+    credentialId: string,
+    userId: string,
+    symbol?: string
+  ): Promise<any[]> {
+    return this.privateLimiter(async () => {
+      const client = await cexCredentialManager.getClientForCredential(credentialId, userId);
+      const exchange = String(client.id || 'unknown').split(':')[0];
+      const formattedSymbol = symbol ? (await this.formatSymbolForExchange(exchange, symbol)) || symbol : undefined;
+      const orders = await client.fetchOpenOrders(formattedSymbol);
+      return Array.isArray(orders) ? orders : [];
+    });
+  }
+
+  /**
+   * Fetch a single order by ID for a user-owned credential.
+   */
+  async fetchOrderForCredential(
+    credentialId: string,
+    userId: string,
+    orderId: string,
+    symbol?: string
+  ): Promise<any> {
+    return this.privateLimiter(async () => {
+      const client = await cexCredentialManager.getClientForCredential(credentialId, userId);
+      const exchange = String(client.id || 'unknown').split(':')[0];
+      const formattedSymbol = symbol ? (await this.formatSymbolForExchange(exchange, symbol)) || symbol : undefined;
+      return client.fetchOrder(orderId, formattedSymbol);
+    });
+  }
+
+  /**
+   * Place a stop-loss / stop-limit order using a user-owned credential.
+   */
+  async placeStopOrderForCredential(
+    credentialId: string,
+    userId: string,
+    symbol: string,
+    side: 'buy' | 'sell',
+    amount: number,
+    stopPrice: number,
+    type: 'stop' | 'stop_limit' = 'stop',
+    price?: number,
+    idempotencyKey?: string
+  ): Promise<OrderResult> {
+    const client = await cexCredentialManager.getClientForCredential(credentialId, userId);
+    const exchange = String(client.id || 'unknown').split(':')[0];
+    const key =
+      idempotencyKey ||
+      OrderIdempotencyRepository.generateIdempotencyKey({
+        userId,
+        credentialId,
+        symbol,
+        side,
+        amount,
+        price: stopPrice,
+      });
+
+    const existing = await orderIdempotencyRepository.getIdempotencyKey(exchange, key);
+    if (existing && existing.result_order_id) {
+      return {
+        success: true,
+        orderId: existing.result_order_id,
+        symbol,
+        side,
+        amount,
+        filled: 0,
+        average: stopPrice,
+        fee: 0,
+        cost: amount * stopPrice,
+        status: existing.result_status || 'open',
+        timestamp: Date.now(),
+      };
+    }
+
+    return this.privateLimiter(async () => {
+      const formattedSymbol = (await this.formatSymbolForExchange(exchange, symbol)) || symbol;
+      const orderType = type === 'stop_limit' ? 'limit' : 'market';
+      const limitPrice = type === 'stop_limit' ? (price ?? stopPrice) : undefined;
+      const order = await client.createOrder(formattedSymbol, orderType, side, amount, limitPrice, {
+        stopPrice,
+      });
+
+      await orderIdempotencyRepository.storeIdempotencyKey({
+        user_id: userId,
+        credential_id: credentialId,
+        exchange,
+        idempotency_key: key,
+        order_type: 'stop',
+        symbol: formattedSymbol,
+        side,
+        amount,
+        price: stopPrice,
+        result_order_id: order.id,
+        result_status: order.status,
+      });
+
+      return {
+        success: true,
+        orderId: order['id'],
+        symbol: formattedSymbol,
+        side,
+        amount,
+        filled: order['filled'] || 0,
+        average: order['average'] || stopPrice,
+        fee: order['fee']?.['cost'] || 0,
+        cost: order['cost'] || 0,
+        status: order['status'] || 'open',
+        timestamp: order['timestamp'] || Date.now(),
+      };
+    });
+  }
+
+  /**
+   * Place a trailing-stop order using a user-owned credential.
+   */
+  async placeTrailingStopOrderForCredential(
+    credentialId: string,
+    userId: string,
+    symbol: string,
+    side: 'buy' | 'sell',
+    amount: number,
+    trailPercent?: number,
+    trailAmount?: number,
+    idempotencyKey?: string
+  ): Promise<OrderResult> {
+    const client = await cexCredentialManager.getClientForCredential(credentialId, userId);
+    const exchange = String(client.id || 'unknown').split(':')[0];
+    const key =
+      idempotencyKey ||
+      OrderIdempotencyRepository.generateIdempotencyKey({
+        userId,
+        credentialId,
+        symbol,
+        side,
+        amount,
+        price: trailPercent ?? trailAmount ?? 0,
+      });
+
+    const existing = await orderIdempotencyRepository.getIdempotencyKey(exchange, key);
+    if (existing && existing.result_order_id) {
+      return {
+        success: true,
+        orderId: existing.result_order_id,
+        symbol,
+        side,
+        amount,
+        filled: 0,
+        average: 0,
+        fee: 0,
+        cost: 0,
+        status: existing.result_status || 'open',
+        timestamp: Date.now(),
+      };
+    }
+
+    return this.privateLimiter(async () => {
+      const formattedSymbol = (await this.formatSymbolForExchange(exchange, symbol)) || symbol;
+      const params: Record<string, any> = {};
+      if (trailPercent !== undefined) params.trailingPercent = trailPercent;
+      if (trailAmount !== undefined) params.trailingAmount = trailAmount;
+      const order = await client.createOrder(formattedSymbol, 'market', side, amount, undefined, params);
+
+      await orderIdempotencyRepository.storeIdempotencyKey({
+        user_id: userId,
+        credential_id: credentialId,
+        exchange,
+        idempotency_key: key,
+        order_type: 'trailing_stop',
+        symbol: formattedSymbol,
+        side,
+        amount,
+        price: trailPercent ?? trailAmount ?? 0,
+        result_order_id: order.id,
+        result_status: order.status,
+      });
+
+      return {
+        success: true,
+        orderId: order['id'],
+        symbol: formattedSymbol,
+        side,
+        amount,
+        filled: order['filled'] || 0,
+        average: order['average'] || 0,
+        fee: order['fee']?.['cost'] || 0,
+        cost: order['cost'] || 0,
+        status: order['status'] || 'open',
+        timestamp: order['timestamp'] || Date.now(),
+      };
+    });
+  }
+
+  /**
+   * Place a take-profit order using a user-owned credential.
+   */
+  async placeTakeProfitOrderForCredential(
+    credentialId: string,
+    userId: string,
+    symbol: string,
+    side: 'buy' | 'sell',
+    amount: number,
+    takeProfitPrice: number,
+    idempotencyKey?: string
+  ): Promise<OrderResult> {
+    const client = await cexCredentialManager.getClientForCredential(credentialId, userId);
+    const exchange = String(client.id || 'unknown').split(':')[0];
+    const key =
+      idempotencyKey ||
+      OrderIdempotencyRepository.generateIdempotencyKey({
+        userId,
+        credentialId,
+        symbol,
+        side,
+        amount,
+        price: takeProfitPrice,
+      });
+
+    const existing = await orderIdempotencyRepository.getIdempotencyKey(exchange, key);
+    if (existing && existing.result_order_id) {
+      return {
+        success: true,
+        orderId: existing.result_order_id,
+        symbol,
+        side,
+        amount,
+        filled: 0,
+        average: takeProfitPrice,
+        fee: 0,
+        cost: amount * takeProfitPrice,
+        status: existing.result_status || 'open',
+        timestamp: Date.now(),
+      };
+    }
+
+    return this.privateLimiter(async () => {
+      const formattedSymbol = (await this.formatSymbolForExchange(exchange, symbol)) || symbol;
+      const order = await client.createOrder(formattedSymbol, 'limit', side, amount, takeProfitPrice, {
+        takeProfitPrice,
+      });
+
+      await orderIdempotencyRepository.storeIdempotencyKey({
+        user_id: userId,
+        credential_id: credentialId,
+        exchange,
+        idempotency_key: key,
+        order_type: 'take_profit',
+        symbol: formattedSymbol,
+        side,
+        amount,
+        price: takeProfitPrice,
+        result_order_id: order.id,
+        result_status: order.status,
+      });
+
+      return {
+        success: true,
+        orderId: order['id'],
+        symbol: formattedSymbol,
+        side,
+        amount,
+        filled: order['filled'] || 0,
+        average: order['average'] || takeProfitPrice,
+        fee: order['fee']?.['cost'] || 0,
+        cost: order['cost'] || 0,
+        status: order['status'] || 'open',
+        timestamp: order['timestamp'] || Date.now(),
+      };
+    });
+  }
+
+  /**
    * Set leverage for a perpetual position
    * 
    * Exchange-specific implementations:
