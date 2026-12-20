@@ -215,8 +215,10 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     /** Rolling fast-lane budget (live mode). Withdrawals within it use smallTransferDelay; the rest wait largeTransferDelay. */
     uint256 public fastLaneCap;
     uint256 public fastLaneBps;
-    uint256 public fastLaneUsed;
-    uint256 public fastLaneUsedAt;
+    /** Packed into one slot on purpose: every update is a single write, so the gas of a proposal or
+     *  a cancel does not depend on which second the block lands in (a wallet's estimate stays valid). */
+    uint128 public fastLaneUsed;
+    uint64 public fastLaneUsedAt;
 
     uint256 public proposalCount;
     mapping(uint256 => Proposal) private proposals;
@@ -518,11 +520,11 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         if (mode == TreasuryMode.LIVE_VAULT) {
             // One lane for everything: a pile of small proposals cannot add up to a fast drain.
             (, uint256 available, uint256 used) = _fastLane();
-            if (amount <= smallTransferLimit && amount <= available) {
+            if (amount <= smallTransferLimit && amount <= available && used + amount <= type(uint128).max) {
                 charge = amount;
                 delay = smallTransferDelay;
-                fastLaneUsed = used + amount;
-                fastLaneUsedAt = block.timestamp;
+                fastLaneUsed = uint128(used + amount);
+                fastLaneUsedAt = uint64(block.timestamp);
             }
         } else if (amount <= smallTransferLimit) {
             delay = smallTransferDelay;
@@ -679,8 +681,8 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         } else if (x.action == AdminAction.SET_FAST_LANE) {
             // Settle what has drained so far under the old budget, then switch.
             (, , uint256 used) = _fastLane();
-            fastLaneUsed = used;
-            fastLaneUsedAt = block.timestamp;
+            fastLaneUsed = uint128(used);
+            fastLaneUsedAt = uint64(block.timestamp);
             fastLaneCap = x.a;
             fastLaneBps = x.b;
             emit FastLaneUpdated(x.a, x.b);
@@ -825,7 +827,9 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     function _fastLane() internal view returns (uint256 budget, uint256 available, uint256 used) {
         budget = (stablecoin.balanceOf(address(this)) * fastLaneBps) / 10000;
         if (budget > fastLaneCap) budget = fastLaneCap;
-        uint256 drained = (budget * (block.timestamp - fastLaneUsedAt)) / FAST_LANE_WINDOW;
+        // A clock that reads earlier than the last record drains nothing; it must never revert a cancel or execute.
+        uint256 elapsed = block.timestamp > fastLaneUsedAt ? block.timestamp - fastLaneUsedAt : 0;
+        uint256 drained = (budget * elapsed) / FAST_LANE_WINDOW;
         used = fastLaneUsed > drained ? fastLaneUsed - drained : 0;
         available = budget > used ? budget - used : 0;
     }
@@ -835,9 +839,11 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         uint256 charge = p.fastCharge;
         if (charge == 0) return;
         p.fastCharge = 0;
-        (, , uint256 used) = _fastLane();
-        fastLaneUsed = used > charge ? used - charge : 0;
-        fastLaneUsedAt = block.timestamp;
+        // Subtract from the stored figure and leave its timestamp alone: the drain since then still
+        // applies, the result is never below the true remaining use, and the write costs the same
+        // whatever the clock says.
+        uint256 stored = fastLaneUsed;
+        fastLaneUsed = uint128(stored > charge ? stored - charge : 0);
     }
 
     function fastLaneStatus() external view returns (uint256 budget, uint256 available) {
