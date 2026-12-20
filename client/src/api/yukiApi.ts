@@ -36,6 +36,49 @@ export async function getLiquidity(symbol: string) {
   return authClient.get(`${API_BASE}/yuki/market/liquidity/${symbol}`);
 }
 
+export async function getSymbolUniverseAll() {
+  return authClient.get('/api/symbol-universe/all');
+}
+
+export async function getSymbolMetadata(symbol: string) {
+  return authClient.get(`/api/symbol-universe/metadata/${encodeURIComponent(symbol)}`);
+}
+
+export async function getSymbolUniverseStats() {
+  return authClient.get('/api/symbol-universe/stats');
+}
+
+export async function getDexPairs(symbol: string, chain: string = 'all') {
+  const params = new URLSearchParams({ symbol, chain });
+  return authClient.get(`${API_BASE}/yuki/market/analytics/dex-pairs?${params.toString()}`);
+}
+
+export async function getTechnicalIndicators(symbol: string, exchange: string = 'binance', timeframe: string = '1h') {
+  const params = new URLSearchParams({ symbol, exchange, timeframe });
+  return authClient.get(`${API_BASE}/yuki/market/analytics/technicals?${params.toString()}`);
+}
+
+export function getDatasetDownloadUrl(params: {
+  symbol: string;
+  timeframe: string;
+  limit: number;
+  source: 'auto' | 'cex' | 'dex';
+  exchange?: string;
+  chain?: string;
+  format: 'json' | 'csv';
+}) {
+  const qs = new URLSearchParams({
+    symbol: params.symbol,
+    timeframe: params.timeframe,
+    limit: String(params.limit),
+    source: params.source,
+    format: params.format,
+  });
+  if (params.exchange) qs.set('exchange', params.exchange);
+  if (params.chain) qs.set('chain', params.chain);
+  return `${API_BASE}/yuki/market/analytics/datasets/download?${qs.toString()}`;
+}
+
 // ============================================================================
 // TRADING EXECUTION
 // ============================================================================
@@ -49,12 +92,45 @@ export async function previewSwap(fromToken: string, toToken: string, amount: nu
   });
 }
 
-export async function executeSwap(fromToken: string, toToken: string, amount: number, minOutput: number) {
-  return authClient.post(`${API_BASE}/yuki/execute/swap`, {
-    fromToken,
-    toToken,
-    amount,
-    minOutput,
+export async function prepareDexSwap(params: {
+  walletId: string;
+  walletAddress: string;
+  chainId?: number;
+  fromAsset: string;
+  toAsset: string;
+  amountIn: string;
+  recipientAddress: string;
+  slippageBps?: number;
+}) {
+  return authClient.post(`${API_BASE}/yuki/dex/swap/prepare`, params);
+}
+
+export async function confirmDexSwap(financialOperationId: string, txHash: string) {
+  return authClient.post(`${API_BASE}/yuki/dex/swap/confirm`, {
+    financialOperationId,
+    txHash,
+  });
+}
+
+export async function executeSwap(
+  fromToken: string,
+  toToken: string,
+  amount: number,
+  _minOutput: number,
+  walletAddress?: string,
+  chainId: number = 42220
+) {
+  if (!walletAddress) {
+    throw new Error('walletAddress is required for non-custodial swap preparation');
+  }
+  return prepareDexSwap({
+    walletId: walletAddress,
+    walletAddress,
+    chainId,
+    fromAsset: fromToken,
+    toAsset: toToken,
+    amountIn: String(amount),
+    recipientAddress: walletAddress,
   });
 }
 
@@ -76,12 +152,33 @@ export async function executeBridge(token: string, amount: number, fromChain: st
   });
 }
 
+export async function prepareMoveAssets(params: {
+  walletId: string;
+  recipient: string;
+  token: string;
+  amount: string;
+  chainId?: number;
+}) {
+  return authClient.post(`${API_BASE}/yuki/execute/move/prepare`, params);
+}
+
+export async function confirmMoveAssets(params: {
+  txHash: string;
+  chainId?: number;
+  walletId?: string;
+  token: string;
+  amount: string;
+  recipient: string;
+}) {
+  return authClient.post(`${API_BASE}/yuki/execute/move/confirm`, params);
+}
+
 export async function moveAssets(fromAccount: string, toAccount: string, amount: number, currency: string) {
-  return authClient.post(`${API_BASE}/yuki/execute/move`, {
-    fromAccount,
-    toAccount,
-    amount,
-    currency,
+  return prepareMoveAssets({
+    walletId: fromAccount,
+    recipient: toAccount,
+    token: currency,
+    amount: String(amount),
   });
 }
 
@@ -125,8 +222,32 @@ export async function deleteStrategy(id: string) {
   return authClient.delete(`${API_BASE}/yuki/strategies/${id}`);
 }
 
-export async function deployStrategy(id: string) {
-  return authClient.post(`${API_BASE}/yuki/strategies/${id}/deploy`, {});
+export async function deployStrategy(
+  id: string,
+  config?: {
+    exchangeConnections?: string[];
+    tradingPair?: string;
+    enableRealTrading?: boolean;
+    maxOrderSize?: number;
+    dailyLossLimit?: number;
+  }
+) {
+  return authClient.post(`${API_BASE}/yuki/strategies/${id}/deploy`, {
+    strategyId: id,
+    exchangeConnections: config?.exchangeConnections || [],
+    tradingPair: config?.tradingPair || 'CELO/USDC',
+    enableRealTrading: config?.enableRealTrading ?? false,
+    maxOrderSize: config?.maxOrderSize,
+    dailyLossLimit: config?.dailyLossLimit,
+  });
+}
+
+export async function getStrategyExecutions() {
+  return authClient.get(`${API_BASE}/yuki/strategies/executions`);
+}
+
+export async function getStrategyBacktestJobStatus(jobId: string) {
+  return authClient.get(`${API_BASE}/yuki/strategies/jobs/${jobId}`);
 }
 
 // Deploy a fully compiled strategy object (used by the visual builder)
@@ -163,14 +284,23 @@ export function normalizeBacktestJobResponse(payload: any): BacktestJobResponse 
   };
 }
 
-export async function backtestStrategy(id: string, startDate: string, endDate: string) {
+export async function backtestStrategy(
+  id: string,
+  startDate: string,
+  endDate: string,
+  tradingPair: string = 'BTC/USDT',
+  initialCapital: number = 10000
+) {
   const response = await authClient.post(`${API_BASE}/yuki/strategies/${id}/backtest`, {
+    strategyId: id,
     startDate,
     endDate,
-    pair: 'BTC/USDT',
+    tradingPair,
+    initialCapital,
+    pair: tradingPair,
     timeframe: '1h',
     stakeAmount: 100,
-    startingCapital: 10000,
+    startingCapital: initialCapital,
     engine: 'freqtrade',
   });
 
@@ -225,7 +355,7 @@ export async function publishStrategy(strategyId: string, pricing: any, descript
 // ============================================================================
 
 export async function getConnectedExchanges() {
-  return authClient.get(`${API_BASE}/yuki/exchanges`);
+  return authClient.get(`${API_BASE}/yuki/exchanges/accounts`);
 }
 
 export async function connectExchange(exchangeName: string, apiKey: string, apiSecret: string) {
@@ -241,11 +371,73 @@ export async function disconnectExchange(id: string) {
 }
 
 export async function getExchangeBalances(id: string) {
-  return authClient.get(`${API_BASE}/yuki/exchanges/${id}/balances`);
+  return authClient.get(`${API_BASE}/yuki/exchanges/accounts/${id}/balances`);
 }
 
 export async function getExchangePositions(id: string) {
-  return authClient.get(`${API_BASE}/yuki/exchanges/${id}/positions`);
+  return authClient.get(`${API_BASE}/yuki/exchanges/accounts/${id}/positions`);
+}
+
+export async function placeCexSpotOrder(
+  credentialId: string,
+  params: {
+    symbol: string;
+    side: 'buy' | 'sell';
+    type?: 'market' | 'limit';
+    amount: number;
+    price?: number;
+  }
+) {
+  return authClient.post(`${API_BASE}/yuki/exchanges/accounts/${credentialId}/orders`, params);
+}
+
+export async function listCexOpenOrders(credentialId: string, symbol?: string) {
+  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  return authClient.get(`${API_BASE}/yuki/exchanges/accounts/${credentialId}/orders${qs}`);
+}
+
+export async function cancelCexOrder(credentialId: string, orderId: string, symbol?: string) {
+  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  return authClient.delete(`${API_BASE}/yuki/exchanges/accounts/${credentialId}/orders/${orderId}${qs}`);
+}
+
+export async function openFuturesPosition(
+  credentialId: string,
+  params: {
+    symbol: string;
+    side: 'long' | 'short';
+    amount: number;
+    orderType?: 'market' | 'limit';
+    leverage?: number;
+    entryPrice?: number;
+  }
+) {
+  return authClient.post(`${API_BASE}/yuki/exchanges/accounts/${credentialId}/futures`, params);
+}
+
+export async function closeFuturesPosition(
+  credentialId: string,
+  params: { positionId: string; symbol?: string; amount?: number }
+) {
+  return authClient.post(`${API_BASE}/yuki/exchanges/accounts/${credentialId}/futures/close`, params);
+}
+
+export async function executeCexArbitrage(params: {
+  symbol: string;
+  amount: number;
+  buyCredentialId: string;
+  sellCredentialId: string;
+  minNetProfitPct?: number;
+}) {
+  return authClient.post(`${API_BASE}/yuki/market/analytics/arbitrage/execute`, params);
+}
+
+export async function pauseStrategyExecution(strategyId: string, executionId: string) {
+  return authClient.post(`${API_BASE}/yuki/strategies/${strategyId}/executions/${executionId}/pause`, {});
+}
+
+export async function stopStrategyExecution(strategyId: string, executionId: string) {
+  return authClient.post(`${API_BASE}/yuki/strategies/${strategyId}/executions/${executionId}/stop`, {});
 }
 
 // User watchlist endpoints (UI expects `fetchWatchlist`) - expanded
@@ -332,11 +524,8 @@ export async function updateWatchlistItemAlert(
 // ============================================================================
 
 export async function compareOrderRoutes(symbol: string, amount: number, side: 'buy' | 'sell' = 'buy') {
-  return authClient.post(`${API_BASE}/yuki/routing/compare`, {
-    symbol,
-    amount,
-    side,
-  });
+  const params = new URLSearchParams({ symbol, amount: String(amount), side });
+  return authClient.get(`${API_BASE}/yuki/routing/compare?${params.toString()}`);
 }
 
 export async function executeOptimalRoute(symbol: string, amount: number, venue: string) {
@@ -347,15 +536,46 @@ export async function executeOptimalRoute(symbol: string, amount: number, venue:
   });
 }
 
-export async function triggerRebalance(strategyId: string, orders: any[]) {
-  return authClient.post(`${API_BASE}/yuki/execute/rebalance`, {
+export async function prepareRebalance(
+  strategyId: string,
+  orders: any[],
+  chain: string = 'celo',
+  maxSlippagePercent: number = 1.0
+) {
+  return authClient.post(`${API_BASE}/yuki/rebalancing/prepare`, {
     strategyId,
     orders,
+    chain,
+    maxSlippagePercent,
   });
 }
 
+export async function triggerRebalance(strategyId: string, orders: any[], chain: string = 'celo', maxSlippagePercent: number = 1.0) {
+  return prepareRebalance(strategyId, orders, chain, maxSlippagePercent);
+}
+
+export async function createTwapOrder(config: {
+  symbol: string;
+  side: 'buy' | 'sell';
+  amount: number;
+  durationMinutes: number;
+  chunks: number;
+  exchange?: string;
+  credentialId?: string;
+}) {
+  return authClient.post(`${API_BASE}/yuki/algo/twap`, config);
+}
+
+export async function listAlgoOrders() {
+  return authClient.get(`${API_BASE}/yuki/algo/orders`);
+}
+
+export async function cancelAlgoOrder(orderId: string) {
+  return authClient.delete(`${API_BASE}/yuki/algo/orders/${orderId}`);
+}
+
 export async function startAlgoOrder(config: any) {
-  return authClient.post(`${API_BASE}/yuki/execute/algo`, config);
+  return createTwapOrder(config);
 }
 
 
@@ -375,6 +595,10 @@ export async function updateRiskSettings(settings: any) {
   return authClient.put(`${API_BASE}/yuki/risk/settings`, settings);
 }
 
+export async function setRiskKillSwitch(active: boolean) {
+  return authClient.post(`${API_BASE}/yuki/risk/kill-switch`, { active });
+}
+
 // ============================================================================
 // ALERTS
 // ============================================================================
@@ -389,6 +613,83 @@ export async function createAlert(alert: any) {
 
 export async function deleteAlert(id: string) {
   return authClient.delete(`${API_BASE}/yuki/alerts/${id}`);
+}
+
+export async function getTelegramStatus() {
+  return authClient.get(`${API_BASE}/yuki/telegram/status`);
+}
+
+export async function createTelegramLinkCode() {
+  return authClient.post(`${API_BASE}/yuki/telegram/link-code`, {});
+}
+
+export async function unlinkTelegram() {
+  return authClient.delete(`${API_BASE}/yuki/telegram/unlink`);
+}
+
+export async function getLendingMarkets(chain: string = 'all', protocol: string = 'all') {
+  const qs = new URLSearchParams({ chain, protocol });
+  return authClient.get(`${API_BASE}/yuki/lending/markets?${qs.toString()}`);
+}
+
+export async function getLendingPositions(address: string) {
+  return authClient.get(`${API_BASE}/yuki/lending/positions/${address}`);
+}
+
+export async function prepareLendingAction(params: {
+  protocol: 'aave_v3' | 'moola' | 'morpho_blue' | 'euler_v2' | 'justlend';
+  chain: string;
+  action: 'supply' | 'withdraw' | 'borrow' | 'repay';
+  assetAddress: string;
+  poolOrVaultAddress: string;
+  amount: string;
+  decimals: number;
+  userAddress: string;
+}) {
+  return authClient.post(`${API_BASE}/yuki/lending/prepare`, params);
+}
+
+export async function getSolanaQuote(inputMint: string, outputMint: string, amount: string, slippageBps = 50) {
+  const qs = new URLSearchParams({ inputMint, outputMint, amount, slippageBps: String(slippageBps) });
+  return authClient.get(`${API_BASE}/yuki/dex/solana/quote?${qs.toString()}`);
+}
+
+export async function prepareSolanaSwap(params: {
+  userPublicKey: string;
+  inputMint: string;
+  outputMint: string;
+  amount: string;
+  slippageBps?: number;
+}) {
+  return authClient.post(`${API_BASE}/yuki/dex/solana/swap/prepare`, params);
+}
+
+export async function getRampOptions() {
+  return authClient.get(`${API_BASE}/yuki/ramps/options`);
+}
+
+export async function getKesFundQuote(params: {
+  phoneNumber: string;
+  walletAddress: string;
+  fiatAmount: string;
+  targetToken: 'cUSD' | 'USDC' | 'USDT';
+  targetChain: 'celo' | 'base' | 'polygon' | 'arbitrum' | 'ethereum';
+}) {
+  return authClient.post(`${API_BASE}/yuki/ramps/fund/quote`, params);
+}
+
+export async function getKesCashoutQuote(params: {
+  phoneNumber: string;
+  walletAddress: string;
+  cryptoAmount: string;
+  sourceToken: 'cUSD' | 'USDC' | 'USDT';
+  sourceChain: 'celo' | 'base' | 'polygon' | 'arbitrum' | 'ethereum';
+}) {
+  return authClient.post(`${API_BASE}/yuki/ramps/cashout/quote`, params);
+}
+
+export async function initiateKesRamp(referenceId: string) {
+  return authClient.post(`${API_BASE}/yuki/ramps/${referenceId}/initiate`, {});
 }
 
 // ============================================================================

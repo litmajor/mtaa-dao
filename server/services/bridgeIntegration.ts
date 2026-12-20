@@ -59,7 +59,7 @@ export type BridgeProtocol = 'layerzero' | 'axelar' | 'wormhole' | 'stargate';
  * Until that union is updated, the cast below keeps this file compiling
  * without silently widening SupportedChain everywhere else.
  */
-export type BridgeChain = SupportedChain | 'celo';
+export type BridgeChain = SupportedChain | 'celo' | 'base';
 
 export interface BridgeInitRequest {
   protocol: BridgeProtocol;
@@ -93,9 +93,10 @@ export interface BridgeStatus {
   transactionHash: string;
   sourceChain: BridgeChain;
   targetChain: BridgeChain;
-  status: 'not_found' | 'pending' | 'completed' | 'failed';
+  status: 'not_found' | 'pending' | 'source_confirmed' | 'completed' | 'failed';
   sourceConfirmations: number;
   targetConfirmations?: number;
+  destinationTxHash?: string;
   completedAt?: Date;
   failureReason?: string;
 }
@@ -151,6 +152,7 @@ class LayerZeroBridge {
     optimism: 30111,
     avalanche: 30106,
     celo: 30125, // verified: docs.layerzero.network/v2/deployments/chains/celo
+    base: 30184, // verified: docs.layerzero.network/v2/deployments/chains/base
     // tron: intentionally omitted. Tron uses a non-EVM address format and
     // was previously assigned the SAME endpoint ID as avalanche (30106) in
     // this file, which is a bug regardless of which value is "right" —
@@ -165,6 +167,7 @@ class LayerZeroBridge {
     optimism: { address: '0x1a44076050125825900e736c501f859c50fe728c', verified: true, source: 'layerzero.network v2 EndpointV2 (shared deterministic address)' },
     avalanche: { address: '0x1a44076050125825900e736c501f859c50fe728c', verified: true, source: 'layerzero.network v2 EndpointV2 (shared deterministic address)' },
     celo: { address: '0x1a44076050125825900e736c501f859c50fe728c', verified: true, source: 'docs.layerzero.network/v2/deployments/chains/celo' },
+    base: { address: '0x1a44076050125825900e736c501f859c50fe728c', verified: true, source: 'docs.layerzero.network/v2/deployments/chains/base' },
   };
 
   async initiateTransfer(req: BridgeInitRequest): Promise<BridgeTransactionResult> {
@@ -261,20 +264,61 @@ class LayerZeroBridge {
       const requiredConfirmations = CHAIN_CONFIG[req.sourceChain as SupportedChain]?.requiredConfirmations ?? 1;
       const isConfirmed = sourceConfirmations >= requiredConfirmations;
 
-      // NOTE (still open from prior audit): this infers completion purely
-      // from SOURCE-chain confirmations. It does NOT confirm the message
-      // was actually delivered/executed on the destination chain. Now that
-      // initiateTransfer() can produce real transfers, this is no longer
-      // theoretical — query LayerZero Scan's API
-      // (layerzeroscan.com/api/... by tx hash or the transferId's GUID)
-      // for true destination-side status before surfacing "completed" to
-      // any user-facing flow or treasury reconciliation logic.
+      if (!isConfirmed) {
+        return {
+          protocol: 'layerzero',
+          transactionHash: req.transactionHash,
+          sourceChain: req.sourceChain,
+          targetChain: req.targetChain,
+          status: 'pending',
+          sourceConfirmations,
+        };
+      }
+
+      // Verify true destination-chain delivery via LayerZero Scan API before reporting completed
+      try {
+        const scanResp = await fetch(`https://scan.layerzero-api.com/v1/messages/tx/${encodeURIComponent(req.transactionHash)}`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (scanResp.ok) {
+          const payload = (await scanResp.json()) as { data?: Array<{ status?: { name?: string }; destination?: { tx?: { txHash?: string } } }> };
+          const msg = payload?.data?.[0];
+          const lzStatus = msg?.status?.name?.toUpperCase();
+          if (lzStatus === 'DELIVERED') {
+            return {
+              protocol: 'layerzero',
+              transactionHash: req.transactionHash,
+              sourceChain: req.sourceChain,
+              targetChain: req.targetChain,
+              status: 'completed',
+              sourceConfirmations,
+              targetConfirmations: 1,
+              destinationTxHash: msg?.destination?.tx?.txHash,
+              completedAt: new Date(),
+            };
+          }
+          if (lzStatus === 'FAILED' || lzStatus === 'BLOCKED') {
+            return {
+              protocol: 'layerzero',
+              transactionHash: req.transactionHash,
+              sourceChain: req.sourceChain,
+              targetChain: req.targetChain,
+              status: 'failed',
+              sourceConfirmations,
+              failureReason: `LayerZero destination status: ${lzStatus}`,
+            };
+          }
+        }
+      } catch (scanErr) {
+        logger.warn('[LayerZero] LayerZero Scan finality check failed; keeping source_confirmed', { scanErr });
+      }
+
       return {
         protocol: 'layerzero',
         transactionHash: req.transactionHash,
         sourceChain: req.sourceChain,
         targetChain: req.targetChain,
-        status: isConfirmed ? 'completed' : 'pending',
+        status: 'source_confirmed',
         sourceConfirmations,
       };
     } catch (error) {
@@ -365,7 +409,7 @@ class AxelarBridge {
         transactionHash: req.transactionHash,
         sourceChain: req.sourceChain,
         targetChain: req.targetChain,
-        status: isConfirmed ? 'completed' : 'pending',
+        status: isConfirmed ? 'source_confirmed' : 'pending',
         sourceConfirmations,
       };
     } catch (error) {
@@ -473,7 +517,7 @@ class WormholeBridge {
         transactionHash: req.transactionHash,
         sourceChain: req.sourceChain,
         targetChain: req.targetChain,
-        status: isConfirmed ? 'completed' : 'pending',
+        status: isConfirmed ? 'source_confirmed' : 'pending',
         sourceConfirmations,
       };
     } catch (error) {
@@ -576,7 +620,7 @@ class StargateBridge {
         transactionHash: req.transactionHash,
         sourceChain: req.sourceChain,
         targetChain: req.targetChain,
-        status: isConfirmed ? 'completed' : 'pending',
+        status: isConfirmed ? 'source_confirmed' : 'pending',
         sourceConfirmations,
       };
     } catch (error) {

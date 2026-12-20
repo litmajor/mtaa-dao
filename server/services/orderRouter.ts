@@ -1099,31 +1099,10 @@ class OrderRouter {
       return this.placeLimitOrder(params.userId, exchange, symbol, side, amount, price);
     }
 
-    const routing = await this.comparePrices(symbol, amount, side);
-    const selected = routing.recommendations[0] || {
-      venue: 'cex' as const,
-      exchange,
-      price: 0,
-      totalCost: 0,
-      totalWithCosts: 0,
-      confidence: 'medium' as const,
-      reasoning: 'Fallback execution estimate',
-    };
-
-    logger.info(`[OrderRouter] Executed ${side} ${amount} ${symbol} via ${selected.venue} (${selected.exchange || 'DEX'})`);
-
-    return {
-      orderId: `legacy_${Date.now()}`,
-      symbol,
-      side,
-      amount,
-      price: selected.price,
-      venue: selected.venue,
-      exchange: selected.exchange || exchange,
-      status: 'filled',
-      timestamp: new Date().toISOString(),
-      routing,
-    };
+    throw new Error(
+      `Direct market order placement via OrderRouter.placeOrder is disabled (${exchange} ${side} ${amount} ${symbol}). ` +
+      'Use ccxtService.placeMarketOrderForCredential via ExecutionPolicyService.'
+    );
   }
 
   /**

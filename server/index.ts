@@ -99,7 +99,7 @@ import personasRouter from './routes/personas';
 import paymentRequestsRoutes from './routes/payment-requests';
 import dexScreenerRoutes from './routes/dex-screener'; 
 import amaraRoutes from './routes/amara'; 
-import strategiesRouter from './routes/v1/yuki/strategies'; 
+import strategiesRouter from './routes/v1/strategies'; 
 import adminConsolidated from './routes/adminConsolidated'; 
 
 // Core & Advanced Infrastructure Services
@@ -1679,6 +1679,7 @@ process.on('uncaughtException', (error) => {
     // New feature routes
     app.use('/api/telegram-bot', (await import('./routes/telegram-bot')).default);
     app.use('/api/public', (await import('./routes/public-stats')).default);
+    app.use('/api/investment-pools', (await import('./routes/investment-pools')).default);
 
     // NFT Marketplace routes
     app.use('/api/nft-marketplace', isAuthenticated, nftMarketplaceRouter);

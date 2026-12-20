@@ -14,15 +14,29 @@
  * - Bridge Monitoring (relayer status, vault status)
  */
 
+import crypto from 'crypto';
 import { Router } from 'express';
 import { serverWalletExecutionGate } from '../../../middleware/serverWalletExecution';
 import type { Request, Response } from 'express';
+import { computeIntentDigest } from '../../../services/execution/executionIntent';
+import {
+  ExecutionPolicyError,
+  executionPolicyService,
+} from '../../../services/execution/executionPolicyService';
+import { ExecutionLockError } from '../../../services/execution/executionLockService';
+import { FinancialOperationService } from '../../../services/financialOperationService';
+
+const bridgeFinancialOps = new FinancialOperationService();
 import { crossChainService } from '../../../services/crossChainService';
 import { crossChainGovernanceService } from '../../../services/crossChainGovernanceService';
 import { bridgeRelayerService } from '../../../services/bridgeRelayerService';
 import { crossChainSwapService } from '../../../services/crossChainSwapService';
+import { layerZeroRouterBridge } from '../../../services/laterZeroRouterBridge';
 import { asyncHandler } from '../../../middleware/errorHandler';
-import { isAuthenticated } from '../../../auth';
+import { isAuthenticated, getAuthenticatedUserId } from '../../../auth';
+import { db } from '../../../db';
+import { crossChainTransfers } from '../../../../shared/accountSchema';
+import { eq } from 'drizzle-orm';
 import advancedModeGuard from '../../../middleware/advancedModeGuard';
 import { requirePINVerification, checkAmountThreshold } from '../../../middleware/pin-verification';
 import { createRateLimiter } from '../../../middleware/rateLimiting';
@@ -72,7 +86,7 @@ const analyticLimiter = createRateLimiter({
 // ════════════════════════════════════════════════════════════════════════════════
 
 const chainNameSchema = z.string().toLowerCase().trim().refine(
-  (val) => ['celo', 'ethereum', 'polygon', 'optimism', 'arbitrum', 'bsc', 'tron', 'ton'].includes(val),
+  (val) => ['celo', 'base', 'ethereum', 'polygon', 'optimism', 'arbitrum', 'bsc', 'tron', 'ton'].includes(val),
   { message: 'Unsupported chain' }
 );
 
@@ -319,7 +333,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     try {
       const validated = swapExecuteSchema.parse(req.body);
-      const userId = (req.user as any)?.claims?.sub;
+      const userId = getAuthenticatedUserId(req);
 
       if (!userId) {
         return res.status(401).json({
@@ -328,24 +342,103 @@ router.post(
         });
       }
 
-      // Cast quote to proper SwapQuote type with SupportedChain chains
-      const swapQuote: SwapQuote = {
-        ...validated.quote,
-        fromChain: validated.quote.fromChain as SupportedChain,
-        toChain: validated.quote.toChain as SupportedChain
-      };
-
-      const execution = await crossChainSwapService.executeSwap(
-        userId,
-        swapQuote,
-        validated.userAddress
+      // Recompute authoritative quote server-side (never trust client-supplied exchangeRate/estimatedToAmount)
+      const serverQuote = await crossChainSwapService.getSwapQuote(
+        validated.quote.fromChain as SupportedChain,
+        validated.quote.toChain as SupportedChain,
+        validated.quote.fromToken,
+        validated.quote.toToken,
+        validated.quote.fromAmount,
+        validated.quote.slippageTolerance
       );
 
-      res.json({
-        success: true,
-        data: execution
+      const idempotencyKey =
+        (req.headers['idempotency-key'] as string) || crypto.randomUUID();
+      const walletId = (req.body?.walletId as string) || validated.userAddress;
+      const sourceChainConfig = serverQuote.fromChain;
+
+      const intentBase = {
+        domain: 'bridge_transfer' as const,
+        scope: {
+          type: 'personal_wallet' as const,
+          userId,
+          walletId,
+          address: validated.userAddress,
+          chainId: sourceChainConfig === 'celo' ? 42220 : sourceChainConfig === 'ethereum' ? 1 : 137,
+        },
+        params: {
+          chainId: sourceChainConfig === 'celo' ? 42220 : sourceChainConfig === 'ethereum' ? 1 : 137,
+          destChainId: serverQuote.toChain === 'celo' ? 42220 : serverQuote.toChain === 'ethereum' ? 1 : 137,
+          tokenIn: serverQuote.fromToken,
+          tokenOut: serverQuote.toToken,
+          amountIn: serverQuote.fromAmount,
+          recipientAddress: validated.userAddress,
+          slippageBps: Math.round((serverQuote.slippageTolerance ?? 1) * 100),
+        },
+      };
+
+      const authCtx = await executionPolicyService.authorizeAndPrepare({
+        id: crypto.randomUUID(),
+        idempotencyKey,
+        ...intentBase,
+        initiator: {
+          principalType: 'user',
+          userId,
+          globalRoles: [],
+          authMethod: req.headers.authorization ? 'jwt_bearer' : 'cookie_csrf',
+          walletSessionId: req.headers['x-wallet-session'] as string | undefined,
+        },
+        authorization: {
+          mode: 'individual_approval',
+          approvalId: idempotencyKey,
+          approvedByUserId: userId,
+          intentDigest: computeIntentDigest(intentBase),
+          walletSessionId: req.headers['x-wallet-session'] as string | undefined,
+        },
       });
+
+      try {
+        const execution = await crossChainSwapService.executeSwap(
+          userId,
+          serverQuote,
+          validated.userAddress
+        );
+        await bridgeFinancialOps.transitionOperation(
+          authCtx.financialOperationId,
+          'settlement_pending',
+          {
+            actor: userId,
+            externalReference: execution.swapId,
+            details: { swapId: execution.swapId },
+          }
+        );
+
+        res.json({
+          success: true,
+          data: {
+            ...execution,
+            financialOperationId: authCtx.financialOperationId,
+          },
+        });
+      } catch (execErr) {
+        await bridgeFinancialOps
+          .transitionOperation(authCtx.financialOperationId, 'reconciliation_required', {
+            actor: userId,
+            details: { error: execErr instanceof Error ? execErr.message : String(execErr) },
+          })
+          .catch(() => undefined);
+        throw execErr;
+      } finally {
+        await authCtx.lockHandle.release();
+      }
     } catch (error) {
+      if (error instanceof ExecutionPolicyError || error instanceof ExecutionLockError) {
+        return res.status(error.status).json({
+          success: false,
+          code: error.code,
+          message: error.message,
+        });
+      }
       if (error instanceof z.ZodError) {
         return res.status(400).json({
           success: false,
@@ -365,6 +458,23 @@ router.post(
  */
 router.get('/swap/:swapId', isAuthenticated, asyncHandler(async (req: Request, res: Response) => {
   const { swapId } = req.params;
+  const userId = getAuthenticatedUserId(req);
+  if (!userId) {
+    return res.status(401).json({ success: false, message: 'User not authenticated' });
+  }
+
+  const [transfer] = await db
+    .select({ userId: crossChainTransfers.userId })
+    .from(crossChainTransfers)
+    .where(eq(crossChainTransfers.id, swapId))
+    .limit(1);
+
+  if (!transfer || transfer.userId !== userId) {
+    return res.status(404).json({
+      success: false,
+      message: 'Swap not found'
+    });
+  }
 
   const status = await crossChainSwapService.getSwapExecutionStatus(swapId);
 
@@ -399,6 +509,87 @@ router.get('/swap/:swapId', isAuthenticated, asyncHandler(async (req: Request, r
  * - Highest-risk operation (irreversible across chains)
  */
 router.post(
+  '/prepare',
+  isAuthenticated,
+  transferLimiter,
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) return res.status(401).json({ success: false, message: 'User not authenticated' });
+
+    const body = z
+      .object({
+        sourceChain: chainNameSchema,
+        destinationChain: chainNameSchema,
+        tokenAddress: addressSchema,
+        amount: z.string().regex(/^\d+$/),
+        destinationAddress: addressSchema,
+        walletAddress: addressSchema,
+        maxSlippageBps: z.number().int().min(0).max(5000).optional(),
+      })
+      .refine((d) => d.sourceChain !== d.destinationChain, { message: 'Source and destination chains must be different' })
+      .parse(req.body);
+
+    const prepared = await layerZeroRouterBridge.prepareBridge({
+      sourceChain: body.sourceChain,
+      targetChain: body.destinationChain,
+      token: body.tokenAddress,
+      amount: body.amount,
+      recipientAddress: body.destinationAddress,
+      walletAddress: body.walletAddress,
+      maxSlippageBps: body.maxSlippageBps,
+    });
+
+    return res.json({ success: true, data: prepared });
+  })
+);
+
+router.post(
+  '/confirm',
+  isAuthenticated,
+  transferLimiter,
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) return res.status(401).json({ success: false, message: 'User not authenticated' });
+
+    const body = z
+      .object({
+        txHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
+        sourceChain: chainNameSchema,
+        destinationChain: chainNameSchema,
+        tokenAddress: addressSchema,
+        amount: amountSchema,
+        destinationAddress: addressSchema,
+        protocol: z.enum(['layerzero', 'axelar', 'wormhole', 'stargate']).default('layerzero'),
+      })
+      .parse(req.body);
+
+    const transferId = crypto.randomUUID();
+    await db.insert(crossChainTransfers).values({
+      id: transferId,
+      userId,
+      sourceChain: body.sourceChain,
+      targetChain: body.destinationChain,
+      tokenAddress: body.tokenAddress,
+      amount: body.amount,
+      destinationAddress: body.destinationAddress,
+      bridgeProtocol: body.protocol,
+      sourceTxHash: body.txHash,
+      status: 'bridging',
+      bridgeInitiatedAt: new Date(),
+    } as any);
+
+    return res.json({
+      success: true,
+      data: {
+        transferId,
+        status: 'bridging',
+        sourceTxHash: body.txHash,
+      },
+    });
+  })
+);
+
+router.post(
   '/transfer',
   isAuthenticated,
   serverWalletExecutionGate,
@@ -409,7 +600,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     try {
       const validated = transferSchema.parse(req.body);
-      const userId = (req.user as any)?.claims?.sub;
+      const userId = getAuthenticatedUserId(req);
 
       if (!userId) {
         return res.status(401).json({
@@ -447,7 +638,24 @@ router.post(
  */
 router.get('/transfer/:id', isAuthenticated, asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
-  
+  const userId = getAuthenticatedUserId(req);
+  if (!userId) {
+    return res.status(401).json({ success: false, message: 'User not authenticated' });
+  }
+
+  const [transfer] = await db
+    .select({ userId: crossChainTransfers.userId })
+    .from(crossChainTransfers)
+    .where(eq(crossChainTransfers.id, id))
+    .limit(1);
+
+  if (!transfer || transfer.userId !== userId) {
+    return res.status(404).json({
+      success: false,
+      message: 'Transfer not found'
+    });
+  }
+
   const status = await crossChainService.getTransferStatus(id);
   
   if (!status) {
@@ -474,6 +682,23 @@ router.post(
   transferLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const { id } = req.params;
+    const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'User not authenticated' });
+    }
+
+    const [transfer] = await db
+      .select({ userId: crossChainTransfers.userId })
+      .from(crossChainTransfers)
+      .where(eq(crossChainTransfers.id, id))
+      .limit(1);
+
+    if (!transfer || transfer.userId !== userId) {
+      return res.status(404).json({
+        success: false,
+        message: 'Transfer not found'
+      });
+    }
 
     await bridgeRelayerService.retryTransfer(id);
 

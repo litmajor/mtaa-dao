@@ -394,7 +394,7 @@ router.get('/:id', async (req: any, res) => {
     // Optional valuation marks for allowlisted assets (NAV hint — not share price)
     const valuationHints: Record<string, number | null> = {};
     for (const sym of assetSymbols) {
-      if (priceOracle.isValuationAllowlisted?.(sym)) {
+      if (await priceOracle.isValuationAllowlisted?.(sym)) {
         const v = await priceOracle.getValuationPrice(sym);
         valuationHints[sym] = v ? v.haircutPriceUsd ?? v.priceUsd : null;
       }

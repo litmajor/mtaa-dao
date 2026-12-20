@@ -34,8 +34,10 @@ import type { isSuperUser } from 'server/middleware/auth';
 interface AuthenticatedUser {
   id: string;
   claims?: {
+    sub: string;
     role?: string;
     roles?: string | string[];
+    [key: string]: any;
   };
   username?: string;
   createdAt?: string | Date;
@@ -45,11 +47,10 @@ interface AuthenticatedUser {
   advancedMode?: boolean;
   isSuperUser?: boolean;
   [key: string]: any;
-
 }
 
 interface AuthenticatedRequest extends Request {
-  user?: AuthenticatedUser;
+  user?: Request['user'] & AuthenticatedUser;
 }
 
 // Wrapper utility for safe async route handling

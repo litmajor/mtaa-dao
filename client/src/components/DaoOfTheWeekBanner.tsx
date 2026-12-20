@@ -3,29 +3,34 @@ import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent } from './ui/card';
 import { Badge } from './ui/badge';
 import { Award, TrendingUp, Users } from 'lucide-react';
-import { useAuth } from '@/hooks/useAuth';
-import { apiGet } from '@/lib/api';
+import { authClient } from '@/utils/authClient';
+
+interface FeaturedDao {
+  name: string;
+  description?: string | null;
+  memberCount: number;
+  activeProposals: number;
+}
 
 export default function DaoOfTheWeekBanner() {
-  const { isAuthenticated } = useAuth();
-
-  const { data } = useQuery({
+  const { data: dao, isError, isLoading } = useQuery<FeaturedDao>({
     queryKey: ['/api/v1/daos/featured'],
-    enabled: isAuthenticated, // Only fetch when authenticated
-    queryFn: async () => {
-      try {
-        // V1 endpoint: GET /api/v1/daos/featured
-        // Returns the featured DAO (DAO with most members - "DAO of the Week")
-        return await apiGet('/api/v1/daos/featured');
-      } catch (error) {
-        return null;
-      }
-    }
+    queryFn: () => authClient.get<FeaturedDao>('/api/v1/daos/featured'),
+    retry: false,
+    staleTime: 5 * 60 * 1000,
   });
 
-  if (!data?.data) return null;
+  if (isError) {
+    return <p className="text-center text-sm text-slate-400" role="status">The public community snapshot is unavailable right now.</p>;
+  }
 
-  const dao = data.data;
+  if (isLoading) {
+    return <p className="text-center text-sm text-slate-400" role="status">Loading public community snapshot...</p>;
+  }
+
+  if (!dao) {
+    return <p className="text-center text-sm text-slate-400" role="status">No featured community is available yet.</p>;
+  }
 
   return (
     <Card className="bg-gradient-to-r from-orange-500/15 via-amber-500/10 to-slate-900 border border-orange-500/35 mb-8 text-left shadow-lg">
@@ -47,14 +52,14 @@ export default function DaoOfTheWeekBanner() {
             <div className="text-center">
               <div className="flex items-center gap-1 text-white">
                 <Users className="w-4 h-4 text-orange-400" />
-                <span className="font-bold tabular-nums">{dao.member_count}</span>
+                <span className="font-bold tabular-nums">{dao.memberCount}</span>
               </div>
               <p className="text-xs text-slate-400">Members</p>
             </div>
             <div className="text-center">
               <div className="flex items-center gap-1 text-white">
                 <TrendingUp className="w-4 h-4 text-emerald-400" />
-                <span className="font-bold tabular-nums">{dao.proposal_count}</span>
+                <span className="font-bold tabular-nums">{dao.activeProposals}</span>
               </div>
               <p className="text-xs text-slate-400">Proposals</p>
             </div>

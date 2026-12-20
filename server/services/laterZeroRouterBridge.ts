@@ -55,18 +55,47 @@ export const LZ_ENDPOINT_IDS: Record<string, number> = {
   optimism: 30111,
   avalanche: 30106,
   celo: 30125,
+  base: 30184,
 };
 
+function loadRouterDeployments(): Partial<Record<string, string>> {
+  const deployments: Partial<Record<string, string>> = {};
+  const envMap: Record<string, string | undefined> = {
+    celo: process.env.LZ_ROUTER_CELO,
+    base: process.env.LZ_ROUTER_BASE,
+    ethereum: process.env.LZ_ROUTER_ETHEREUM,
+    arbitrum: process.env.LZ_ROUTER_ARBITRUM,
+    polygon: process.env.LZ_ROUTER_POLYGON,
+    optimism: process.env.LZ_ROUTER_OPTIMISM,
+  };
+  for (const [chain, addr] of Object.entries(envMap)) {
+    if (addr && ethers.isAddress(addr)) {
+      deployments[chain] = addr;
+    }
+  }
+  if (process.env.LZ_ROUTER_DEPLOYMENTS_JSON) {
+    try {
+      const parsed = JSON.parse(process.env.LZ_ROUTER_DEPLOYMENTS_JSON);
+      if (parsed && typeof parsed === 'object') {
+        for (const [chain, addr] of Object.entries(parsed)) {
+          if (typeof addr === 'string' && ethers.isAddress(addr)) {
+            deployments[chain.toLowerCase()] = addr;
+          }
+        }
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  return deployments;
+}
+
 /**
- * Deployed CrossChainBridge router address per chain. Empty until you
- * actually deploy — every entry here should be filled in with a real
- * address and cross-checked against the chain's block explorer before
- * this is used for anything beyond testnet.
+ * Deployed CrossChainBridge router address per chain, loaded from environment
+ * (`LZ_ROUTER_<CHAIN>` or `LZ_ROUTER_DEPLOYMENTS_JSON`) so unconfigured chains
+ * fail closed rather than guessing.
  */
-export const ROUTER_DEPLOYMENTS: Partial<Record<string, string>> = {
-  // celo: '0x...',      // NEEDS DEPLOYMENT
-  // ethereum: '0x...',  // NEEDS DEPLOYMENT
-};
+export const ROUTER_DEPLOYMENTS: Partial<Record<string, string>> = loadRouterDeployments();
 
 export interface LzBridgeParams {
   sourceChain: string;
@@ -168,6 +197,82 @@ export class LayerZeroRouterBridge {
     );
 
     return { nativeFee: fee.nativeFee };
+  }
+
+  /**
+   * Prepare unsigned ERC20.approve + CrossChainBridge.bridgeAssets transactions
+   * for non-custodial user wallet signing.
+   */
+  async prepareBridge(params: Omit<LzBridgeParams, 'signer'> & { walletAddress: string }): Promise<{
+    mode: 'non_custodial_prepare';
+    protocol: 'layerzero';
+    sourceChain: string;
+    targetChain: string;
+    destinationEid: number;
+    routerAddress: string;
+    nativeFee: string;
+    approveTx: { to: string; data: string; value: string };
+    actionTx: { to: string; data: string; value: string };
+  }> {
+    const routerAddress = this.getRouterAddress(params.sourceChain);
+    const destinationEid = this.getEndpointId(params.targetChain);
+    const minAmountLDZ = this.computeMinAmount(params.amount, params.maxSlippageBps ?? 500);
+
+    let recommendedGas = 200000n;
+    let nativeFee = 0n;
+    try {
+      const provider = getMultiChainProvider().getProvider(params.sourceChain as any) as unknown as ethers.Provider;
+      const contract = this.getContract(params.sourceChain, provider);
+      const recGas: bigint = await contract.recommendedGasLimit(destinationEid);
+      if (recGas > 0n) recommendedGas = recGas;
+      const lzOpts = this.buildExecutorLzReceiveOption(recommendedGas);
+      const fee = await contract.quoteBridge(
+        params.token,
+        params.amount,
+        destinationEid,
+        params.recipientAddress,
+        minAmountLDZ,
+        lzOpts
+      );
+      nativeFee = fee.nativeFee;
+    } catch (err) {
+      logger.warn('[LayerZero] quoteBridge RPC unavailable during prepareBridge; falling back to 0 nativeFee quote', {
+        sourceChain: params.sourceChain,
+        targetChain: params.targetChain,
+        err,
+      });
+    }
+
+    const lzOptions = this.buildExecutorLzReceiveOption(recommendedGas);
+    const erc20Iface = new ethers.Interface(['function approve(address spender, uint256 amount) returns (bool)']);
+    const routerIface = new ethers.Interface(CROSS_CHAIN_BRIDGE_ABI);
+
+    return {
+      mode: 'non_custodial_prepare',
+      protocol: 'layerzero',
+      sourceChain: params.sourceChain,
+      targetChain: params.targetChain,
+      destinationEid,
+      routerAddress,
+      nativeFee: nativeFee.toString(),
+      approveTx: {
+        to: params.token,
+        data: erc20Iface.encodeFunctionData('approve', [routerAddress, params.amount]),
+        value: '0',
+      },
+      actionTx: {
+        to: routerAddress,
+        data: routerIface.encodeFunctionData('bridgeAssets', [
+          params.token,
+          params.amount,
+          destinationEid,
+          params.recipientAddress,
+          minAmountLDZ,
+          lzOptions,
+        ]),
+        value: nativeFee.toString(),
+      },
+    };
   }
 
   /**

@@ -10,15 +10,20 @@ export enum SupportedChain {
   BSC_TESTNET = 'bsc-testnet',
   OPTIMISM = 'optimism',
   ARBITRUM = 'arbitrum',
+  BASE = 'base',
+  BASE_SEPOLIA = 'base-sepolia',
+  ROBINHOOD = 'robinhood',
   TRON = 'tron',
   TRON_SHASTA = 'tron-shasta',
   TON = 'ton',
-  TON_TESTNET = 'ton-testnet'
-  , AVALANCHE = 'avalanche'
+  TON_TESTNET = 'ton-testnet',
+  AVALANCHE = 'avalanche',
+  SOLANA = 'solana',
+  SOLANA_DEVNET = 'solana-devnet'
 }
 
 // FIX: Added distinct architecture types to protect execution loops
-export type ChainArchitecture = 'evm' | 'tvm' | 'ton';
+export type ChainArchitecture = 'evm' | 'tvm' | 'ton' | 'svm';
 
 export interface ChainConfig {
   chainId: number;
@@ -129,6 +134,36 @@ export const CHAIN_CONFIGS: Record<SupportedChain, ChainConfig> = {
     nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
     isTestnet: false
   },
+  [SupportedChain.BASE]: {
+    chainId: 8453,
+    name: 'Base Mainnet',
+    symbol: 'ETH',
+    rpcUrl: process.env.BASE_RPC_URL || 'https://mainnet.base.org',
+    blockExplorer: 'https://basescan.org',
+    architecture: 'evm',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    isTestnet: false
+  },
+  [SupportedChain.BASE_SEPOLIA]: {
+    chainId: 84532,
+    name: 'Base Sepolia Testnet',
+    symbol: 'ETH',
+    rpcUrl: process.env.BASE_SEPOLIA_RPC_URL || 'https://sepolia.base.org',
+    blockExplorer: 'https://sepolia.basescan.org',
+    architecture: 'evm',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    isTestnet: true
+  },
+  [SupportedChain.ROBINHOOD]: {
+    chainId: Number(process.env.ROBINHOOD_CHAIN_ID || 46630),
+    name: 'Robinhood Chain',
+    symbol: 'ETH',
+    rpcUrl: process.env.ROBINHOOD_RPC_URL || 'https://rpc.testnet.chain.robinhood.com',
+    blockExplorer: process.env.ROBINHOOD_EXPLORER_URL || 'https://explorer.testnet.chain.robinhood.com',
+    architecture: 'evm',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    isTestnet: process.env.ROBINHOOD_IS_TESTNET !== 'false'
+  },
   [SupportedChain.TRON]: {
     chainId: 728126428,
     name: 'TRON Mainnet',
@@ -179,7 +214,41 @@ export const CHAIN_CONFIGS: Record<SupportedChain, ChainConfig> = {
     architecture: 'evm',
     nativeCurrency: { name: 'Avalanche', symbol: 'AVAX', decimals: 18 },
     isTestnet: false
+  },
+  [SupportedChain.SOLANA]: {
+    chainId: 101,
+    name: 'Solana Mainnet',
+    symbol: 'SOL',
+    rpcUrl: process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
+    blockExplorer: 'https://solscan.io',
+    architecture: 'svm',
+    nativeCurrency: { name: 'Solana', symbol: 'SOL', decimals: 9 },
+    isTestnet: false
+  },
+  [SupportedChain.SOLANA_DEVNET]: {
+    chainId: 103,
+    name: 'Solana Devnet',
+    symbol: 'SOL',
+    rpcUrl: process.env.SOLANA_DEVNET_RPC_URL || 'https://api.devnet.solana.com',
+    blockExplorer: 'https://solscan.io?cluster=devnet',
+    architecture: 'svm',
+    nativeCurrency: { name: 'Solana', symbol: 'SOL', decimals: 9 },
+    isTestnet: true
   }
+};
+
+export const PRIMARY_DEX_BY_CHAIN: Record<string, { dex: string; routerAddress?: string; aggregator?: string }> = {
+  celo: { dex: 'uniswap_v3', routerAddress: '0x5615CDAb10dc425a742d643d949a7F474C01abc4', aggregator: 'mento_ubeswap' },
+  base: { dex: 'aerodrome', routerAddress: '0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43', aggregator: 'uniswap_v3' },
+  ethereum: { dex: 'uniswap_v3', routerAddress: '0x68b3465833fb72B5A828cCEEA84B0BA97d6dDA48', aggregator: 'curve' },
+  arbitrum: { dex: 'uniswap_v3', routerAddress: '0x68b3465833fb72B5A828cCEEA84B0BA97d6dDA48', aggregator: 'camelot' },
+  optimism: { dex: 'velodrome', routerAddress: '0xa062aE8A9c5e11aaA026fc2670B0D65cCc8B2858', aggregator: 'uniswap_v3' },
+  polygon: { dex: 'quickswap', routerAddress: '0xa5E0829CaCEd8fFFDD4De3c43696c57F7D7A678ff', aggregator: 'uniswap_v3' },
+  bsc: { dex: 'pancakeswap_v3', routerAddress: '0x13f4EA83D0bd40E75C8222255bc855a974568Dd4' },
+  avalanche: { dex: 'trader_joe', routerAddress: '0x60aE616a2155Ee3d9A68541Ba4544862310933d4' },
+  robinhood: { dex: 'custom_dex', routerAddress: process.env.ROBINHOOD_DEX_ROUTER_ADDRESS },
+  solana: { dex: 'jupiter_v6', aggregator: 'raydium_orca_meteora' },
+  tron: { dex: 'sunswap_v3', routerAddress: 'TQAvWQpWAaN9sM8oQ3j6q9Q3j8Q7j5Q5Q5' },
 };
 
 export class ChainRegistry {

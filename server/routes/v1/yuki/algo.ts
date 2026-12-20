@@ -8,7 +8,8 @@ import express, { type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { v4 as uuidv4 } from 'uuid';
 import { pool } from '../../../db';
-import { authenticate } from '../../../auth';
+import { authenticate, getAuthenticatedUserId } from '../../../auth';
+import { createRateLimiter } from '../../../middleware/rateLimiting';
 import { logger } from '../../../utils/logger';
 
 const router = express.Router();
@@ -66,16 +67,16 @@ function serializeAlgoJob(row: any) {
 // RATE LIMITING
 // ════════════════════════════════════════════════════════════════════════════════
 
-const writeLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 20,
-  message: 'Too many requests, please try again later'
+const writeLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 20,
+  keyGenerator: (req) => `algo:write:${getAuthenticatedUserId(req) || req.ip}`,
 });
 
-const readLimiter = rateLimit({
+const readLimiter = createRateLimiter({
   windowMs: 60 * 1000,
-  max: 100,
-  message: 'Too many read requests'
+  maxRequests: 100,
+  keyGenerator: (req) => `algo:read:${getAuthenticatedUserId(req) || req.ip}`,
 });
 
 // ════════════════════════════════════════════════════════════════════════════════
@@ -88,12 +89,21 @@ const readLimiter = rateLimit({
  */
 router.post('/twap', writeLimiter, async (req: Request, res: Response) => {
   try {
-    const { symbol, side, amount, durationMinutes, chunks } = req.body;
-    const userId = (req as any).user?.id;
+    const { symbol, side, amount, durationMinutes, chunks, exchange, credentialId } = req.body;
+    const userId = getAuthenticatedUserId(req);
 
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     if (!symbol || !side || !amount || !durationMinutes || !chunks) {
       return res.status(400).json({ error: 'Missing required parameters' });
+    }
+    const parsedChunks = Number(chunks);
+    const parsedAmount = Number(amount);
+    const parsedDuration = Number(durationMinutes);
+    if (!Number.isInteger(parsedChunks) || parsedChunks < 1 || parsedChunks > 100) {
+      return res.status(400).json({ error: 'chunks must be an integer between 1 and 100' });
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || !Number.isFinite(parsedDuration) || parsedDuration <= 0) {
+      return res.status(400).json({ error: 'amount and durationMinutes must be positive numbers' });
     }
 
     const chunkAmount = amount / chunks;
@@ -125,6 +135,8 @@ router.post('/twap', writeLimiter, async (req: Request, res: Response) => {
           chunkIndex: i + 1,
           totalChunks: chunks,
           durationMinutes,
+          exchange: exchange || undefined,
+          credentialId: credentialId || undefined,
           createdBy: userId,
         }),
       ]);

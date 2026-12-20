@@ -1,7 +1,8 @@
 import { Logger } from '../utils/logger';
 import { pool } from '../db';
 import { priceOracle } from './priceOracle';
-import { orderRouter } from './orderRouter';
+import { ccxtService } from './ccxtService';
+import { cexRiskService } from './cexRiskService';
 import { unifiedStatsUpdater } from './unifiedStatsUpdater';
 
 const logger = Logger.getLogger();
@@ -123,37 +124,64 @@ export class AdvancedOrderMonitor {
   }
 
   private async executeOrder(order: any, currentPrice: number) {
-    const { id, user_id, symbol, side, amount, exchange } = order;
+    const { id, user_id, symbol, side, amount, exchange, metadata } = order;
 
     try {
-      // Execute via order router
-      await pool.query(`UPDATE yuki_advanced_orders SET status = 'processing' WHERE id = $1`, [id]);
+      const claimRes = await pool.query(
+        `UPDATE yuki_advanced_orders SET status = 'processing', updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND status = 'active' RETURNING id`,
+        [id]
+      );
+      if (claimRes.rowCount === 0) return;
 
-      const result = await orderRouter.placeOrder({
+      let credentialId: string | undefined = metadata?.credentialId ? String(metadata.credentialId) : undefined;
+      if (!credentialId) {
+        const credQuery = exchange
+          ? await pool.query(
+              `SELECT id FROM cex_credentials WHERE user_id = $1 AND LOWER(exchange) = LOWER($2) AND is_active = true LIMIT 1`,
+              [user_id, exchange]
+            )
+          : await pool.query(
+              `SELECT id FROM cex_credentials WHERE user_id = $1 AND is_active = true ORDER BY created_at DESC LIMIT 1`,
+              [user_id]
+            );
+        if (credQuery.rows.length === 0) {
+          throw new Error(`No active CEX credential found for user ${user_id}`);
+        }
+        credentialId = String(credQuery.rows[0].id);
+      }
+
+      await cexRiskService.enforceOrderRisk({
         userId: user_id,
         symbol,
-        side,
-        type: 'market',
         amount: Number(amount),
-        exchange: exchange || undefined
+        priceUsd: currentPrice,
       });
+
+      const result = await ccxtService.placeMarketOrderForCredential(
+        credentialId,
+        user_id,
+        symbol,
+        side,
+        Number(amount),
+        `adv:${id}`
+      );
 
       // Mark as filled
       await pool.query(`
         UPDATE yuki_advanced_orders 
-        SET status = 'filled', updated_at = CURRENT_TIMESTAMP, metadata = metadata || $1::jsonb
+        SET status = 'filled', updated_at = CURRENT_TIMESTAMP, metadata = COALESCE(metadata, '{}'::jsonb) || $1::jsonb
         WHERE id = $2
-      `, [{ executionResult: result }, id]);
+      `, [JSON.stringify({ credentialId, exchangeOrderId: result.orderId, executionResult: result }), id]);
 
-      logger.info(`[AdvancedOrderMonitor] Order ${id} successfully executed.`);
+      logger.info(`[AdvancedOrderMonitor] Order ${id} successfully executed via credential ${credentialId}.`);
       unifiedStatsUpdater.emitTradeEvent(user_id, Number(amount) * currentPrice);
     } catch (err: any) {
       logger.error(`[AdvancedOrderMonitor] Execution failed for order ${id}: ${err.message}`);
       await pool.query(`
         UPDATE yuki_advanced_orders 
-        SET status = 'failed', updated_at = CURRENT_TIMESTAMP, metadata = metadata || $1::jsonb
+        SET status = 'failed', updated_at = CURRENT_TIMESTAMP, metadata = COALESCE(metadata, '{}'::jsonb) || $1::jsonb
         WHERE id = $2
-      `, [{ error: err.message }, id]);
+      `, [JSON.stringify({ error: err.message }), id]);
     }
   }
 }

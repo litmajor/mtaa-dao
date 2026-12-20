@@ -49,7 +49,12 @@
  */
 
 import express, { type Request, type Response, type NextFunction } from 'express';
-import { isAuthenticated } from '../../../auth';
+import { isAuthenticated, requireAdmin } from '../../../auth';
+import { z } from 'zod';
+import { dexscreenerClient } from '../../../services/dexscreenerClient';
+import { ohlcvService } from '../../../services/ohlcvServicev1';
+import { cexArbitrageExecutor } from '../../../services/cexArbitrageExecutor';
+import { CexRiskError } from '../../../services/cexRiskService';
 import ccxtService from '../../../services/ccxtService';
 import { logger } from '../../../utils/logger';
 import advancedModeGuard from '../../../middleware/advancedModeGuard';
@@ -335,6 +340,165 @@ router.get('/historical/compare', validateExchangeQuery, asyncHandler(async (req
   res.json({ symbol, exchange, timestamp: Date.now(), comparison });
 }));
 
+/**
+ * GET /v1/yuki/market/analytics/ohlcv
+ * Multi-venue & multi-chain OHLCV endpoint supporting CEXes and DEXes across all supported chains.
+ */
+router.get('/ohlcv', asyncHandler(async (req: Request, res: Response) => {
+  const symbol = String(req.query.symbol || '').trim();
+  const timeframe = String(req.query.timeframe || '1h');
+  const limit = Math.min(Math.max(parseInt(String(req.query.limit || '100'), 10) || 100, 1), 500);
+  const exchange = String(req.query.exchange || 'auto').toLowerCase();
+  const chain = req.query.chain ? String(req.query.chain).toLowerCase() : undefined;
+
+  if (!symbol) {
+    return res.status(400).json({ success: false, error: 'symbol query parameter is required' });
+  }
+
+  const effectiveExchange = chain && exchange === 'auto' ? 'dex' : exchange;
+  const response = await ohlcvService.getCandles(symbol, timeframe, limit, effectiveExchange);
+
+  let dexPairs: any[] = [];
+  if (effectiveExchange === 'dex' || effectiveExchange === 'celo_dex' || chain || response.status === 'error') {
+    try {
+      const baseSymbol = symbol.includes('/') ? symbol.split('/')[0] : symbol;
+      const pairs = await dexscreenerClient.searchPairs(baseSymbol);
+      dexPairs = (chain && chain !== 'all'
+        ? pairs.filter((p) => String(p.chainId || '').toLowerCase() === chain)
+        : pairs
+      )
+        .sort((a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0))
+        .slice(0, 10)
+        .map((p) => ({
+          chainId: p.chainId,
+          dexId: p.dexId,
+          pairAddress: p.pairAddress,
+          baseToken: p.baseToken,
+          quoteToken: p.quoteToken,
+          priceUsd: p.priceUsd,
+          liquidityUsd: p.liquidity?.usd ?? 0,
+          volume24h: p.volume?.h24 ?? 0,
+          priceChange24h: p.priceChange?.h24 ?? 0,
+          url: p.url,
+        }));
+    } catch {
+      dexPairs = [];
+    }
+  }
+
+  return res.json({
+    success: response.status !== 'error' || dexPairs.length > 0,
+    symbol,
+    timeframe,
+    exchange: effectiveExchange,
+    chain: chain || response.chain || null,
+    data: response.data || [],
+    pairAddress: response.pairAddress ?? dexPairs[0]?.pairAddress ?? null,
+    dataSource: response.dataSource || (dexPairs.length > 0 ? 'dexscreener' : null),
+    dexPairs,
+    error: response.status === 'error' && dexPairs.length === 0 ? response.error : undefined,
+    timestamp: Date.now(),
+  });
+}));
+
+/**
+ * GET /v1/yuki/market/analytics/dex-pairs?symbol=ETH&chain=all
+ * Discover live DEX liquidity pools across all supported chains (Ethereum, Celo, Arbitrum, Polygon, Base, BSC, Optimism, Avalanche, Solana).
+ */
+router.get('/dex-pairs', asyncHandler(async (req: Request, res: Response) => {
+  const symbol = String(req.query.symbol || '').trim();
+  const chain = req.query.chain ? String(req.query.chain).toLowerCase() : 'all';
+  if (!symbol) {
+    return res.status(400).json({ success: false, error: 'symbol query parameter is required' });
+  }
+
+  const baseSymbol = symbol.includes('/') ? symbol.split('/')[0] : symbol;
+  const pairs = await dexscreenerClient.searchPairs(baseSymbol);
+  const filtered = (chain && chain !== 'all'
+    ? pairs.filter((p) => String(p.chainId || '').toLowerCase() === chain)
+    : pairs
+  )
+    .sort((a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0))
+    .slice(0, 20);
+
+  return res.json({
+    success: true,
+    symbol: baseSymbol,
+    chain,
+    count: filtered.length,
+    pairs: filtered,
+    timestamp: Date.now(),
+  });
+}));
+
+/**
+ * GET /v1/yuki/market/analytics/datasets/download
+ * Download historical OHLCV datasets from CEX (CCXT) or Multi-Chain DEX for backtesting
+ * in Freqtrade JSON ([timestamp_ms, open, high, low, close, volume]) or CSV format.
+ */
+router.get('/datasets/download', asyncHandler(async (req: Request, res: Response) => {
+  const symbol = String(req.query.symbol || '').trim();
+  const timeframe = String(req.query.timeframe || '1h');
+  const limit = Math.min(Math.max(parseInt(String(req.query.limit || '500'), 10) || 500, 1), 1000);
+  const source = String(req.query.source || 'auto').toLowerCase();
+  const exchange = String(req.query.exchange || 'binance').toLowerCase();
+  const chain = req.query.chain ? String(req.query.chain).toLowerCase() : undefined;
+  const format = String(req.query.format || 'json').toLowerCase() === 'csv' ? 'csv' : 'json';
+
+  if (!symbol) {
+    return res.status(400).json({ success: false, error: 'symbol query parameter is required' });
+  }
+
+  let rawCandles: Array<[number, number, number, number, number, number]> = [];
+
+  if (source === 'cex') {
+    const ohlcv = await ccxtService.getOHLCVFromExchange(exchange, symbol, timeframe, limit);
+    rawCandles = (ohlcv || []).map((c: any) => [
+      Number(c[0]),
+      Number(c[1]),
+      Number(c[2]),
+      Number(c[3]),
+      Number(c[4]),
+      Number(c[5] ?? 0),
+    ]);
+  } else {
+    const targetExchange = source === 'dex' ? 'dex' : exchange || 'auto';
+    const resp = await ohlcvService.getCandles(symbol, timeframe, limit, targetExchange);
+    rawCandles = (resp.data || []).map((c: any) => {
+      const tsMs = c.timestamp > 9999999999 ? Number(c.timestamp) : Number(c.timestamp) * 1000;
+      return [tsMs, Number(c.open), Number(c.high), Number(c.low), Number(c.close), Number(c.volume ?? 0)];
+    });
+  }
+
+  const safeName = `${symbol.replace(/[^a-zA-Z0-9_-]/g, '_')}_${source === 'dex' ? chain || 'dex' : exchange}_${timeframe}`;
+
+  if (format === 'csv') {
+    const header = 'timestamp_ms,iso_time,open,high,low,close,volume';
+    const rows = rawCandles.map(
+      ([ts, o, h, l, c, v]) => `${ts},${new Date(ts).toISOString()},${o},${h},${l},${c},${v}`
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}.csv"`);
+    return res.send([header, ...rows].join('\n'));
+  }
+
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}.freqtrade.json"`);
+  return res.json({
+    metadata: {
+      symbol,
+      timeframe,
+      source,
+      exchange: source === 'dex' ? 'dex' : exchange,
+      chain: chain || null,
+      count: rawCandles.length,
+      format: 'freqtrade_ohlcv_v1',
+      exportedAt: new Date().toISOString(),
+    },
+    candles: rawCandles,
+  });
+}));
+
 // ════════════════════════════════════════════════════════════════════════════════
 // ORDER BOOK
 // ════════════════════════════════════════════════════════════════════════════════
@@ -457,6 +621,47 @@ router.post('/arbitrage/calculate', asyncHandler(async (req: Request, res: Respo
   res.json({ success: true, tradeAmount: amount, profit });
 }));
 
+/** POST /v1/yuki/market/analytics/arbitrage/execute */
+router.post('/arbitrage/execute', asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id || (req as any).user?.sub;
+  if (!userId) {
+    return res.status(401).json({ success: false, error: 'Authentication required' });
+  }
+
+  const arbSchema = z.object({
+    symbol: z.string().min(3),
+    amount: z.number().positive(),
+    buyCredentialId: z.string().uuid(),
+    sellCredentialId: z.string().uuid(),
+    minNetProfitPct: z.number().min(0).max(100).optional(),
+  });
+
+  try {
+    const body = arbSchema.parse(req.body);
+    const result = await cexArbitrageExecutor.execute({
+      userId,
+      symbol: body.symbol,
+      amount: body.amount,
+      buyCredentialId: body.buyCredentialId,
+      sellCredentialId: body.sellCredentialId,
+      minNetProfitPct: body.minNetProfitPct,
+      idempotencyKey: req.headers['idempotency-key'] as string | undefined,
+    });
+    return res.json({ success: true, data: result });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ success: false, error: 'Invalid arbitrage parameters', details: error.errors });
+    }
+    if (error instanceof CexRiskError) {
+      return res.status(error.statusCode).json({ success: false, error: error.message, code: error.code });
+    }
+    return res.status(400).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Arbitrage execution failed',
+    });
+  }
+}));
+
 // ════════════════════════════════════════════════════════════════════════════════
 // SENTIMENT
 // ════════════════════════════════════════════════════════════════════════════════
@@ -505,7 +710,7 @@ router.get('/cache-stats', asyncHandler(async (_req: Request, res: Response) => 
  * right admin-check pattern should match whatever the rest of v1/yuki
  * uses (advancedModeGuard style vs a dedicated isAdmin middleware).
  */
-router.post('/cache/clear', asyncHandler(async (_req: Request, res: Response) => {
+router.post('/cache/clear', requireAdmin, asyncHandler(async (_req: Request, res: Response) => {
   ccxtService.clearCaches();
   clearArbitrageCache();
   clearFearGreedCache();

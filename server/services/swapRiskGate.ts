@@ -55,11 +55,11 @@ export async function assessSwapRisk(
       priceImpact,
     };
   } catch (error) {
-    logger.error('Failed to assess swap risk', { fromAsset, toAsset, error });
+    logger.error('Failed to assess swap risk (failing closed)', { fromAsset, toAsset, error });
     return {
-      safe: true,
-      reason: 'Risk assessment unavailable',
-      toxicity: 0,
+      safe: false,
+      reason: 'Risk assessment unavailable (fail-closed)',
+      toxicity: 100,
       toxicityAssessment: 'unknown',
       priceImpact: null,
     };

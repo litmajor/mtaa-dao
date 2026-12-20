@@ -65,6 +65,8 @@ const geckoOk = (usd = 1.0, ageSec = 5) =>
 
 function oracle() {
   const o = new PriceOracleService();
+  (o as any).allowlistReady = Promise.resolve(0);
+  (o as any).chainlinkReady = Promise.resolve();
   (o as any).valuationAllowlist.set('CUSD', { coingeckoId: 'celo-dollar', assetClass: 'stable', maxDeviationPct: 0.75, haircutPct: 0, chain: 'celo', contractAddress: CUSD });
   return o;
 }
@@ -74,6 +76,7 @@ describe('why a cUSD valuation quorum does not form', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE;
+    delete process.env.CHAINLINK_VALUATION_FEEDS;
     vi.stubGlobal('fetch', geckoOk());
   });
 
@@ -107,14 +110,15 @@ describe('why a cUSD valuation quorum does not form', () => {
     expect(row(d, 'dexscreener').reason).toMatch(/dexscreener blocked/);
   });
 
-  it('with quote-side reading switched on, a USDC/cUSD pool counts and the quorum forms', async () => {
+  it('with quote-side reading switched on, off-chain agreement still lacks a trusted source', async () => {
     process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE = 'true';
     dex.getTokenPairsOnChain.mockResolvedValue([pair(CELO_USDC, CUSD, '1.0', '1.001')]);
     const d: any = await oracle().diagnoseValuation('CUSD');
     expect(row(d, 'dexscreener').countsTowardQuorum).toBe(true);
     expect(row(d, 'dexscreener').priceUsd).toBeCloseTo(1.0 / 1.001, 6);
     expect(d.sourcesInAgreement).toBe(2);
-    expect(d.wouldPass).toBe(true);
+    expect(d.hasTrustedSource).toBe(false);
+    expect(d.wouldPass).toBe(false);
   });
 
   it('a CELO/cUSD pool is never read backwards, even with the switch on (its USD price already assumes cUSD)', async () => {

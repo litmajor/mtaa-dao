@@ -5,6 +5,7 @@
  * Prevents duplicate order submission via retry logic
  */
 
+import crypto from 'crypto';
 import { pool } from '../db';
 import { logger } from '../utils/logger';
 import { randomUUID } from 'crypto';
@@ -77,6 +78,7 @@ export class OrderIdempotencyRepository {
           symbol, side, amount, price, result_order_id, result_status,
           result_error, expires_at, created_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+        ON CONFLICT (exchange, idempotency_key) DO NOTHING
         RETURNING *`,
         [
           params.user_id,
@@ -95,7 +97,15 @@ export class OrderIdempotencyRepository {
         ]
       );
 
-      return result.rows[0];
+      if (result.rows.length > 0) {
+        return result.rows[0];
+      }
+
+      const existing = await this.getIdempotencyKey(params.exchange, params.idempotency_key);
+      if (existing) {
+        return existing;
+      }
+      throw new Error('Idempotency key conflict');
     } catch (error: any) {
       logger.error('[OrderIdempotencyRepository] Store idempotency key failed:', error);
       throw error;
@@ -128,8 +138,8 @@ export class OrderIdempotencyRepository {
   }
 
   /**
-   * Generate a unique idempotency key from order parameters
-   * Uses client-side generation to ensure same retry produces same key
+   * Generate a deterministic SHA-256 idempotency key from canonical order parameters.
+   * Retries with the same parameters produce the exact same key (never uses Date.now()).
    */
   static generateIdempotencyKey(params: {
     userId: string;
@@ -138,14 +148,11 @@ export class OrderIdempotencyRepository {
     side: 'buy' | 'sell';
     amount: number;
     price?: number;
-    timestamp?: number;
+    clientOrderNonce?: string;
   }): string {
-    // Use a hash of order parameters + timestamp to create deterministic idempotency key
-    const { userId, credentialId, symbol, side, amount, price, timestamp } = params;
-    const key = `${userId}:${credentialId}:${symbol}:${side}:${amount}:${price || 'market'}:${timestamp || Date.now()}`;
-
-    // For simplicity, use base64-encoded key (in production, use crypto hash)
-    return Buffer.from(key).toString('base64');
+    const { userId, credentialId, symbol, side, amount, price, clientOrderNonce } = params;
+    const canonical = `${userId}:${credentialId}:${symbol.toUpperCase()}:${side}:${amount}:${price ?? 'market'}:${clientOrderNonce ?? 'default'}`;
+    return crypto.createHash('sha256').update(canonical).digest('hex');
   }
 
   /**

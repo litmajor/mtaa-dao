@@ -516,6 +516,32 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
     expect((await stateOf(w.id)).state).toBe('proposed');
   }, 120000);
 
+  test('a compromised backend that rewrites the internal record cannot make an execution look authorized', async () => {
+    const d = await liveDao();
+    const { w } = await newWithdrawal(d, '10');
+    const h = await signerSends(d.daoId, d.signerUsers[0], 1, 'proposeWithdrawal', { withdrawalId: w.id });
+    await recordSignerTx({ daoId: d.daoId, userId: d.signerUsers[0], txHash: h }, signerChain());
+    await reconcile(d.daoId);
+    const linked = await stateOf(w.id);
+    expect(linked.state).toBe('proposed');
+
+    // Someone with database access changes the approved payee and amount after the proposal exists.
+    await db.update(treasuryWithdrawals).set({ recipient: addr[8], amount: '900' }).where(eq(treasuryWithdrawals.id, w.id));
+
+    // The signers, who read the chain, approve and execute what was actually proposed.
+    await (await (d.t.connect(accounts[2]) as ethers.Contract).confirmProposal(linked.onchainProposalId!)).wait();
+    await advance(Number(await d.t.largeTransferDelay()) + 1);
+    await (await (d.t.connect(accounts[3]) as ethers.Contract).executeProposal(linked.onchainProposalId!)).wait();
+    await mine(3);
+    await reconcile(d.daoId);
+
+    const row = await stateOf(w.id);
+    expect(row.state).toBe('reconciliation_required'); // flagged, never closed as authorized
+    expect(row.failureReason).toMatch(/differs from the approved instruction/);
+    const vts = await db.select().from(vaultTransactions).where(sql`${vaultTransactions.metadata}->>'withdrawalId' = ${w.id}`);
+    expect(vts).toHaveLength(0); // nothing booked as disbursed
+  }, 120000);
+
   test('backend crash: the execution happened on chain but was never recorded. Recovery finds it and cannot pay twice', async () => {
     const d = await liveDao();
     const { w } = await newWithdrawal(d, '20');

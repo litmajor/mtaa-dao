@@ -50,13 +50,25 @@ class PendingActionService {
   async consumePendingAction(token: string): Promise<PendingAction | null> {
     const key = `${this.prefix}${token}`;
     try {
-      // Only one caller can claim a token: SET NX is atomic, a get-then-delete is not.
-      const claimed = await redis.setnx(`${this.prefix}claim:${token}`, '1', 120);
-      if (!claimed) return null;
-      const raw = await redis.get(key);
+      const client = (redis as any).getClient?.();
+      let raw: string | null = null;
+      if (client && typeof client.getDel === 'function') {
+        raw = await client.getDel(key);
+      } else if (client && typeof client.eval === 'function') {
+        raw = await client.eval(
+          `local v = redis.call("get", KEYS[1]); if v then redis.call("del", KEYS[1]); end return v`,
+          { keys: [key], arguments: [] }
+        );
+      } else {
+        const claimed = await redis.setnx(`${this.prefix}claim:${token}`, '1', 120);
+        if (!claimed) return null;
+        raw = await redis.get(key);
+        if (raw) {
+          await redis.del(key);
+        }
+      }
       if (!raw) return null;
-      await redis.del(key);
-      return JSON.parse(raw) as PendingAction;
+      return typeof raw === 'string' ? (JSON.parse(raw) as PendingAction) : (raw as PendingAction);
     } catch (error) {
       logger.error('[PendingAction] Failed to consume pending action:', (error as Error).message);
       return null;

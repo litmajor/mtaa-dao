@@ -61,8 +61,27 @@ export default function AdvancedSwap() {
 
   const swapMutation = useMutation({
     mutationFn: async (dex: string) => {
-      const body = { fromAsset, toAsset, amountIn: Number(amountIn), slippageTolerance: Number(slippage), dex };
-      return await apiPost('/api/v1/yuki/dex/swap', body);
+      const chainIdMap: Record<string, number> = {
+        celo: 42220,
+        ethereum: 1,
+        polygon: 137,
+        arbitrum: 42161,
+        optimism: 10,
+        bsc: 56,
+      };
+      const chainId = chainIdMap[selectedChain.toLowerCase()] ?? 42220;
+      const body = {
+        walletId: walletAddress,
+        walletAddress,
+        chainId,
+        fromAsset,
+        toAsset,
+        amountIn: String(amountIn),
+        recipientAddress: walletAddress,
+        slippageBps: Math.round(Number(slippage) * 100),
+        dex,
+      };
+      return await apiPost('/api/v1/yuki/dex/swap/prepare', body);
     }
   });
 
@@ -103,18 +122,17 @@ export default function AdvancedSwap() {
     }
     try {
       const useDex = dex || (preferredDex !== 'all' ? preferredDex : (dexesForChain[0]?.id ?? ''));
-      toast({ title: '⏳ Processing...', description: 'Executing swap on blockchain...' });
+      toast({ title: '⏳ Preparing...', description: 'Authorizing non-custodial swap intent...' });
       const res = await swapMutation.mutateAsync(useDex);
-      if (res.success) {
-        toast({ 
-          title: '✅ Swap Success!', 
-          description: `Received ~${res.amountOut?.toFixed(6) ?? '?'} ${toAsset}. Tx: ${res.transactionHash?.slice(0, 10)}...` 
+      if (res.success && res.data) {
+        toast({
+          title: '✅ Swap Prepared',
+          description: `Intent ${res.data.financialOperationId?.slice(0, 8)} ready for client wallet signature.`
         });
-        
+
         // Post-swap lifecycle hooks
         clearPreFilledTrade();
         refetchPortfolio();
-        
       } else {
         toast({ title: '❌ Swap failed', description: res.error || 'Unknown error', variant: 'destructive' });
       }

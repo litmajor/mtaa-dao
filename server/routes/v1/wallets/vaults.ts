@@ -21,7 +21,7 @@ import { randomUUID } from 'crypto';
 import { authenticate } from '../../../auth';
 import { rateLimitPerUser } from '../../../middleware/rateLimit';
 import { logConsolidatedAuditEvent } from '../../../services/auditConsolidated';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import { db } from '../../../storage';
 import { daoMemberships, vaults, vaultTransactions, vaultTokenHoldings } from '@shared/schema';
 import { getEventEmitter } from '../../../middleware/websocket-event-emitter';
@@ -42,15 +42,64 @@ router.get(
       const userVaults = await db
         .select()
         .from(vaults)
-        .where(eq(vaults.ownerId, userId));
+        .where(or(eq(vaults.userId, userId), eq(vaults.ownerId, userId)));
 
       res.json({
         success: true,
         data: userVaults,
+        vaults: userVaults,
       });
     } catch (error) {
       console.error('Failed to get personal vaults:', error);
       res.status(500).json({ error: 'Failed to fetch personal vaults' });
+    }
+  }
+);
+
+// ════════════════════════════════════════════════════════════════════════════════
+// GET VAULT SUMMARY STATS (must be registered before /:vaultId)
+// ════════════════════════════════════════════════════════════════════════════════
+router.get(
+  '/stats',
+  authenticate,
+  async (req: Request, res: Response) => {
+    try {
+      const userId = (req as any).user?.id;
+      const userVaults = await db
+        .select()
+        .from(vaults)
+        .where(or(eq(vaults.userId, userId), eq(vaults.ownerId, userId)));
+
+      const activeVaults = userVaults.filter((v) => v.isActive !== false).length;
+      const totalValue = userVaults.reduce(
+        (sum, v) => sum + parseFloat(v.totalValueLocked || v.balance || '0'),
+        0
+      );
+      const totalYield = userVaults.reduce(
+        (sum, v) => sum + parseFloat(v.yieldGenerated || '0'),
+        0
+      );
+      const weightedApy =
+        totalValue > 0
+          ? userVaults.reduce(
+              (sum, v) =>
+                sum +
+                parseFloat(v.totalValueLocked || v.balance || '0') *
+                  (parseFloat(v.interestRate || '0') * 100),
+              0
+            ) / totalValue
+          : 0;
+
+      res.json({
+        success: true,
+        totalValue: totalValue.toFixed(2),
+        activeVaults,
+        totalYield: totalYield.toFixed(2),
+        averageAPY: weightedApy.toFixed(2),
+      });
+    } catch (error) {
+      console.error('Failed to get vault stats:', error);
+      res.status(500).json({ error: 'Failed to fetch vault stats' });
     }
   }
 );
@@ -270,8 +319,18 @@ router.post(
 
       const vault = vaultData[0];
 
-      // Verify ownership (owner_type should be 'user' and owner_id should match userId)
-      if (vault.ownerId !== userId || vault.ownerType !== 'user') {
+      // Reject DAO vaults on personal endpoint — must go through DAO governance/multisig
+      if (vault.daoId || vault.vaultType === 'dao_treasury') {
+        return res.status(403).json({
+          error: 'DAO vaults require governance and multisig approval',
+          code: 'DAO_VAULT_REQUIRES_GOVERNANCE',
+          vaultId,
+          daoId: vault.daoId,
+        });
+      }
+
+      // Verify ownership (owner_type should be 'user' and owner_id/user_id should match userId)
+      if ((vault.ownerId !== userId && vault.userId !== userId) || vault.ownerType === 'dao') {
         return res.status(403).json({
           error: 'Vault does not belong to you',
           vaultId,

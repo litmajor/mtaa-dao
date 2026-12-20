@@ -49,21 +49,28 @@ class KwetuService {
     if (!pending) throw new Error('Pending action not found or expired');
     assertMayExecute(pending, executingUserId);
 
-    // Permission check: ensure user is member of DAO
-    {
+    // Enforce creator binding: only the user for whom the action was created may confirm it
+    if (!pending.userId || pending.userId !== executingUserId) {
+      throw new Error('Pending action does not belong to the authenticated user');
+    }
+
+    // Permission check: ensure user is an active, unbanned member of DAO
+    if (pending.daoId) {
       const membership = await db
         .select()
         .from(daoMemberships)
         .where(
           and(
-            eq(daoMemberships.daoId, pending.daoId!),
-            eq(daoMemberships.userId, executingUserId)
+            eq(daoMemberships.daoId, pending.daoId),
+            eq(daoMemberships.userId, executingUserId),
+            eq(daoMemberships.status, 'approved'),
+            eq(daoMemberships.isBanned, false)
           )
         )
         .limit(1);
 
       if (!membership || membership.length === 0) {
-        throw new Error('User lacks membership/permissions for this DAO');
+        throw new Error('User lacks active membership/permissions for this DAO');
       }
     }
 
@@ -79,8 +86,10 @@ class KwetuService {
           break;
         case 'open_withdrawal':
         case 'withdraw':
-          // Unreachable: refused by assertMayExecute. Kept explicit so it can never fall through to execution.
-          throw new KwetuActionError('AGENT_EXECUTION_NOT_AUTHORIZED', 'Agents cannot execute treasury withdrawals');
+          throw new KwetuActionError(
+            'AGENT_EXECUTION_NOT_AUTHORIZED',
+            'Direct agent-initiated treasury execution is disabled. Use governance proposals and multisig approval under /api/v1/daos/:daoId/treasury/multisig.'
+          );
         default:
           throw new Error(`Unsupported action type: ${pending.actionType}`);
       }

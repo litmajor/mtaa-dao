@@ -30,7 +30,7 @@ export class PoolShareValuationService {
     >();
     await Promise.all(
       heldSymbols.map(async (symbol) => {
-        if (!priceOracle.isValuationAllowlisted(symbol)) {
+        if (!(await priceOracle.isValuationAllowlisted(symbol))) {
           throw new Error(`Pool asset ${symbol} is not allowlisted for valuation`);
         }
         const mark = await priceOracle.getValuationPrice(symbol);

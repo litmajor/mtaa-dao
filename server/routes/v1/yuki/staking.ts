@@ -9,6 +9,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import { authenticateToken } from '../../../middleware/auth';
+import { requireSimulationEnabled } from '../../../middleware/simulationQuarantine';
 import { priceOracle } from '../../../services/priceOracle';
 import { db } from '../../../db';
 import { logger } from '../../../utils/logger';
@@ -608,7 +609,7 @@ router.get('/stakes', [authenticateToken as any], async (req: any, res: any) => 
  * POST /v1/yuki/staking/stake
  * Stake MTAA tokens with specified lockup period
  */
-router.post('/stake', [authenticateToken as any], async (req: any, res: any) => {
+router.post('/stake', [authenticateToken as any, requireSimulationEnabled('Simulated MTAA staking')], async (req: any, res: any) => {
   try {
     const { amount, lockupDays } = req.body;
     const userId = req.user?.id;
@@ -664,7 +665,7 @@ router.post('/stake', [authenticateToken as any], async (req: any, res: any) => 
  * POST /v1/yuki/staking/unstake
  * Unstake MTAA tokens (only after lockup period)
  */
-router.post('/unstake', [authenticateToken as any], async (req: any, res: any) => {
+router.post('/unstake', [authenticateToken as any, requireSimulationEnabled('Simulated MTAA unstaking')], async (req: any, res: any) => {
   try {
     const { vaultId } = req.body;
     const userId = req.user?.id;
@@ -700,7 +701,7 @@ router.post('/unstake', [authenticateToken as any], async (req: any, res: any) =
  * POST /v1/yuki/staking/claim-rewards
  * Claim accumulated staking rewards
  */
-router.post('/claim-rewards', [authenticateToken as any], async (req: any, res: any) => {
+router.post('/claim-rewards', [authenticateToken as any, requireSimulationEnabled('Simulated MTAA reward claims')], async (req: any, res: any) => {
   try {
     const { vaultId } = req.body;
     const userId = req.user?.id;
@@ -816,7 +817,7 @@ router.get('/proposals', async (req, res) => {
  * Create a governance proposal (must have minimum stake)
  * RENAMED FROM: POST /propose
  */
-router.post('/proposals', [authenticateToken as any], async (req: any, res: any) => {
+router.post('/proposals', [authenticateToken as any, requireSimulationEnabled('Simulated staking governance proposals')], async (req: any, res: any) => {
   try {
     const { title, description, targetAddress, functionSignature, callData } = req.body;
     const userId = req.user?.id;
@@ -851,7 +852,7 @@ router.post('/proposals', [authenticateToken as any], async (req: any, res: any)
  * Vote on a governance proposal (voting power = staked amount)
  * RENAMED FROM: POST /vote
  */
-router.post('/proposals/:id/vote', [authenticateToken as any], async (req: any, res: any) => {
+router.post('/proposals/:id/vote', [authenticateToken as any, requireSimulationEnabled('Simulated staking governance voting')], async (req: any, res: any) => {
   try {
     const { id } = req.params;
     const { support } = req.body; // support: true (for), false (against)

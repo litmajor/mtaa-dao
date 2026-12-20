@@ -90,7 +90,7 @@ export function useCeloAssetBalance(
 
   const refetch = async () => {
     if (isNative) return nativeQuery.refetch();
-    return tokenBalanceQuery.refetch();
+    return (tokenBalanceQuery as { refetch?: () => Promise<unknown> }).refetch?.();
   };
 
   return {

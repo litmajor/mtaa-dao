@@ -518,9 +518,33 @@ router.post(
       // 2. Import validators
       const { validateWithdrawalRequest } = await import('../../../../../utils/vaultTypeValidators');
 
-      // 3. Validate withdrawal against vault constraints
+      // 3. Enforce lockup before any withdrawal or approval request
+      if (vault.lockedUntil && new Date(vault.lockedUntil) > new Date()) {
+        return res.status(403).json({
+          error: 'Vault is locked until lock period expires',
+          code: 'VAULT_LOCKED',
+          lockedUntil: vault.lockedUntil,
+        });
+      }
+
+      // 4. Validate withdrawal against vault constraints
       const rawVaultType = (vault.vaultType as string | null | undefined) || 'custom';
-      const normalizedVaultType: 'savings' | 'investment' | 'strategy' | 'investment-pool' | 'escrow' | 'deployment' | 'custom' = rawVaultType === 'regular' || rawVaultType === 'custom' ? 'custom' : rawVaultType === 'savings' ? 'savings' : rawVaultType === 'investment' ? 'investment' : rawVaultType === 'strategy' ? 'strategy' : rawVaultType === 'investment-pool' ? 'investment-pool' : rawVaultType === 'escrow' ? 'escrow' : rawVaultType === 'deployment' ? 'deployment' : 'custom';
+      const normalizedVaultType: 'savings' | 'investment' | 'strategy' | 'investment-pool' | 'escrow' | 'deployment' | 'custom' =
+        rawVaultType === 'regular' || rawVaultType === 'custom' || rawVaultType === 'dao_treasury'
+          ? 'custom'
+          : rawVaultType === 'savings' || rawVaultType === 'locked_savings'
+          ? 'savings'
+          : rawVaultType === 'investment' || rawVaultType === 'yield'
+          ? 'investment'
+          : rawVaultType === 'strategy'
+          ? 'strategy'
+          : rawVaultType === 'investment-pool'
+          ? 'investment-pool'
+          : rawVaultType === 'escrow'
+          ? 'escrow'
+          : rawVaultType === 'deployment'
+          ? 'deployment'
+          : 'custom';
       const isDAOVault = true; // This is a DAO vault endpoint
       const userRole: 'member' | 'elder' | 'admin' = (req.userRole === 'elder' || req.userRole === 'admin' ? req.userRole : 'member'); // Should come from membership check
 
@@ -544,8 +568,8 @@ router.post(
         });
       }
 
-      // 4. Check if multisig is required (CRITICAL for operational treasuries)
-      if (validationResult.requiresMultisig) {
+      // 5. ALWAYS enforce multisig approval for DAO treasury vaults
+      if (validationResult.requiresMultisig || isDAOVault) {
         // Create withdrawal approval request (pending multisig)
         // Default to 2-of-N multisig - can be customized per DAO
         const requiredSignatures = req.daoMultisigThreshold ?? 2;

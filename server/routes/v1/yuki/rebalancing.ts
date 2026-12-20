@@ -25,6 +25,7 @@ import { dexRoutingExecution } from '../../../services/dexRoutingExecution';
 import { db } from '../../../db';
 import { authenticate } from '../../../auth';
 import { advancedModeGuard } from '../../../middleware/advancedModeGuard';
+import { requireSimulationEnabled } from '../../../middleware/simulationQuarantine';
 import { assessSwapRisk } from '../../../services/swapRiskGate';
 import { strategiesTable, strategyRebalancesTable } from '../../../db/schema/strategies';
 import { and, eq } from 'drizzle-orm';
@@ -205,6 +206,109 @@ const cancelLimiter = rateLimit({
   message: 'Too many cancel requests'
 });
 
+/**
+ * POST /v1/yuki/rebalancing/prepare
+ * Non-custodial rebalance preparation: risk-gates each order, validates valuations,
+ * and returns unsigned swap intents for user wallet signing (zero simulated execution).
+ */
+router.post('/prepare', triggerLimiter, advancedModeGuard, async (req: Request, res: Response) => {
+  try {
+    const { strategyId } = req.body;
+    if (!strategyId || typeof strategyId !== 'string') {
+      return res.status(400).json({ error: 'strategyId is required' });
+    }
+
+    const orders = validateOrders(req.body.orders, res);
+    if (!orders) return;
+
+    const chain = validateChain(req.body.chain, res);
+    if (!chain) return;
+
+    const maxSlippagePercent = validateSlippage(req.body.maxSlippagePercent, res);
+    if (maxSlippagePercent === null) return;
+
+    const strategyRecord = await db
+      .select()
+      .from(strategiesTable)
+      .where(eq(strategiesTable.id, strategyId))
+      .limit(1);
+
+    if (strategyRecord.length === 0) {
+      return res.status(404).json({ error: `Strategy ${strategyId} not found` });
+    }
+
+    const authorized = await assertOwnsStrategy(req, strategyId);
+    if (!authorized) {
+      return res.status(403).json({ error: 'Not authorized for this strategy' });
+    }
+
+    const blockedOrders: Array<{ asset: string; action: RebalanceAction; reason?: string }> = [];
+    const safeOrders: RebalanceOrder[] = [];
+
+    for (const order of orders) {
+      const risk = await assessSwapRisk('USD', order.asset);
+      if (!risk.safe) {
+        blockedOrders.push({ asset: order.asset, action: order.action, reason: risk.reason });
+        continue;
+      }
+      safeOrders.push(order);
+    }
+
+    if (safeOrders.length === 0) {
+      return res.status(409).json({
+        error: 'All orders blocked by risk gate',
+        blockedOrders,
+      });
+    }
+
+    const assets = Array.from(new Set(safeOrders.map((o: RebalanceOrder) => o.asset)));
+    const prices = await priceOracle.getValuationPrices(assets);
+    const assetPrices: Record<string, number> = {};
+    for (const asset of assets) {
+      const valuation = prices.get(asset.toUpperCase());
+      const price = valuation?.haircutPriceUsd ?? valuation?.priceUsd;
+      if (!valuation || price === undefined || !Number.isFinite(price) || price <= 0) {
+        return res.status(503).json({
+          error: `Reliable valuation unavailable for ${asset}; rebalance was not prepared`,
+        });
+      }
+      assetPrices[asset] = price;
+    }
+
+    const preparedIntents = safeOrders.map((order, index) => ({
+      step: index + 1,
+      mode: 'non_custodial_prepare',
+      chain,
+      asset: order.asset,
+      action: order.action,
+      amount: order.amount,
+      amountUsd: order.amountUsd,
+      referencePriceUsd: assetPrices[order.asset],
+      maxSlippagePercent: Math.min(order.maxSlippagePercent, maxSlippagePercent),
+      nextEndpoint: '/api/v1/yuki/dex/swap/prepare',
+    }));
+
+    return res.status(200).json({
+      success: true,
+      mode: 'non_custodial_prepare',
+      strategyId,
+      strategyName: strategyRecord[0].name,
+      chain,
+      preparedIntents,
+      ordersPrepared: preparedIntents.length,
+      ordersBlocked: blockedOrders.length,
+      blockedOrders: blockedOrders.length > 0 ? blockedOrders : undefined,
+      assetPrices,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    logger.error('[RebalancingAPI] Error preparing rebalance:', error);
+    return res.status(500).json({
+      error: error instanceof Error ? error.message : 'Rebalance preparation failed',
+    });
+  }
+});
+
 // ════════════════════════════════════════════════════════════════════════════════
 // POST /v1/yuki/rebalancing/trigger
 // ════════════════════════════════════════════════════════════════════════════════
@@ -217,7 +321,7 @@ const cancelLimiter = rateLimit({
  * exposure, same category as bridge/swap + bridge/transfer) and the shared
  * risk gate (blocks per-order if microstructure signals are toxic/illiquid).
  */
-router.post('/trigger', triggerLimiter, advancedModeGuard, async (req: Request, res: Response) => {
+router.post('/trigger', triggerLimiter, requireSimulationEnabled('Simulated strategy rebalancing'), advancedModeGuard, async (req: Request, res: Response) => {
   try {
     const { strategyId } = req.body;
     if (!strategyId || typeof strategyId !== 'string') {

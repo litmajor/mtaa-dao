@@ -1,11 +1,12 @@
 /**
  * client/src/hooks/useOHLCV.ts
- * Adapted to use client's `useExchangeData` OHLCV hook for CEX path
+ * Multi-venue (CEX + Multi-Chain DEX) OHLCV hook backed by /api/v1/yuki/market/analytics/ohlcv
  */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useOHLCV as useCEXOHLCVQuery } from '@/hooks/useExchangeData';
+import { authClient } from '@/utils/authClient';
 
-export type OHLCVTimeframe = '1m'|'5m'|'15m'|'1h'|'4h'|'1d';
+export type OHLCVTimeframe = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
 
 export interface OHLCVCandle {
   timestamp: number; // Unix seconds
@@ -21,11 +22,12 @@ export interface UseOHLCVResult {
   loading: boolean;
   error: string | null;
   source: string | null;
+  dexPairs?: any[];
   refetch: () => Promise<void>;
   isRefetching: boolean;
 }
 
-const CELO_NATIVE_STABLECOINS = new Set(['CUSD','CEUR','CKES','CREAL','EXOF']);
+const CELO_NATIVE_STABLECOINS = new Set(['CUSD', 'CEUR', 'CKES', 'CREAL', 'EXOF']);
 
 function isCeloNativeSymbol(symbol: string): boolean {
   const upper = symbol.toUpperCase();
@@ -40,21 +42,34 @@ const useOHLCV = (
   symbol: string,
   timeframe: OHLCVTimeframe = '1h',
   limit: number = 100,
-  source: string = 'auto'
+  source: string = 'auto',
+  chain?: string
 ): UseOHLCVResult => {
   const isCelo = useMemo(() => isCeloNativeSymbol(symbol), [symbol]);
 
   const resolvedSource = useMemo(() => {
+    if (chain && chain !== 'all') return 'dex';
     if (source !== 'auto') return source;
     return isCelo ? 'dex' : 'cex';
-  }, [source, isCelo]);
+  }, [source, isCelo, chain]);
 
-  const cexExchange = resolvedSource === 'cex' ? 'binance' : (resolvedSource as string);
-  // useExchangeData.useOHLCV expects (exchange, symbol, timeframe)
-  const cexQuery = useCEXOHLCVQuery(cexExchange || null, symbol || null, timeframe as any);
+  const cexExchange = resolvedSource === 'cex' ? 'binance' : resolvedSource;
+  const cexQuery = useCEXOHLCVQuery(
+    resolvedSource === 'dex' ? null : cexExchange || null,
+    resolvedSource === 'dex' ? null : symbol || null,
+    timeframe as any
+  );
 
-  const [dexState, setDexState] = useState<{ candles: OHLCVCandle[] | null; loading: boolean; error: string | null; isRefetching: boolean; pairAddress: string | null }>({
+  const [dexState, setDexState] = useState<{
+    candles: OHLCVCandle[] | null;
+    dexPairs: any[];
+    loading: boolean;
+    error: string | null;
+    isRefetching: boolean;
+    pairAddress: string | null;
+  }>({
     candles: null,
+    dexPairs: [],
     loading: resolvedSource === 'dex',
     error: null,
     isRefetching: false,
@@ -63,30 +78,56 @@ const useOHLCV = (
 
   const dexPairAddressRef = useRef<string | null>(null);
 
-  const fetchDEX = useCallback(async (isRefetch = false) => {
-    if (resolvedSource !== 'dex') return;
-    setDexState(prev => ({ ...prev, loading: !isRefetch, isRefetching: isRefetch, error: null }));
-    try {
-      const response = await fetch(`/api/exchanges/ohlcv?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${limit}&exchange=dex`);
-      if (!response.ok) throw new Error(`DEX fetch failed: ${response.status}`);
-      const payload = await response.json();
-      const normalized: OHLCVCandle[] = (payload.data || []).map((c: any) => ({
-        timestamp: c.timestamp > 9999999999 ? Math.floor(c.timestamp / 1000) : c.timestamp,
-        open: c.open ?? 0,
-        high: c.high ?? 0,
-        low: c.low ?? 0,
-        close: c.close ?? 0,
-        volume: c.volume ?? 0,
-      }));
-      const pairAddress = payload.pairAddress || null;
-      dexPairAddressRef.current = pairAddress;
-      setDexState({ candles: normalized, loading: false, error: null, isRefetching: false, pairAddress });
-    } catch (err: any) {
-      setDexState({ candles: null, loading: false, error: err.message || 'DEX fetch error', isRefetching: false, pairAddress: null });
-    }
-  }, [resolvedSource, symbol, timeframe, limit]);
+  const fetchDEX = useCallback(
+    async (isRefetch = false) => {
+      if (resolvedSource !== 'dex' || !symbol) return;
+      setDexState((prev) => ({ ...prev, loading: !isRefetch, isRefetching: isRefetch, error: null }));
+      try {
+        const params = new URLSearchParams({
+          symbol,
+          timeframe,
+          limit: String(limit),
+          exchange: 'dex',
+        });
+        if (chain && chain !== 'all') params.set('chain', chain);
 
-  useEffect(() => { if (resolvedSource === 'dex') fetchDEX(); }, [resolvedSource, fetchDEX]);
+        const payload: any = await authClient.get(`/api/v1/yuki/market/analytics/ohlcv?${params.toString()}`);
+        const rawList = Array.isArray(payload?.data) ? payload.data : [];
+        const normalized: OHLCVCandle[] = rawList.map((c: any) => ({
+          timestamp: c.timestamp > 9999999999 ? Math.floor(c.timestamp / 1000) : c.timestamp,
+          open: c.open ?? 0,
+          high: c.high ?? 0,
+          low: c.low ?? 0,
+          close: c.close ?? 0,
+          volume: c.volume ?? 0,
+        }));
+        const pairAddress = payload?.pairAddress || null;
+        dexPairAddressRef.current = pairAddress;
+        setDexState({
+          candles: normalized,
+          dexPairs: Array.isArray(payload?.dexPairs) ? payload.dexPairs : [],
+          loading: false,
+          error: payload?.error || null,
+          isRefetching: false,
+          pairAddress,
+        });
+      } catch (err: any) {
+        setDexState({
+          candles: null,
+          dexPairs: [],
+          loading: false,
+          error: err?.message || 'DEX OHLCV fetch error',
+          isRefetching: false,
+          pairAddress: null,
+        });
+      }
+    },
+    [resolvedSource, symbol, timeframe, limit, chain]
+  );
+
+  useEffect(() => {
+    if (resolvedSource === 'dex') void fetchDEX();
+  }, [resolvedSource, fetchDEX]);
 
   useEffect(() => {
     if (resolvedSource !== 'dex') return;
@@ -96,13 +137,11 @@ const useOHLCV = (
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${protocol}//${window.location.host}/api/market-stream`;
       ws = new WebSocket(url);
-      ws.onopen = () => { console.debug('[useOHLCV] connected to market stream'); };
       const normalizedSymbol = symbol.toUpperCase();
       ws.onmessage = (event) => {
         try {
           const message = JSON.parse(event.data);
-          if (message.type !== 'dex_candle') return;
-          if (message.timeframe !== timeframe) return;
+          if (message.type !== 'dex_candle' || message.timeframe !== timeframe) return;
           const targetPairAddress = message.pairAddress as string | undefined;
           if (dexPairAddressRef.current && targetPairAddress) {
             if (dexPairAddressRef.current !== targetPairAddress) return;
@@ -124,31 +163,52 @@ const useOHLCV = (
             }
             return { ...prev, candles: nextCandles };
           });
-        } catch (error) {
-          console.error('[useOHLCV] failed to parse market-stream message', error);
+        } catch {
+          // Ignore malformed stream frame
         }
       };
-      ws.onerror = () => { console.warn('[useOHLCV] market stream error'); };
-      ws.onclose = () => { if (reconnectTimeout) window.clearTimeout(reconnectTimeout); reconnectTimeout = window.setTimeout(connect, 3000); };
+      ws.onclose = () => {
+        if (reconnectTimeout) window.clearTimeout(reconnectTimeout);
+        reconnectTimeout = window.setTimeout(connect, 3000);
+      };
     };
     connect();
-    return () => { if (ws) ws.close(); if (reconnectTimeout) window.clearTimeout(reconnectTimeout); };
+    return () => {
+      if (ws) ws.close();
+      if (reconnectTimeout) window.clearTimeout(reconnectTimeout);
+    };
   }, [resolvedSource, symbol, timeframe, limit]);
 
   if (resolvedSource === 'dex') {
-    return { candles: dexState.candles, loading: dexState.loading, error: dexState.error, source: dexState.candles ? 'dexscreener' : null, refetch: () => fetchDEX(true).then(() => {}), isRefetching: dexState.isRefetching };
+    return {
+      candles: dexState.candles,
+      loading: dexState.loading,
+      error: dexState.error,
+      source: dexState.candles ? 'dexscreener' : null,
+      dexPairs: dexState.dexPairs,
+      refetch: () => fetchDEX(true).then(() => {}),
+      isRefetching: dexState.isRefetching,
+    };
   }
 
-  // Normalize CEX output from client useExchangeData hook
   const normalized = (() => {
     const data = (cexQuery as any)?.data;
     const raw = data?.data || data || null;
     if (!raw) return null;
     try {
-      const arr = Array.isArray(raw) ? raw : (raw.data || raw);
+      const arr = Array.isArray(raw) ? raw : raw.data || raw;
       if (!arr || !Array.isArray(arr)) return null;
-      return arr.map((c: any) => ({ timestamp: Math.floor((c.timestamp || c.time || 0) / 1000) || 0, open: c.open ?? 0, high: c.high ?? 0, low: c.low ?? 0, close: c.close ?? 0, volume: c.volume ?? 0 }));
-    } catch { return null; }
+      return arr.map((c: any) => ({
+        timestamp: Math.floor((c.timestamp || c.time || 0) / 1000) || 0,
+        open: c.open ?? 0,
+        high: c.high ?? 0,
+        low: c.low ?? 0,
+        close: c.close ?? 0,
+        volume: c.volume ?? 0,
+      }));
+    } catch {
+      return null;
+    }
   })();
 
   return {
@@ -156,7 +216,12 @@ const useOHLCV = (
     loading: (cexQuery as any)?.isLoading || false,
     error: (cexQuery as any)?.error ? String((cexQuery as any).error) : null,
     source: (cexQuery as any)?.data ? cexExchange : null,
-    refetch: async () => { try { await (cexQuery as any).refetch?.(); } catch {} },
+    dexPairs: [],
+    refetch: async () => {
+      try {
+        await (cexQuery as any).refetch?.();
+      } catch {}
+    },
     isRefetching: (cexQuery as any)?.isRefetching || false,
   };
 };

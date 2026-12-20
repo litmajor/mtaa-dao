@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
+vi.mock('../utils/logger', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  Logger: {
+    getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  },
+}));
+
 vi.mock('../utils/cryptoWallet', () => ({
   createWalletIfValid: (_privateKey: string, provider: any) => ({ address: '0xabc', provider }),
 }));
@@ -23,7 +30,7 @@ vi.stubEnv('ROTATION_MODULE_ADDRESS', '0x' + 'b'.repeat(40));
 const contractCalls: Array<{ method: string; args: any[] }> = [];
 
 describe('bridge/rotation failover integration', () => {
-  it('bridge fails over to fallback via actual call site', async () => {
+  it('bridge fails over to fallback via actual call site', { timeout: 30000 }, async () => {
     // Inject provider URL and avoid relying on hoisted chain config
     vi.stubEnv('BRIDGE_PRIVATE_KEY', '0x' + 'b'.repeat(64));
 

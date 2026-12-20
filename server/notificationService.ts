@@ -146,27 +146,36 @@ class NotificationService extends EventEmitter {
   }
 
   private async sendTelegramNotification(userId: string, notification: SystemNotification): Promise<void> {
-    if (!this.telegramBot) {
-      console.warn('Telegram bot not initialized. Cannot send notification.');
-      return;
+    let chatId = this.userTelegramMap.get(userId)?.chatId;
+
+    if (!chatId) {
+      try {
+        const { pool } = await import('./db');
+        const res = await pool.query(`SELECT telegram_chat_id FROM users WHERE id = $1 LIMIT 1`, [userId]);
+        if (res.rows[0]?.telegram_chat_id) {
+          chatId = String(res.rows[0].telegram_chat_id);
+          this.userTelegramMap.set(userId, { chatId, userId });
+        }
+      } catch {
+        // DB lookup fallback failed
+      }
     }
 
-    const telegramUser = this.userTelegramMap.get(userId);
-    if (!telegramUser || !telegramUser.chatId) {
-      console.warn(`Telegram chat ID not found for user ${userId}. Cannot send notification.`);
-      // Optionally, try to find the user's chat ID if not mapped
+    if (!chatId) {
       return;
     }
 
     const message = `*${notification.title}*\n${notification.message}`;
     try {
-      await this.telegramBot.sendMessage(telegramUser.chatId, message, { parse_mode: 'Markdown' });
-      console.log(`Telegram notification sent to user ${userId} (chatId: ${telegramUser.chatId})`);
+      if (this.telegramBot) {
+        await this.telegramBot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
+      } else if (process.env.TELEGRAM_BOT_TOKEN) {
+        const { sendTelegramMessage } = await import('./services/telegram');
+        await sendTelegramMessage(chatId, `<b>${notification.title}</b>\n${notification.message}`);
+      }
     } catch (error: any) {
       console.error(`Failed to send Telegram notification to user ${userId}:`, error.message);
-      // Handle potential errors like chat not found, bot blocked, etc.
       if (error.response && error.response.statusCode === 404) {
-        console.error(`Chat ID ${telegramUser.chatId} not found. Removing mapping.`);
         this.userTelegramMap.delete(userId);
       }
     }

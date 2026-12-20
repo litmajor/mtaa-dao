@@ -90,14 +90,26 @@ export class BridgeRelayerService {
         await db.update(crossChainTransfers)
           .set({
             status: 'completed',
-            bridgeTransactionHash: bridgeStatus.transactionHash || transfer.bridgeTransactionHash || transfer.sourceTxHash,
+            bridgeTransactionHash:
+              bridgeStatus.destinationTxHash || transfer.bridgeTransactionHash || transfer.sourceTxHash,
             confirmedAt: transfer.confirmedAt ?? new Date(),
             completedAt: new Date(),
             statusReason: null,
           })
           .where(eq(crossChainTransfers.id, transfer.id));
 
-        this.logger.info(`Transfer ${transfer.id} completed successfully`);
+        this.logger.info(`Transfer ${transfer.id} completed with destination finality`);
+        return;
+      }
+
+      if (bridgeStatus.status === 'source_confirmed') {
+        await db.update(crossChainTransfers)
+          .set({
+            status: 'bridging',
+            confirmedAt: transfer.confirmedAt ?? new Date(),
+            statusReason: 'Source confirmed; awaiting destination chain finality',
+          })
+          .where(eq(crossChainTransfers.id, transfer.id));
         return;
       }
 
