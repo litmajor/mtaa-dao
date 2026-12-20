@@ -65,6 +65,7 @@ export interface ResolvedChamaTimelockConfig {
 
 /** Contract invariants enforced by ChamaTreasury.sol (`MIN_DELAY`, `MAX_DELAY`). */
 export const MIN_TIMELOCK_DELAY_SECONDS = 3600; // 1 hour
+export const MIN_LARGE_TIMELOCK_DELAY_SECONDS = 6 * 3600; // contract floor for the long delay
 export const MAX_TIMELOCK_DELAY_SECONDS = 30 * 24 * 3600; // 30 days
 export const DEFAULT_MIN_PERCENT_CAP_CUSD = 10;
 
@@ -209,6 +210,11 @@ export async function resolveChamaTimelockConfig(
   if (smallDelaySeconds < MIN_TIMELOCK_DELAY_SECONDS) {
     throw new TimelockConfigValidationError(
       `smallTransferDelay must be at least ${MIN_TIMELOCK_DELAY_SECONDS} seconds (1 hour contract minimum)`
+    );
+  }
+  if (largeDelaySeconds < MIN_LARGE_TIMELOCK_DELAY_SECONDS) {
+    throw new TimelockConfigValidationError(
+      `largeTransferDelay must be at least ${MIN_LARGE_TIMELOCK_DELAY_SECONDS} seconds (6 hour contract minimum)`
     );
   }
   if (largeDelaySeconds < smallDelaySeconds) {
