@@ -22,6 +22,8 @@ export interface ChamaTimelockPreset {
   smallTransferPctOfTarget: number;
   smallTransferDelaySeconds: number;
   largeTransferDelaySeconds: number;
+  /** Share of the live balance that may use the short delay in a rolling day (basis points). */
+  fastLaneBps: number;
   rationale: string;
 }
 
@@ -51,6 +53,9 @@ export interface ResolvedChamaTimelockConfig {
   smallTransferLimitWei: string;
   smallTransferLimitCusd: number;
   smallTransferLimitKes: number | null;
+  /** Rolling daily budget for short-delay withdrawals: twice the per-withdrawal limit, in the asset's units. */
+  fastLaneCapWei: string;
+  fastLaneBps: number;
   smallTransferDelaySeconds: number;
   largeTransferDelaySeconds: number;
   pctOfTarget: number | null;
@@ -71,7 +76,8 @@ export const DAO_TIMELOCK_PRESETS: Record<CanonicalChamaType, ChamaTimelockPrese
     smallTransferPctOfTarget: 25,
     smallTransferDelaySeconds: 3600, // 1h
     largeTransferDelaySeconds: 21600, // 6h
-    rationale: 'Same-day release for urgent hospital or welfare disbursements while preserving co-signer veto.',
+    fastLaneBps: 2500,
+    rationale: 'Same-day release for urgent hospital or welfare disbursements with the short delay limited to a quarter of the balance a day.',
   },
   merryGoRound: {
     preset: 'merryGoRound',
@@ -80,6 +86,7 @@ export const DAO_TIMELOCK_PRESETS: Record<CanonicalChamaType, ChamaTimelockPrese
     smallTransferPctOfTarget: 20,
     smallTransferDelaySeconds: 3600, // 1h
     largeTransferDelaySeconds: 43200, // 12h
+    fastLaneBps: 2500,
     rationale: 'Covers standard weekly/monthly rotation pots within 1h; larger changes wait 12h.',
   },
   shortTerm: {
@@ -89,6 +96,7 @@ export const DAO_TIMELOCK_PRESETS: Record<CanonicalChamaType, ChamaTimelockPrese
     smallTransferPctOfTarget: 10,
     smallTransferDelaySeconds: 7200, // 2h
     largeTransferDelaySeconds: 86400, // 24h
+    fastLaneBps: 1500,
     rationale: 'Light 2h buffer on minor costs and 24h protection on main goal withdrawals.',
   },
   savings: {
@@ -98,6 +106,7 @@ export const DAO_TIMELOCK_PRESETS: Record<CanonicalChamaType, ChamaTimelockPrese
     smallTransferPctOfTarget: 10,
     smallTransferDelaySeconds: 7200, // 2h
     largeTransferDelaySeconds: 86400, // 24h
+    fastLaneBps: 1000,
     rationale: 'Protects group savings from impulse withdrawals with a 24h large-transfer cooldown.',
   },
   community: {
@@ -107,6 +116,7 @@ export const DAO_TIMELOCK_PRESETS: Record<CanonicalChamaType, ChamaTimelockPrese
     smallTransferPctOfTarget: 10,
     smallTransferDelaySeconds: 7200, // 2h
     largeTransferDelaySeconds: 86400, // 24h
+    fastLaneBps: 1500,
     rationale: 'Fast welfare aid under the small limit with 24h member visibility on major grants.',
   },
   investment: {
@@ -116,6 +126,7 @@ export const DAO_TIMELOCK_PRESETS: Record<CanonicalChamaType, ChamaTimelockPrese
     smallTransferPctOfTarget: 5,
     smallTransferDelaySeconds: 21600, // 6h
     largeTransferDelaySeconds: 172800, // 48h
+    fastLaneBps: 1000,
     rationale: '6h operating window and 48h cooling-off period for asset allocations and signer changes.',
   },
 };
@@ -335,6 +346,8 @@ export async function resolveChamaTimelockConfig(
     smallTransferLimitWei,
     smallTransferLimitCusd: limitCusd,
     smallTransferLimitKes: limitKes,
+    fastLaneCapWei: (BigInt(smallTransferLimitWei) * 2n).toString(),
+    fastLaneBps: presetCfg.fastLaneBps,
     smallTransferDelaySeconds: smallDelaySeconds,
     largeTransferDelaySeconds: largeDelaySeconds,
     pctOfTarget,

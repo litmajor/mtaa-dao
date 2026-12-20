@@ -189,7 +189,7 @@ describe.skipIf(!solc || !ganache)('ChamaTreasury v2', () => {
       expect(t.interface.getFunction('deployer')).toBeNull();
       expect(t.interface.getFunction('activateLiveVault')).toBeNull();
       expect(t.interface.getFunction('setProtocolFeeBps')).toBeNull();
-      const params = { chamaName: 'x', daoId: 'y', signers: [addr[1], addr[2], addr[3]], signerNames: ['a', 'b', 'c'], threshold: 2, stablecoin: await stable.getAddress(), registry: await registry.getAddress(), smallTransferLimit: 0, smallTransferDelay: HOUR, largeTransferDelay: DAY };
+      const params = { chamaName: 'x', daoId: 'y', signers: [addr[1], addr[2], addr[3]], signerNames: ['a', 'b', 'c'], threshold: 2, stablecoin: await stable.getAddress(), registry: await registry.getAddress(), smallTransferLimit: 0, smallTransferDelay: HOUR, largeTransferDelay: DAY, fastLaneCap: 0, fastLaneBps: 0 };
       await expect((t as any).initialize.staticCall(params)).rejects.toThrow(/InvalidInitialization/);
     });
 
