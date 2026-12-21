@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { DaoOnboardingTour } from '@/components/DaoOnboardingTour';
 import Shell from '../components/ui/shell';
 import { Grid } from '../components/ui/grid';
+import { EmptyState, ErrorState } from '@/components/ui/fintech-states';
 import type { ClientDAO } from '../../../shared/types/dao';
 
 type DaoRole = "elder" | "proposer" | "member" | null;
@@ -64,8 +65,7 @@ export default function EnhancedDAOs() {
   const joinedDAOs = daosData.filter(dao => dao.isJoined);
   const availableDAOs = daosData.filter(dao => !dao.isJoined);
   const hasNoGroups = joinedDAOs.length === 0;
-  // If user has no groups, default to 'available' (discover) tab; otherwise, use the activeTab state.
-  const currentView = hasNoGroups ? 'available' : activeTab;
+  const currentView = activeTab || (hasNoGroups ? 'available' : 'joined');
 
   // Compute displayed list based on currentView + discoveryFilter
   const displayedDaos = React.useMemo(() => {
@@ -206,10 +206,10 @@ export default function EnhancedDAOs() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 via-orange-50/40 to-amber-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-orange-950/20 flex items-center justify-center">
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center">
         <div className="text-center">
-          <Loader2 className="w-12 h-12 text-[#FF7F3F] animate-spin mx-auto mb-4" />
-          <p className="text-lg text-gray-600 dark:text-gray-400">Loading DAOs...</p>
+          <Loader2 className="w-10 h-10 text-orange-500 animate-spin mx-auto mb-3" />
+          <p className="text-sm text-slate-400">Loading DAOs &amp; Chamas…</p>
         </div>
       </div>
     );
@@ -217,15 +217,13 @@ export default function EnhancedDAOs() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 via-orange-50/40 to-amber-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-orange-950/20 flex items-center justify-center">
-        <div className="text-center">
-          <p className="text-lg text-red-600 mb-4">Failed to load DAOs</p>
-          <button 
-            onClick={() => window.location.reload()} 
-            className="px-6 py-2 bg-[#FF7F3F] text-slate-950 font-semibold rounded-lg hover:bg-[#E56D2E] transition-colors"
-          >
-            Retry
-          </button>
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center p-6">
+        <div className="max-w-md w-full">
+          <ErrorState
+            title="Failed to load DAOs"
+            message={error instanceof Error ? error.message : 'Unable to fetch groups'}
+            onRetry={() => window.location.reload()}
+          />
         </div>
       </div>
     );
@@ -233,14 +231,13 @@ export default function EnhancedDAOs() {
 
   const DAOCard = ({ dao, index }: { dao: DAO; index: number }) => (
     <div
-      className={`group relative overflow-hidden rounded-2xl bg-white dark:bg-gray-900 shadow-xl hover:shadow-2xl transition-all duration-500 transform hover:-translate-y-2`}
+      className="group relative overflow-hidden rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-orange-500/40 shadow-xl transition-all duration-300"
       style={{
-        animationDelay: `${index * 100}ms`,
-        animation: 'fadeInUp 0.8s ease-out forwards'
+        animationDelay: `${index * 60}ms`,
+        animation: 'fadeInUp 0.5s ease-out forwards'
       }}
     >
-      {/* Animated background gradient */}
-      <div className={`absolute inset-0 bg-gradient-to-br ${dao.gradient} opacity-5 group-hover:opacity-10 transition-opacity duration-500`} />
+      <div className={`absolute inset-0 bg-gradient-to-br ${dao.gradient} opacity-5 group-hover:opacity-10 transition-opacity duration-300`} />
 
       {/* Trending indicator */}
       {dao.trending && (
@@ -431,57 +428,47 @@ export default function EnhancedDAOs() {
 
   return (
     <Shell>
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 via-blue-50 to-purple-50 dark:from-gray-900 dark:via-gray-800 dark:to-purple-900">
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white">
       {joinedDAOs.length > 0 && (
         <DaoOnboardingTour
           daoId={joinedDAOs[0].id.toString()}
           userRole={joinedDAOs.length ? 'member' : 'creator'}
         />
       )}
-      {/* Animated background elements */}
-      <div className="fixed inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute -top-40 -right-40 w-80 h-80 bg-purple-300 rounded-full mix-blend-multiply filter blur-xl opacity-20 animate-blob"></div>
-        <div className="absolute -bottom-40 -left-40 w-80 h-80 bg-yellow-300 rounded-full mix-blend-multiply filter blur-xl opacity-20 animate-blob animation-delay-2000"></div>
-        <div className="absolute top-40 left-40 w-80 h-80 bg-pink-300 rounded-full mix-blend-multiply filter blur-xl opacity-20 animate-blob animation-delay-4000"></div>
-      </div>
 
       <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Enhanced header */}
-        <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between mb-12">
-          <div className="space-y-2 min-w-0">
-            <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 bg-clip-text text-transparent mb-2">
-              👥 My Groups
+        {/* Header */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-8">
+          <div className="space-y-1.5 min-w-0">
+            <h1 className="text-3xl sm:text-4xl font-bold text-white">
+              DAOs &amp; Chamas
             </h1>
-            <p className="text-gray-600 dark:text-gray-400 text-lg">
-              Save together, invest together, grow together
+            <p className="text-slate-400 text-sm sm:text-base">
+              Save together, invest together, and govern shared treasuries on-chain
             </p>
-            <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-              <Shield className="w-4 h-4" />
-              <span>Your money is protected by smart contracts</span>
+            <div className="flex items-center gap-2 text-xs text-emerald-400">
+              <Shield className="w-3.5 h-3.5" />
+              <span>Non-custodial smart contract treasuries &amp; multisig approvals</span>
             </div>
           </div>
 
           <Button
             onClick={() => navigate('/create-dao')}
-            className="group relative overflow-hidden px-8 py-4 rounded-2xl font-semibold shadow-xl hover:shadow-2xl transform hover:scale-105 transition-all duration-300"
+            className="bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white font-semibold px-6 py-3 rounded-xl shadow-lg shadow-orange-500/20"
           >
-            <div className="absolute inset-0 bg-gradient-to-r from-orange-500 via-pink-600 to-purple-600 opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
-            <div className="relative flex items-center gap-2">
-              <Plus className="w-5 h-5 group-hover:rotate-90 transition-transform duration-300" />
-              Start a Group
-              <Sparkles className="w-5 h-5 group-hover:scale-110 transition-transform duration-300" />
-            </div>
+            <Plus className="w-4 h-4 mr-2" />
+            Create DAO / Chama
           </Button>
         </div>
 
-        {/* Enhanced tabs with discovery filters */}
+        {/* Tabs with discovery filters */}
         <div className="space-y-4 mb-8">
-          <div className="flex items-center gap-2 p-1 bg-white dark:bg-gray-800 rounded-2xl shadow-lg w-fit max-w-full overflow-x-auto">
+          <div className="flex items-center gap-2 p-1.5 bg-slate-900 border border-slate-800 rounded-xl w-fit max-w-full overflow-x-auto">
             {[ 
-              { key: "joined", label: `👥 My Groups (${joinedDAOs.length})`, icon: Shield },
-              { key: "available", label: `🔍 Discover Groups (${availableDAOs.length})`, icon: Eye },
-              { key: "trending", label: "🔥 Popular", icon: TrendingUp },
-              { key: "regional", label: "📍 Near Me", icon: Globe }
+              { key: "joined", label: `My Groups (${joinedDAOs.length})`, icon: Shield },
+              { key: "available", label: `Discover (${availableDAOs.length})`, icon: Eye },
+              { key: "trending", label: "Popular", icon: TrendingUp },
+              { key: "regional", label: "Near Me", icon: Globe }
             ].map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
@@ -489,10 +476,10 @@ export default function EnhancedDAOs() {
                   setActiveTab(key);
                   navigate(`${window.location.pathname}#${key}`);
                 }}
-                className={`flex flex-shrink-0 items-center gap-2 whitespace-nowrap px-4 sm:px-6 py-3 rounded-xl font-semibold transition-all duration-300 ${
-                  currentView === key // Use currentView for conditional styling
-                    ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-lg'
-                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
+                className={`flex flex-shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  currentView === key
+                    ? 'bg-orange-500 text-white'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -539,48 +526,25 @@ export default function EnhancedDAOs() {
           ))}
         </div>
 
-        {/* Enhanced empty state */}
-        {(currentView === "joined" ? joinedDAOs : availableDAOs).length === 0 && (
-          <div className="text-center py-16">
-            <div className="relative mb-8">
-              <div className="w-24 h-24 bg-gradient-to-br from-[#FF7F3F] to-amber-500 rounded-full flex items-center justify-center mx-auto mb-6 shadow-2xl">
-                <Plus className="h-12 w-12 text-slate-950" />
-              </div>
-              <div className="absolute inset-0 bg-gradient-to-br from-[#FF7F3F] to-amber-500 rounded-full opacity-20 motion-safe:animate-ping"></div>
-            </div>
-
-            <h3 className="text-2xl font-bold bg-gradient-to-r from-[#FF7F3F] to-amber-500 bg-clip-text text-transparent mb-3">
-              {currentView === "joined" ? "No DAOs joined yet" : "No DAOs available"}
-            </h3>
-            
-            <p className="text-gray-600 dark:text-gray-400 mb-8 max-w-md mx-auto">
-              {currentView === "joined" 
-                ? "Start your journey by creating your first group or discovering existing ones!"
-                : "No groups available in this category yet. Be the first to create one!"}
-            </p>
-            
-            {currentView === 'joined' ? (
-              <>
-                <p className="text-gray-600 dark:text-gray-400 mb-6 max-w-md mx-auto">Start your journey by discovering groups to join.</p>
-                <Button
-                  onClick={() => { setActiveTab('available'); navigate(`${window.location.pathname}#available`); }}
-                  className="px-8 py-4 rounded-2xl font-semibold shadow-xl hover:shadow-2xl transform hover:scale-105 transition-all duration-300 bg-[#FF7F3F] hover:bg-[#E56D2E] text-slate-950"
-                >
-                  Discover DAOs
-                </Button>
-              </>
-            ) : (
-              <>
-                <p className="text-gray-600 dark:text-gray-400 mb-6 max-w-md mx-auto">No groups available in this category yet. Be the first to create one!</p>
-                <Button
-                  onClick={() => navigate('/create-dao')}
-                  className="px-8 py-4 rounded-2xl font-semibold shadow-xl hover:shadow-2xl transform hover:scale-105 transition-all duration-300 bg-gradient-to-r from-[#FF7F3F] to-amber-500 text-slate-950"
-                >
-                  Create DAO
-                </Button>
-              </>
-            )}
-          </div>
+        {/* Clean Fintech Empty State */}
+        {displayedDaos.length === 0 && (
+          <EmptyState
+            title={currentView === 'joined' ? 'No DAOs joined yet' : 'No DAOs available in this view'}
+            description={
+              currentView === 'joined'
+                ? 'Create your own Chama or DAO, or switch to Discover to join an existing community treasury.'
+                : 'Be the first to launch a DAO or Chama in this category.'
+            }
+            actionLabel={currentView === 'joined' ? 'Discover DAOs' : 'Create DAO'}
+            onAction={() => {
+              if (currentView === 'joined') {
+                setActiveTab('available');
+                navigate(`${window.location.pathname}#available`);
+              } else {
+                navigate('/create-dao');
+              }
+            }}
+          />
         )}
         {LeaveConfirm}
       </div>

@@ -43,6 +43,7 @@ import { createRateLimiter } from '../../../middleware/rateLimiting';
 import { z } from 'zod';
 import { type SupportedChain } from '../../../../shared/chainRegistry';
 import type { SwapQuote } from '../../../services/crossChainSwapService';
+import { ethers } from 'ethers';
 
 const router = Router();
 
@@ -315,6 +316,109 @@ router.get('/swap/quote', isAuthenticated, quoteLimiter, asyncHandler(async (req
 }));
 
 /**
+ * POST /v1/yuki/bridge/swap/prepare
+ * Returns an unsigned cross-chain swap/bridge intent for wallet signing.
+ */
+router.post('/swap/prepare', isAuthenticated, swapLimiter, asyncHandler(async (req: Request, res: Response) => {
+  const userId = getAuthenticatedUserId(req);
+  if (!userId) return res.status(401).json({ success: false, message: 'User not authenticated' });
+
+  const body = z.object({
+    quote: swapExecuteSchema.shape.quote,
+    walletId: z.string().min(1),
+    walletAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+  }).parse(req.body);
+
+  const serverQuote = await crossChainSwapService.getSwapQuote(
+    body.quote.fromChain as SupportedChain,
+    body.quote.toChain as SupportedChain,
+    body.quote.fromToken,
+    body.quote.toToken,
+    body.quote.fromAmount,
+    body.quote.slippageTolerance
+  );
+
+  const prepared = await layerZeroRouterBridge.prepareBridge({
+    sourceChain: serverQuote.fromChain,
+    targetChain: serverQuote.toChain,
+    token: serverQuote.fromToken,
+    amount: serverQuote.fromAmount,
+    recipientAddress: body.walletAddress,
+    walletAddress: body.walletAddress,
+    maxSlippageBps: Math.round((serverQuote.slippageTolerance ?? 1) * 100),
+  });
+
+  res.json({
+    success: true,
+    mode: 'non_custodial_prepare',
+    data: {
+      ...prepared,
+      chainId: serverQuote.fromChain,
+      recipientAddress: body.walletAddress,
+      fromToken: serverQuote.fromToken,
+      toToken: serverQuote.toToken,
+      amount: serverQuote.fromAmount,
+      quote: serverQuote,
+    },
+  });
+}));
+
+/**
+ * POST /v1/yuki/bridge/swap/confirm
+ * Accepts only a successful source-chain receipt signed by the prepared wallet.
+ */
+router.post('/swap/confirm', isAuthenticated, swapLimiter, asyncHandler(async (req: Request, res: Response) => {
+  const userId = getAuthenticatedUserId(req);
+  if (!userId) return res.status(401).json({ success: false, message: 'User not authenticated' });
+
+  const body = z.object({
+    txHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
+    sourceChain: chainNameSchema,
+    walletAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+  }).parse(req.body);
+
+  const rpcMap: Record<string, string | undefined> = {
+    celo: process.env.CELO_RPC_URL || 'https://forno.celo.org',
+    ethereum: process.env.ETHEREUM_RPC_URL,
+    polygon: process.env.POLYGON_RPC_URL,
+    arbitrum: process.env.ARBITRUM_RPC_URL,
+    optimism: process.env.OPTIMISM_RPC_URL,
+    bsc: process.env.BSC_RPC_URL,
+  };
+  const rpc = rpcMap[String(body.sourceChain)];
+  if (!rpc) return res.status(400).json({ success: false, message: 'RPC unavailable for source chain' });
+
+  const provider = new ethers.JsonRpcProvider(rpc);
+  const receipt = await provider.getTransactionReceipt(body.txHash);
+  if (!receipt || receipt.status !== 1) {
+    return res.status(409).json({ success: false, message: 'Source transaction not confirmed or reverted' });
+  }
+  const transaction = await provider.getTransaction(body.txHash);
+  if (!transaction || transaction.from.toLowerCase() !== body.walletAddress.toLowerCase()) {
+    return res.status(409).json({ success: false, message: 'Transaction sender does not match prepared wallet' });
+  }
+
+  const existing = await db
+    .select({ id: crossChainTransfers.id })
+    .from(crossChainTransfers)
+    .where(eq(crossChainTransfers.sourceTxHash, body.txHash))
+    .limit(1);
+  if (existing.length > 0) {
+    return res.status(409).json({ success: false, message: 'Transaction hash has already been confirmed' });
+  }
+
+  res.json({
+    success: true,
+    data: {
+      txHash: body.txHash,
+      status: 'bridging',
+      sourceChain: body.sourceChain,
+      sourceConfirmed: true,
+    },
+  });
+}));
+
+/**
  * POST /v1/yuki/bridge/swap (ADVANCED MODE REQUIRED)
  * 🔴 Execute cross-chain swap
  * FROM: POST /cross-chain/swap/execute
@@ -559,9 +663,31 @@ router.post(
         tokenAddress: addressSchema,
         amount: amountSchema,
         destinationAddress: addressSchema,
+        walletAddress: addressSchema,
         protocol: z.enum(['layerzero', 'axelar', 'wormhole', 'stargate']).default('layerzero'),
       })
       .parse(req.body);
+
+    const rpcMap: Record<string, string | undefined> = {
+      celo: process.env.CELO_RPC_URL || 'https://forno.celo.org',
+      ethereum: process.env.ETHEREUM_RPC_URL,
+      polygon: process.env.POLYGON_RPC_URL,
+      arbitrum: process.env.ARBITRUM_RPC_URL,
+      optimism: process.env.OPTIMISM_RPC_URL,
+      bsc: process.env.BSC_RPC_URL,
+    };
+    const rpc = rpcMap[String(body.sourceChain)];
+    if (!rpc) return res.status(400).json({ success: false, message: 'RPC unavailable for source chain' });
+
+    const provider = new ethers.JsonRpcProvider(rpc);
+    const receipt = await provider.getTransactionReceipt(body.txHash);
+    if (!receipt || receipt.status !== 1) {
+      return res.status(409).json({ success: false, message: 'Source transaction not confirmed or reverted' });
+    }
+    const transaction = await provider.getTransaction(body.txHash);
+    if (!transaction || transaction.from.toLowerCase() !== body.walletAddress.toLowerCase()) {
+      return res.status(409).json({ success: false, message: 'Transaction sender does not match prepared wallet' });
+    }
 
     const transferId = crypto.randomUUID();
     await db.insert(crossChainTransfers).values({

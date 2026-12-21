@@ -39,6 +39,7 @@ import { publishMarketObservation } from './marketObservationPublisher';
 import { cexCredentialManager } from './cexCredentialManager';
 import { OrderIdempotencyRepository, orderIdempotencyRepository } from '../repositories/orderIdempotencyRepository';
 import { SYMBOL_UNIVERSE_CONFIG } from '../config/symbolUniverseConfig';
+import { isExcludedCexPair } from '../utils/cexMarketPolicy';
 
 /**
  * Type Definitions
@@ -455,6 +456,12 @@ export class CCXTAggregator {
     exchangeName: string,
     symbol: string
   ): Promise<CachedPrice | null> {
+    if (isExcludedCexPair(symbol)) {
+      throw new CCXTSymbolError(
+        `Pair is excluded from centralized exchange market data: ${symbol}`
+      );
+    }
+
     // Outer limiter to avoid flooding unifiedCache with concurrent callers
     const response = await this.tickerLimiter(async () =>
       unifiedCache.getOrFetchPrice(exchangeName, symbol, async () => {
@@ -676,6 +683,8 @@ export class CCXTAggregator {
     timeframe: string = '1h',
     limit: number = 24
   ): Promise<any[] | null> {
+    if (isExcludedCexPair(symbol)) return null;
+
     const result = await unifiedCache.getOrFetchCandles(
       symbol,
       timeframe,
@@ -2168,9 +2177,11 @@ export class CCXTAggregator {
     }
   }
 
-  async getPairSupport(symbol: string): Promise<Record<string, string | null>> {
+  async getPairSupport(
+    symbol: string,
+    exchangeNames: string[] = Array.from(this.exchanges.keys())
+  ): Promise<Record<string, string | null>> {
     const support: Record<string, string | null> = {};
-    const exchangeNames = Array.from(this.exchanges.keys());
     const resolved = await Promise.all(
       exchangeNames.map(async (exchangeName) => [
         exchangeName,

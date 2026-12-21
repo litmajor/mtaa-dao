@@ -1,5 +1,6 @@
 import { authClient } from '../authClient';
 import authChannel from '../authChannel';
+import { fetchAPI } from '../../config/apiConfig';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../authChannel', () => ({
@@ -10,12 +11,19 @@ vi.mock('../authChannel', () => ({
 }));
 
 function makeResponse(status: number, body: any) {
-  return {
+  const response = {
     ok: status >= 200 && status < 300,
     status,
     json: async () => body,
-  } as any as Response;
+  } as any;
+  response.clone = () => makeResponse(status, body);
+  return response as Response;
 }
+
+const refreshableUnauthorized = {
+  success: false,
+  error: { message: 'Expired access token', code: 'SESSION_REFRESH_AVAILABLE' },
+};
 
 describe('authClient refresh logic', () => {
   beforeEach(() => {
@@ -42,10 +50,38 @@ describe('authClient refresh logic', () => {
     expect(authChannel.postAuthMessage).not.toHaveBeenCalled();
   });
 
+  it('does not refresh a guest 401 just because a stale CSRF cookie exists', async () => {
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => makeResponse(401, { success: false }));
+
+    await expect(authClient.get('/api/v1/daos')).rejects.toThrow();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(authChannel.postAuthMessage).not.toHaveBeenCalled();
+  });
+
+  it('sends cookies for requests made through the shared API helper', async () => {
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementationOnce(async () => makeResponse(200, { data: { daos: [] } }));
+
+    await expect(fetchAPI('/api/v1/daos')).resolves.toEqual({ data: { daos: [] } });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': 'test-csrf-token',
+      },
+    });
+  });
+
   it('retries request after successful refresh', async () => {
     const fetchMock = vi
       .spyOn(global, 'fetch')
-      .mockImplementationOnce(async () => makeResponse(401, { success: false })) // initial 401
+      .mockImplementationOnce(async () => makeResponse(401, refreshableUnauthorized)) // initial 401
       .mockImplementationOnce(async () => makeResponse(200, { success: true })) // refresh ok
       .mockImplementationOnce(async () => makeResponse(200, { success: true, data: { hello: 'world' } })); // retried request
 
@@ -57,7 +93,7 @@ describe('authClient refresh logic', () => {
     vi.useFakeTimers();
     const fetchMock = vi
       .spyOn(global, 'fetch')
-      .mockImplementationOnce(async () => makeResponse(401, { success: false })) // initial 401
+      .mockImplementationOnce(async () => makeResponse(401, refreshableUnauthorized)) // initial 401
       .mockImplementationOnce(async () => makeResponse(401, { success: false })) // refresh fails
       .mockImplementation(async () => makeResponse(401, { success: false }));
 
@@ -68,14 +104,14 @@ describe('authClient refresh logic', () => {
 
     await vi.advanceTimersByTimeAsync(1000);
     await expect(authClient.get('/test/retry-after-backoff')).rejects.toThrow();
-    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it('does not log out when refresh fails with a transient server error', async () => {
     vi.stubGlobal('document', { cookie: 'csrf_token=transient-test-token' });
     const fetchMock = vi
       .spyOn(global, 'fetch')
-      .mockImplementationOnce(async () => makeResponse(401, { success: false }))
+      .mockImplementationOnce(async () => makeResponse(401, refreshableUnauthorized))
       .mockImplementationOnce(async () => makeResponse(503, { success: false }));
 
     await expect(authClient.get('/test/transient-refresh')).rejects.toThrow();

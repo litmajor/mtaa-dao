@@ -6,6 +6,7 @@ import {
   normalizeMoolaSymbols,
 } from './moola-adapter';
 import { UniswapAdapter } from './uniswap-adapter';
+import { MentoAdapter } from './mento-adapter';
 
 describe('Gateway adapter input validation', () => {
   it('returns clear errors instead of failing while joining missing price symbols', async () => {
@@ -55,5 +56,21 @@ describe('Gateway adapter input validation', () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toContain('assets array');
+  });
+
+  it('rejects the same-token CUSD/cUSD Mento pair before querying the protocol', async () => {
+    const mento = new MentoAdapter({ name: 'mento' });
+
+    expect(mento.supportsDataType('price', { symbol: 'CUSD', quoteSymbol: 'cUSD' })).toBe(false);
+    expect(mento.supportsDataType('liquidity', { symbol: 'CUSD', quoteSymbol: 'cUSD' })).toBe(false);
+    expect(mento.supportsDataType('price', { symbol: 'CELO', quoteSymbol: 'cUSD' })).toBe(true);
+
+    const price = await mento.fetch('price', { symbol: 'CUSD', quoteSymbol: 'cUSD' });
+    const liquidity = await mento.fetch('liquidity', { symbol: 'CUSD', quoteSymbol: 'cUSD' });
+
+    expect(price.success).toBe(false);
+    expect(price.error).toContain('same token');
+    expect(liquidity.success).toBe(false);
+    expect(liquidity.error).toContain('same token');
   });
 });

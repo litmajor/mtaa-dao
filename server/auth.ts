@@ -164,6 +164,14 @@ function getRemainingSeconds(token: string, fallbackSeconds: number): number {
 // Authentication middleware
 export const authenticate: RequestHandler = async (req, res, next) => {
   const authReq = req as AuthRequest;
+  const refreshCookiePresent = Boolean(req.cookies?.refresh_token || req.cookies?.refreshToken);
+  const unauthorized = (message: string) => res.status(401).json({
+    success: false,
+    error: {
+      message,
+      ...(refreshCookiePresent ? { code: 'SESSION_REFRESH_AVAILABLE' } : {}),
+    },
+  });
 
   try {
     // FIX #1: actually prefer the cookie, only falling back to a Bearer
@@ -172,36 +180,24 @@ export const authenticate: RequestHandler = async (req, res, next) => {
     const token = req.cookies?.access_token || extractBearerToken(req);
 
     if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: { message: 'No token provided' },
-      });
+      return unauthorized('No token provided');
     }
 
     const payload = verifyAccessToken(token);
 
     if (!payload) {
-      return res.status(401).json({
-        success: false,
-        error: { message: 'Invalid or expired token' },
-      });
+      return unauthorized('Invalid or expired token');
     }
 
     const { isTokenBlacklisted, areUserTokensRevoked } = await import('./services/tokenBlacklist');
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex'); // FIX #4
 
     if (await isTokenBlacklisted(tokenHash)) {
-      return res.status(401).json({
-        success: false,
-        error: { message: 'Token has been revoked' },
-      });
+      return unauthorized('Token has been revoked');
     }
 
     if (await areUserTokensRevoked(payload.sub)) {
-      return res.status(401).json({
-        success: false,
-        error: { message: 'All tokens revoked' },
-      });
+      return unauthorized('All tokens revoked');
     }
 
     // CSRF protection (double submit token)
@@ -220,10 +216,7 @@ export const authenticate: RequestHandler = async (req, res, next) => {
 
     next();
   } catch (error) {
-    return res.status(401).json({
-      success: false,
-      error: { message: 'Authentication failed' },
-    });
+    return unauthorized('Authentication failed');
   }
 };
 

@@ -6,6 +6,7 @@ import { asyncHandler } from '../../middleware/errorHandler';
 import { isAuthenticated } from '../../auth';
 import { requirePINVerification, checkAmountThreshold } from '../../middleware/pin-verification';
 import { tronAddressSchema, tronTransferSchema, amountSchema } from './validation-schemas';
+import { serverWalletExecutionGate } from '../../middleware/serverWalletExecution';
 
 const router = Router();
 
@@ -321,7 +322,7 @@ router.post('/tron/transfer/broadcast', asyncHandler(async (req, res) => {
 
 // One-step TRON transfer (create, sign, and broadcast)
 // Requires: PIN verification for security (sending to external address)
-router.post('/tron/transfer', isAuthenticated, requirePINVerification, checkAmountThreshold({ defaultThresholdUsd: 5000, defaultCurrency: 'TRX' }), asyncHandler(async (req, res) => {
+router.post('/tron/transfer', isAuthenticated, serverWalletExecutionGate, requirePINVerification, checkAmountThreshold({ defaultThresholdUsd: 5000, defaultCurrency: 'TRX' }), asyncHandler(async (req, res) => {
   try {
     const validated = tronTransferSchema.parse(req.body);
     const signingService = req.query.testnet === 'true' ? tronTestnetSigningService : tronSigningService;

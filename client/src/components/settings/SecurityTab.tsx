@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Smartphone, Mail, ShieldCheck, KeyRound, MonitorSmartphone, AlertTriangle } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { authClient } from '@/utils/authClient';
 
 export function SecurityTab() {
   const { toast } = useToast();
@@ -22,16 +23,10 @@ export function SecurityTab() {
       if (passwords.newPassword !== passwords.confirmPassword) {
         throw new Error("New passwords do not match");
       }
-      const res = await fetch('/api/account/password', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ currentPassword: passwords.currentPassword, newPassword: passwords.newPassword }),
+      return authClient.put('/api/account/password', {
+        currentPassword: passwords.currentPassword,
+        newPassword: passwords.newPassword,
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Failed to change password');
-      }
-      return res.json();
     },
     onSuccess: () => {
       toast({ title: 'Password changed successfully' });
@@ -46,39 +41,20 @@ export function SecurityTab() {
 
   const { data: pinSettings } = useQuery({
     queryKey: ['pin-settings'],
-    queryFn: async () => {
-      const res = await fetch('/api/account/pin-settings');
-      if (!res.ok) throw new Error('Failed to fetch PIN settings');
-      return res.json();
-    }
+    queryFn: async () => authClient.get<any>('/api/account/pin-settings'),
   });
 
   const updatePinSettings = useMutation({
-    mutationFn: async (newSettings: any) => {
-      const res = await fetch('/api/account/pin-settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newSettings),
-      });
-      if (!res.ok) throw new Error('Failed to update PIN settings');
-      return res.json();
+    mutationFn: async (newSettings: any) => authClient.put('/api/account/pin-settings', newSettings),
+    onSuccess: () => {
+      toast({ title: 'PIN preferences updated' });
+      qc.invalidateQueries({ queryKey: ['pin-settings'] });
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['pin-settings'] }),
+    onError: (err: Error) => toast({ title: 'PIN update failed', description: err.message, variant: 'destructive' }),
   });
 
   const setPin = useMutation({
-    mutationFn: async () => {
-      const res = await fetch('/api/account/pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(pinData),
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Failed to update PIN');
-      }
-      return res.json();
-    },
+    mutationFn: async () => authClient.post('/api/account/pin', pinData),
     onSuccess: () => {
       toast({ title: 'Application PIN updated securely.' });
       setPinData({ currentPin: '', newPin: '' });
@@ -91,36 +67,25 @@ export function SecurityTab() {
     update({ twoFactorEnabled: enabled });
     const endpoint = enabled ? '/api/account/2fa/enable' : '/api/account/2fa/disable';
     try {
-      const res = await fetch(endpoint, { method: 'POST' });
-      if (!res.ok) throw new Error('Failed to toggle 2FA on server');
-      const data = await res.json();
+      const data = await authClient.post<any>(endpoint, {});
       if (enabled && data.qrCode) {
-        toast({ title: '2FA Enabled', description: 'Setup initiated. Please scan the QR code (mocked).' });
+        toast({ title: '2FA Enabled', description: 'Setup initiated. Please scan the QR code.' });
       } else {
         toast({ title: `2FA ${enabled ? 'Enabled' : 'Disabled'}` });
       }
     } catch (e: any) {
       toast({ title: '2FA Error', description: e.message, variant: 'destructive' });
-      // Revert optimism
       update({ twoFactorEnabled: !enabled });
     }
   };
 
   const { data: sessions, isLoading: sessionsLoading } = useQuery({
     queryKey: ['sessions'],
-    queryFn: async () => {
-      const res = await fetch('/api/account/sessions');
-      if (!res.ok) throw new Error('Failed to fetch sessions');
-      return res.json();
-    },
+    queryFn: async () => authClient.get<any>('/api/account/sessions'),
   });
 
   const revokeSession = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await fetch(`/api/account/sessions/${id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to revoke session');
-      return res.json();
-    },
+    mutationFn: async (id: string) => authClient.delete(`/api/account/sessions/${id}`),
     onSuccess: () => {
       toast({ title: 'Session revoked successfully' });
       qc.invalidateQueries({ queryKey: ['sessions'] });
@@ -248,6 +213,11 @@ export function SecurityTab() {
           <CardDescription className="text-gray-400">Manage a secure PIN for logging in, authorizing transfers, and 2FA.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
+          {!pinSettings?.hasPinSetup && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+              Set a 4–6 digit Application PIN below first to unlock Login, Transfer, and 2FA PIN toggles.
+            </div>
+          )}
           <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between">
               <div>

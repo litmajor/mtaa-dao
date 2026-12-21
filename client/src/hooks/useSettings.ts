@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { authClient } from '@/utils/authClient';
 
 export interface UserSettingsData {
   theme: 'light' | 'dark' | 'system';
@@ -23,19 +24,12 @@ export interface UserSettingsData {
 }
 
 async function fetchSettings(): Promise<UserSettingsData> {
-  const res = await fetch('/api/settings/all');
-  if (!res.ok) throw new Error('Failed to fetch settings');
-  const json = await res.json();
-  return json.settings || json;
+  const json = await authClient.get<any>('/api/settings/all');
+  return json.settings || json.data || json;
 }
 
 async function updateSettingsFn(patch: Partial<UserSettingsData>): Promise<void> {
-  const res = await fetch('/api/settings/update', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-  });
-  if (!res.ok) throw new Error('Failed to update settings');
+  await authClient.put('/api/settings/update', patch);
 }
 
 export function useSettings() {

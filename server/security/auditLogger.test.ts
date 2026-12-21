@@ -85,6 +85,8 @@ describe('audit request severity', () => {
     ['GET', '/api/docs/stats/slowest', 200, undefined, false],
     ['GET', '/api/personas', 401, undefined, false],
     ['GET', '/api/auth/user', 401, undefined, false],
+    ['GET', '/api/v1/daos', 401, undefined, false],
+    ['GET', '/api/notifications', 401, undefined, false],
     ['GET', '/api/auth/user', 200, { id: 'user-1' }, true],
     ['POST', '/api/auth/login', 401, undefined, true],
   ])('audits %s %s with status %i: %s', async (method, endpoint, statusCode, user, shouldAudit) => {
@@ -121,5 +123,42 @@ describe('audit request severity', () => {
 
   it('does not flag an unauthenticated feature read as a high-severity security event', () => {
     expect(getSeverityFromRequest({ method: 'GET' } as any, 401, '/api/features')).toBe('low');
+  });
+
+  it('keeps rejected guest writes visible without classifying them as high severity', () => {
+    expect(getSeverityFromRequest({ method: 'POST' } as any, 401, '/api/personas/subprofile/switch')).toBe('low');
+  });
+
+  it('records rejected guest writes as low-severity authentication events', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const createAuditLog = vi.mocked(storage.createAuditLog);
+    createAuditLog.mockClear().mockResolvedValue({} as Awaited<ReturnType<typeof storage.createAuditLog>>);
+    const req = {
+      method: 'POST',
+      route: { path: '/api/personas/subprofile/switch' },
+      baseUrl: '',
+      originalUrl: '/api/personas/subprofile/switch',
+      path: '/api/personas/subprofile/switch',
+      params: {},
+      ip: '127.0.0.1',
+      connection: { remoteAddress: '127.0.0.1' },
+      get: () => 'test-agent',
+      user: undefined,
+    } as any;
+    const res = {
+      send: vi.fn((body: unknown) => body),
+      statusCode: 401,
+    } as any;
+
+    auditMiddleware(req, res, vi.fn());
+    res.send({ ok: false });
+
+    expect(createAuditLog.mock.calls[0][0]).toMatchObject({
+      action: 'failed_authentication',
+      category: 'auth',
+      severity: 'low',
+    });
+    createAuditLog.mockReset();
+    vi.restoreAllMocks();
   });
 });

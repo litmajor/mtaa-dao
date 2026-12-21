@@ -41,10 +41,26 @@ export const DeviceManagement: React.FC = () => {
   const fetchDevices = async () => {
     try {
       setLoading(true);
-      const data = await authClient.get('/api/v1/wallets/sessions/active');
-      setDevices(data.data?.sessions || data.data || []);
+      const data = await authClient.get<any>('/api/account/sessions');
+      const raw = data?.sessions || data?.data?.sessions || data?.data || (Array.isArray(data) ? data : []);
+      const normalized = Array.isArray(raw)
+        ? raw.map((s: any) => ({
+            id: s.id,
+            deviceName: s.deviceName || s.userAgent || 'Browser Session',
+            deviceId: s.id,
+            ipAddress: s.ipAddress,
+            location: s.location,
+            connectedAt: s.createdAt || new Date(),
+            lastAccessedAt: s.lastActive || s.updatedAt || s.createdAt || new Date(),
+            expiresAt: s.expiresAt || new Date(Date.now() + 24 * 60 * 60 * 1000),
+            biometricEnabled: Boolean(s.biometricEnabled),
+            isCurrent: Boolean(s.isCurrent),
+          }))
+        : [];
+      setDevices(normalized);
       setError(null);
     } catch (err) {
+      setDevices([]);
       setError(err instanceof Error ? err.message : 'Failed to load devices');
     } finally {
       setLoading(false);
@@ -61,13 +77,8 @@ export const DeviceManagement: React.FC = () => {
   const handleDisconnect = async (deviceId: string) => {
     setDisconnecting(deviceId);
     try {
-      const response = await authClient.post(`/api/v1/wallets/sessions/disconnect`, { sessionId: deviceId });
-
-      if (response) {
-        setDevices(devices.filter((d) => d.id !== deviceId));
-      } else {
-        setError('Failed to disconnect device');
-      }
+      await authClient.delete(`/api/account/sessions/${deviceId}`);
+      setDevices((prev) => prev.filter((d) => d.id !== deviceId));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disconnect');
     } finally {

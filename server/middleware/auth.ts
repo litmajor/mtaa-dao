@@ -11,6 +11,18 @@ import { verifyAccessToken, type TokenPayload } from '../auth';
  * Authenticate JWT token
  */
 export const authenticateToken = async (req: Request, res: Response, next: NextFunction) => {
+  const refreshCookiePresent = Boolean(
+    (req.cookies as Record<string, unknown> | undefined)?.refresh_token
+      || (req.cookies as Record<string, unknown> | undefined)?.refreshToken,
+  );
+  const authFailure = (status: number, message: string) => res.status(status).json({
+    success: false,
+    error: {
+      message,
+      ...(refreshCookiePresent ? { code: 'SESSION_REFRESH_AVAILABLE' } : {}),
+    },
+  });
+
   const authHeader = req.headers['authorization'];
   const bearerToken = typeof authHeader === 'string'
     ? authHeader.match(/^Bearer\s+(\S+)$/i)?.[1]
@@ -20,30 +32,27 @@ export const authenticateToken = async (req: Request, res: Response, next: NextF
     : (req.cookies as Record<string, unknown> | undefined)?.access_token;
 
   if (typeof token !== 'string' || token.length === 0) {
-    return res.status(401).json({
-      success: false,
-      error: 'Access token required'
-    });
+    return authFailure(401, 'Access token required');
   }
 
   let payload: TokenPayload | null;
   try {
     payload = verifyAccessToken(token);
   } catch {
-    return res.status(403).json({ success: false, error: 'Invalid or expired token' });
+    return authFailure(403, 'Invalid or expired token');
   }
   if (!payload) {
-    return res.status(403).json({ success: false, error: 'Invalid or expired token' });
+    return authFailure(403, 'Invalid or expired token');
   }
 
   try {
     const { isTokenBlacklisted, areUserTokensRevoked } = await import('../services/tokenBlacklist');
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     if (await isTokenBlacklisted(tokenHash)) {
-      return res.status(403).json({ success: false, error: 'Token has been revoked' });
+      return authFailure(403, 'Token has been revoked');
     }
     if (await areUserTokensRevoked(payload.sub)) {
-      return res.status(403).json({ success: false, error: 'All tokens revoked' });
+      return authFailure(403, 'All tokens revoked');
     }
   } catch (error) {
     return next(error);

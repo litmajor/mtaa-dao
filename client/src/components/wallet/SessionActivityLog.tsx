@@ -38,10 +38,18 @@ export const SessionActivityLog: React.FC = () => {
     const fetchActivityLog = async () => {
       try {
         setLoading(true);
-        const data = await authClient.get('/api/sessions/activity-log?limit=50');
-        setLogs(data.data);
+        const data = await authClient.get<any>('/api/sessions/activity-log?limit=50');
+        const list = Array.isArray(data?.data)
+          ? data.data
+          : Array.isArray(data?.logs)
+          ? data.logs
+          : Array.isArray(data)
+          ? data
+          : [];
+        setLogs(list);
         setError(null);
       } catch (err) {
+        setLogs([]);
         setError(err instanceof Error ? err.message : 'Failed to load activity');
       } finally {
         setLoading(false);
@@ -103,7 +111,8 @@ export const SessionActivityLog: React.FC = () => {
     return new Date(date).toLocaleDateString();
   };
 
-  const filteredLogs = logs.filter((log) => {
+  const safeLogs = Array.isArray(logs) ? logs : [];
+  const filteredLogs = safeLogs.filter((log) => {
     if (filter === 'all') return true;
     return log.status === filter;
   });

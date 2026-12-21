@@ -45,13 +45,48 @@ describe('operational audit response logging', () => {
       expect(logEvent).toHaveBeenCalledOnce();
       expect(logEvent).toHaveBeenCalledWith(
         AuditActionType.AUTHENTICATION,
-        'guest',
+        'anonymous',
         undefined,
         path,
         undefined,
         { error: 'Unknown error', statusCode: 401 },
         expect.stringContaining('FAILED'),
         expect.objectContaining({ statusCode: 401, remoteAddr: '127.0.0.1' }),
+      );
+    },
+  );
+
+  it.each(['/api/settings/update', '/api/profile'])(
+    'classifies rejected unauthenticated writes to %s as authentication attempts',
+    (path) => {
+      let finish: (() => void) | undefined;
+      const req = {
+        method: 'PUT',
+        path,
+        query: {},
+        ip: '127.0.0.1',
+        auditStartTime: Date.now(),
+        auditRequestBody: { displayName: 'not persisted' },
+      } as any;
+      const res = {
+        statusCode: 401,
+        once: vi.fn((event: string, callback: () => void) => {
+          if (event === 'finish') finish = callback;
+        }),
+      } as any;
+
+      auditLoggerRecordResponse(req, res, vi.fn());
+      finish?.();
+
+      expect(logEvent).toHaveBeenCalledWith(
+        AuditActionType.AUTHENTICATION,
+        'anonymous',
+        undefined,
+        path,
+        { displayName: 'not persisted' },
+        { error: 'Unknown error', statusCode: 401 },
+        expect.stringContaining('UNAUTHENTICATED_REQUEST'),
+        expect.objectContaining({ statusCode: 401 }),
       );
     },
   );

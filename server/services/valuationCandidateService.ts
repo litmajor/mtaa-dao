@@ -1,7 +1,8 @@
-import cron, { type ScheduledTask } from 'node-cron';
+import type { ScheduledTask } from 'node-cron';
 import type { PoolClient } from 'pg';
 import { pool } from '../db';
 import { logger } from '../utils/logger';
+import { scheduleMonitoredCronJob } from '../utils/monitoredCron';
 import { priceOracle } from './priceOracle';
 
 const COINGECKO_BASE_URL =
@@ -649,9 +650,11 @@ export async function runValuationCandidatePipeline(): Promise<CandidatePipeline
       )
     );
     let candidateResult = { candidatesScanned: 0, candidateDetailsRefreshed: 0 };
+    const failures: string[] = [];
     try {
       candidateResult = await refreshMarketCandidates(detailLimit);
     } catch (error) {
+      failures.push('candidate discovery');
       logger.error('[ValuationCandidates] Candidate discovery failed', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -661,6 +664,7 @@ export async function runValuationCandidatePipeline(): Promise<CandidatePipeline
     try {
       healthResult = await revalidateAllowlist(client);
     } catch (error) {
+      failures.push('allowlist re-validation');
       logger.error('[ValuationCandidates] Allowlist re-validation failed', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -668,6 +672,9 @@ export async function runValuationCandidatePipeline(): Promise<CandidatePipeline
 
     const result = { skipped: false, ...candidateResult, ...healthResult };
     logger.info('[ValuationCandidates] Daily pipeline finished', result);
+    if (failures.length > 0) {
+      throw new Error(`Valuation candidate pipeline failed during ${failures.join(' and ')}`);
+    }
     return result;
   } finally {
     try {
@@ -688,15 +695,10 @@ export function startValuationCandidatePipeline(): void {
     logger.warn('[ValuationCandidates] Scheduler is already running');
     return;
   }
-  scheduledTask = cron.schedule(
+  scheduledTask = scheduleMonitoredCronJob(
+    'valuation-candidate-pipeline',
     '15 0 * * *',
-    () => {
-      void runValuationCandidatePipeline().catch((error) => {
-        logger.error('[ValuationCandidates] Scheduled pipeline execution failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    },
+    async () => { await runValuationCandidatePipeline(); },
     { timezone: 'UTC' }
   );
   logger.info('[ValuationCandidates] Daily pipeline scheduled for 00:15 UTC', {

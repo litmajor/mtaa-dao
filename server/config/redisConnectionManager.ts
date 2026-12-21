@@ -9,6 +9,7 @@
 
 import { createClient} from 'redis';
 import type { RedisClientType } from 'redis';
+import { formatErrorDetails } from '../utils/errorDetails';
 import { logger } from '../utils/logger';
 
 function envInt(name: string, fallback: number): number {
@@ -22,6 +23,18 @@ const REDIS_MAX_RECONNECT_DELAY_MS = envInt('REDIS_MAX_RECONNECT_DELAY_MS', 1000
 // A client that has been not-ready this long is reset in place (see resetStalledConnection).
 const REDIS_STALL_RESET_MS = envInt('REDIS_STALL_RESET_MS', 10000);
 const REDIS_ERROR_LOG_INTERVAL_MS = envInt('REDIS_ERROR_LOG_INTERVAL_MS', 60000);
+
+function redisConfigValue(response: unknown, key: string): string | undefined {
+  if (Array.isArray(response) && response.length >= 2) {
+    return String(response[1]);
+  }
+  if (response && typeof response === 'object') {
+    const config = response as Record<string, unknown>;
+    const value = config[key] || config[key.replace(/-/g, '_')] || Object.values(config)[0];
+    return typeof value === 'string' ? value : undefined;
+  }
+  return typeof response === 'string' ? response : undefined;
+}
 
 class RedisConnectionManager {
   private static instance: RedisClientType | null = null;
@@ -173,15 +186,12 @@ class RedisConnectionManager {
   private static async initializeClient(): Promise<RedisClientType> {
     const client = this.getInstance();
 
-    return new Promise((resolve, reject) => {
-      if (client.isReady) {
-        this.ensureNoEvictionPolicy(client).catch((err) => {
-          logger.debug('[REDIS] Policy validation skipped (already open):', { err: String(err) });
-        });
-        resolve(client);
-        return;
-      }
+    if (client.isReady) {
+      await this.ensureNoEvictionPolicy(client);
+      return client;
+    }
 
+    return new Promise((resolve, reject) => {
       let timeoutHandle: NodeJS.Timeout | undefined;
       const cleanup = () => {
         client.removeListener('ready', onReady);
@@ -191,11 +201,8 @@ class RedisConnectionManager {
 
       const onReady = () => {
         cleanup();
-        // Policy validation is best-effort and must not delay readiness.
-        this.ensureNoEvictionPolicy(client).catch((err) =>
-          logger.warn('[REDIS] Policy validation failed:', { err: String(err) })
-        );
-        resolve(client);
+        // Do not hand out the shared client until its eviction policy is verified.
+        this.ensureNoEvictionPolicy(client).then(() => resolve(client), reject);
       };
 
       const onError = (err: Error) => {
@@ -220,30 +227,30 @@ class RedisConnectionManager {
   private static async ensureNoEvictionPolicy(client: RedisClientType): Promise<void> {
     try {
       const resp = await client.sendCommand(['CONFIG', 'GET', 'maxmemory-policy']);
-      let current: string | undefined;
+      const current = redisConfigValue(resp, 'maxmemory-policy');
 
-      if (Array.isArray(resp) && resp.length >= 2) {
-        current = String(resp[1]);
-      } else if (resp && typeof resp === 'object') {
-        const config = resp as unknown as Record<string, unknown>;
-        const value = config['maxmemory-policy'] || config.maxmemory_policy || Object.values(config)[0];
-        current = typeof value === 'string' ? value : undefined;
-      } else if (typeof resp === 'string') {
-        current = resp;
-      }
-
-      if (!current) {
-        logger.debug('[REDIS] Could not determine maxmemory-policy from CONFIG GET response');
-        return;
-      }
-
-      if (current.toLowerCase() !== 'noeviction') {
-        logger.warn(`[REDIS] Eviction policy is ${current}. Correcting to noeviction`);
+      if (current?.toLowerCase() !== 'noeviction') {
+        if (current) {
+          logger.warn(`[REDIS] Eviction policy is ${current}. Correcting to noeviction`);
+        } else {
+          logger.warn('[REDIS] Could not determine maxmemory-policy; attempting to set noeviction');
+        }
         await client.sendCommand(['CONFIG', 'SET', 'maxmemory-policy', 'noeviction']);
-        logger.info('[REDIS] Eviction policy set to noeviction');
+
+        const verificationResponse = await client.sendCommand(['CONFIG', 'GET', 'maxmemory-policy']);
+        const verifiedPolicy = redisConfigValue(verificationResponse, 'maxmemory-policy');
+        if (verifiedPolicy?.toLowerCase() !== 'noeviction') {
+          logger.error('[REDIS] Could not verify maxmemory-policy=noeviction; configure this in the Redis provider', {
+            actualPolicy: verifiedPolicy ?? 'unknown',
+          });
+          return;
+        }
+        logger.info('[REDIS] Eviction policy verified as noeviction');
       }
     } catch (err) {
-      logger.warn(`[REDIS] Could not validate/modify eviction policy: ${String(err)}`);
+      logger.error('[REDIS] Could not enforce maxmemory-policy=noeviction; configure this in the Redis provider', {
+        error: formatErrorDetails(err),
+      });
     }
   }
 

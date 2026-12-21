@@ -39,11 +39,19 @@ export function architectureReportFingerprint(report: ArchitectureValidationRepo
         privilegeLevel: service.privilegeLevel,
         canAccess: [...service.canAccess].sort(),
         canBeAccessedBy: [...service.canBeAccessedBy].sort(),
+        ...(service.type === ServiceType.APPLICATION_COMPONENT
+          ? {
+              routePrefix: service.metadata?.routePrefix,
+              routeCount: service.metadata?.routeCount,
+              protectedRouteCount: service.metadata?.protectedRouteCount,
+              methods: service.metadata?.methods,
+              routePaths: service.metadata?.routePaths,
+            }
+          : {}),
       }))
       .sort((a, b) => a.id.localeCompare(b.id));
   const stableGaps = report.gaps
     .map((gap) => ({
-      id: gap.id,
       category: gap.category,
       severity: gap.severity,
       affectedServices: [...gap.affectedServices].sort(),
@@ -52,7 +60,7 @@ export function architectureReportFingerprint(report: ArchitectureValidationRepo
       suggestedRemediation: gap.suggestedRemediation,
       resolved: gap.resolved,
     }))
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 
   const stableReport = {
     healthStatus: report.healthStatus,
@@ -66,7 +74,6 @@ export function architectureReportFingerprint(report: ArchitectureValidationRepo
     recommendations: [...report.recommendations].sort(),
     gaps: stableGaps,
     systemMetadata: {
-      version: report.systemMetadata.version,
       topologyHash: report.systemMetadata.topologyHash,
       services: stableServices(report.systemMetadata.services),
       dependencies: [...report.systemMetadata.dependencies].sort((a, b) =>
@@ -112,7 +119,13 @@ export class SystemMetadataModel extends EventEmitter {
   async generateMetadata(expectedServices?: ServiceInstance[]): Promise<SystemMetadata> {
     const discovery = getDiscovery();
     const discoveredServices = discovery.getServices();
-    const configuredExpectedServices = expectedServices ?? this.getConfiguredExpectedServices();
+    const configuredServices = expectedServices ?? this.getConfiguredExpectedServices();
+    const applicationServices = discoveredServices.filter(
+      (service) => service.type === ServiceType.APPLICATION_COMPONENT
+    );
+    const configuredExpectedServices = Array.from(
+      new Map([...configuredServices, ...applicationServices].map((service) => [service.id, service])).values()
+    );
     const now = new Date();
 
     // Build dependency graph
@@ -135,7 +148,22 @@ export class SystemMetadataModel extends EventEmitter {
       id: uuidv4(),
       version: now.toISOString(),
       capturedAt: now,
-      services: discoveredServices,
+      services: discoveredServices.map((service) => ({
+        ...service,
+        canAccess: [...service.canAccess],
+        canBeAccessedBy: [...service.canBeAccessedBy],
+        dependencies: [...service.dependencies],
+        responseTimes: service.responseTimes ? [...service.responseTimes] : undefined,
+        metadata: service.metadata
+          ? {
+              ...service.metadata,
+              methods: Array.isArray(service.metadata.methods) ? [...service.metadata.methods] : service.metadata.methods,
+              routePaths: Array.isArray(service.metadata.routePaths)
+                ? [...service.metadata.routePaths]
+                : service.metadata.routePaths,
+            }
+          : undefined,
+      })),
       dependencies: Array.from(this.dependencyGraph.edges.values()).flat(),
       privilegeMatrix,
       expectedServices: configuredExpectedServices,
@@ -480,6 +508,15 @@ export class SystemMetadataModel extends EventEmitter {
           host: s.host,
           port: s.port,
           healthStatus: s.healthStatus,
+          ...(s.type === ServiceType.APPLICATION_COMPONENT
+            ? {
+                routePrefix: s.metadata?.routePrefix,
+                routeCount: s.metadata?.routeCount,
+                protectedRouteCount: s.metadata?.protectedRouteCount,
+                methods: s.metadata?.methods,
+                routePaths: s.metadata?.routePaths,
+              }
+            : {}),
         }))
     );
 
@@ -530,6 +567,18 @@ export class SystemMetadataModel extends EventEmitter {
         changeDetails.push(
           `health_status: ${previousService.healthStatus} → ${currentService.healthStatus}`
         );
+      }
+
+      if (currentService.type === ServiceType.APPLICATION_COMPONENT) {
+        const previousRouteCount = previousService.metadata?.routeCount;
+        const currentRouteCount = currentService.metadata?.routeCount;
+        const previousRoutePaths = JSON.stringify(previousService.metadata?.routePaths);
+        const currentRoutePaths = JSON.stringify(currentService.metadata?.routePaths);
+        if (previousRouteCount !== currentRouteCount || previousRoutePaths !== currentRoutePaths) {
+          changeDetails.push(
+            `route_inventory: ${String(previousRouteCount ?? 0)} → ${String(currentRouteCount ?? 0)} routes`
+          );
+        }
       }
 
       // Response time changed significantly (> 50% delta)

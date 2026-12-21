@@ -4,6 +4,8 @@ import { priceOracle } from './priceOracle';
 import { ccxtService } from './ccxtService';
 import { cexRiskService } from './cexRiskService';
 import { unifiedStatsUpdater } from './unifiedStatsUpdater';
+import { redis } from './redis';
+import crypto from 'crypto';
 
 const logger = Logger.getLogger();
 
@@ -12,6 +14,8 @@ export class AdvancedOrderMonitor {
   private isProcessing: boolean = false;
   private intervalId: NodeJS.Timeout | null = null;
   private checkIntervalMs: number = 10000; // Check every 10 seconds
+  private readonly leaseKey = 'worker:lease:yuki-advanced-orders';
+  private readonly leaseOwner = crypto.randomUUID();
 
   public start() {
     if (this.isRunning) return;
@@ -31,6 +35,8 @@ export class AdvancedOrderMonitor {
 
   private async processOrders() {
     if (this.isProcessing) return;
+    const acquired = await redis.setnx(this.leaseKey, this.leaseOwner, 60);
+    if (!acquired) return;
     this.isProcessing = true;
 
     try {
@@ -55,6 +61,7 @@ export class AdvancedOrderMonitor {
       logger.error(`[AdvancedOrderMonitor] Failed to fetch orders: ${err.message}`);
     } finally {
       this.isProcessing = false;
+      await redis.del(this.leaseKey).catch(() => undefined);
     }
   }
 

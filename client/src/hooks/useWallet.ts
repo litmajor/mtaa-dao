@@ -31,17 +31,64 @@ export const useWallet = () => {
   const [isRefreshingBalances, setIsRefreshingBalances] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Check if wallet is already connected
+  // Check if wallet is already connected (injected Web3, persisted session, or Mtaa account wallet)
   useEffect(() => {
-    checkConnection();
+    void checkConnection();
   }, []);
+
+  const persistSession = (next: WalletState) => {
+    try {
+      localStorage.setItem('mtaa_wallet_session', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const checkConnection = async () => {
     try {
       if (window.ethereum) {
         const accounts = await window.ethereum.request({ method: 'eth_accounts' });
         if (accounts.length > 0) {
-          await updateWalletState(accounts[0], 'metamask');
+          await updateWalletState(accounts[0], window.ethereum.isMiniPay ? 'minipay' : 'metamask');
+          return;
+        }
+      }
+
+      // Restore persisted wallet session if present
+      try {
+        const saved = localStorage.getItem('mtaa_wallet_session');
+        if (saved) {
+          const parsed = JSON.parse(saved) as Partial<WalletState>;
+          if (parsed?.address && parsed?.isConnected) {
+            setWalletState({
+              address: parsed.address,
+              isConnected: true,
+              balance: parsed.balance || '0',
+              chainId: parsed.chainId ?? 42220,
+              provider: parsed.provider || 'internal',
+            });
+            return;
+          }
+        }
+      } catch {
+        // ignore invalid saved session
+      }
+
+      // Auto-link MtaaDAO account's internal/linked wallet from authenticated session
+      const resp = await fetch('/api/auth/user', { credentials: 'include' });
+      if (resp.ok) {
+        const data = await resp.json();
+        const userWallet = data?.user?.walletAddress || data?.walletAddress;
+        if (userWallet && typeof userWallet === 'string') {
+          const state: WalletState = {
+            address: userWallet,
+            isConnected: true,
+            balance: '0',
+            chainId: 42220,
+            provider: 'internal',
+          };
+          setWalletState(state);
+          persistSession(state);
         }
       }
     } catch (error) {
@@ -73,13 +120,15 @@ export const useWallet = () => {
         chainId = parseInt(chainIdHex, 16);
       }
 
-      setWalletState({
+      const nextState: WalletState = {
         address,
         isConnected: true,
         balance,
         chainId,
         provider
-      });
+      };
+      setWalletState(nextState);
+      persistSession(nextState);
 
     } catch (error) {
       console.error('Error updating wallet state:', error);
@@ -282,6 +331,37 @@ export const useWallet = () => {
     }
   };
 
+  const connectInternalWallet = async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const resp = await fetch('/api/auth/user', { credentials: 'include' });
+      if (resp.ok) {
+        const data = await resp.json();
+        const userWallet = data?.user?.walletAddress || data?.walletAddress;
+        if (userWallet && typeof userWallet === 'string') {
+          const state: WalletState = {
+            address: userWallet,
+            isConnected: true,
+            balance: '0',
+            chainId: 42220,
+            provider: 'internal',
+          };
+          setWalletState(state);
+          persistSession(state);
+          return true;
+        }
+      }
+      setError('No internal Mtaa wallet found yet. Create one in Wallet Setup.');
+      return false;
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load internal wallet');
+      return false;
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   return {
     ...walletState,
     isLoading,
@@ -290,6 +370,7 @@ export const useWallet = () => {
     connectMetaMask,
     connectValora,
     connectMiniPay,
+    connectInternalWallet,
     disconnect,
     sendTransaction,
     switchToCelo,

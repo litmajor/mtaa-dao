@@ -39,6 +39,10 @@ const ERC20_ABI = ["function decimals() view returns (uint8)"];
 
 const MENTO_STABLES = ["CUSD", "CEUR", "CKES", "CREAL"];
 
+function isSameTokenPair(symbol: string, quoteSymbol: string): boolean {
+  return symbol.trim().toUpperCase() === quoteSymbol.trim().toUpperCase();
+}
+
 export class MentoAdapter extends BaseAdapter {
   supportsDataType(dataType: string, params?: unknown): boolean {
     if (dataType !== "price" && dataType !== "liquidity") return false;
@@ -46,7 +50,9 @@ export class MentoAdapter extends BaseAdapter {
     if (typeof request?.symbol !== "string") return false;
     const quote = typeof request.quoteSymbol === "string" ? request.quoteSymbol : "CUSD";
     const celoTokens = TokenRegistry.getCeloDEXTokens();
-    return celoTokens.has(request.symbol.toUpperCase()) && celoTokens.has(quote.toUpperCase());
+    return !isSameTokenPair(request.symbol, quote) &&
+      celoTokens.has(request.symbol.toUpperCase()) &&
+      celoTokens.has(quote.toUpperCase());
   }
 
   private provider: ethers.JsonRpcProvider;
@@ -133,6 +139,15 @@ export class MentoAdapter extends BaseAdapter {
       return {
         success: false,
         error: "fetchPrices requires params.symbol",
+        timestamp: new Date(),
+        latencyMs: Date.now() - startTime,
+      };
+    }
+
+    if (isSameTokenPair(symbol, quoteSymbol)) {
+      return {
+        success: false,
+        error: `Mento cannot quote ${symbol} against the same token (${quoteSymbol})`,
         timestamp: new Date(),
         latencyMs: Date.now() - startTime,
       };
@@ -237,6 +252,15 @@ export class MentoAdapter extends BaseAdapter {
       return {
         success: false,
         error: "fetchLiquidity requires params.symbol",
+        timestamp: new Date(),
+        latencyMs: Date.now() - startTime,
+      };
+    }
+
+    if (isSameTokenPair(symbol, quoteSymbol)) {
+      return {
+        success: false,
+        error: `Mento cannot quote liquidity for ${symbol} against the same token (${quoteSymbol})`,
         timestamp: new Date(),
         latencyMs: Date.now() - startTime,
       };

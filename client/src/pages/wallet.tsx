@@ -13,6 +13,8 @@ const ExchangeRateWidget = React.lazy(() => import('../components/wallet/Exchang
 const RecurringPaymentsManager = React.lazy(() => import('@/components/wallet/RecurringPaymentsManager'));
 const GiftCardVoucher = React.lazy(() => import('@/components/wallet/GiftCardVoucher'));
 import { useWallet } from '@/hooks/useWallet';
+import { Money } from '@/components/ui/money';
+import { ErrorState, StatusBadge } from '@/components/ui/fintech-states';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -58,7 +60,7 @@ const EnhancedWalletPage = () => {
   const [userKycStatus, setUserKycStatus] = useState<'verified' | 'pending' | 'not-started'>('not-started');
 
   // Use real wallet data instead of mock data
-  const { address, isConnected, balance, connectMetaMask, connectValora, connectMiniPay, isLoading, error, disconnect, refreshBalances } = useWallet();
+  const { address, isConnected, balance, connectMetaMask, connectValora, connectMiniPay, connectInternalWallet, isLoading, error, disconnect, refreshBalances } = useWallet();
   const user = { id: address || 'no-wallet' };
   const navigate = useNavigate();
 
@@ -225,12 +227,12 @@ const EnhancedWalletPage = () => {
   // Loading state after connection
   if (isConnected && fetchLoading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-purple-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900 flex items-center justify-center">
-        <Card className="p-8 max-w-md text-center">
-          <Plus className="h-12 w-12 animate-spin mx-auto mb-4 text-blue-600" />
-          <h3 className="text-xl font-bold mb-2">Loading Your Wallet</h3>
-          <p className="text-gray-600 dark:text-gray-400">Fetching your balance and transactions...</p>
-          <p className="text-sm text-gray-500 dark:text-gray-500 mt-2">Connected: {address?.slice(0, 6)}...{address?.slice(-4)}</p>
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center px-4">
+        <Card className="p-8 max-w-md text-center bg-slate-900/90 border-slate-800 text-white shadow-2xl">
+          <Plus className="h-12 w-12 animate-spin mx-auto mb-4 text-orange-400" />
+          <h3 className="text-xl font-bold mb-2 text-white">Loading Your Wallet</h3>
+          <p className="text-slate-300">Fetching your balance and transactions...</p>
+          <p className="text-sm text-slate-400 mt-2">Connected: {address?.slice(0, 6)}...{address?.slice(-4)}</p>
         </Card>
       </div>
     );
@@ -238,42 +240,102 @@ const EnhancedWalletPage = () => {
 
   if (!isConnected) {
     return (
-      <React.Suspense fallback={<div className="p-8 text-center">Loading wallet...</div>}>
+      <React.Suspense fallback={<div className="p-8 text-center text-slate-300">Loading wallet...</div>}>
         <Shell
           brand={
-            <div className="flex items-center space-x-4">
-              <div className="w-16 h-16 bg-gradient-to-br from-blue-500 via-purple-500 to-pink-500 rounded-2xl flex items-center justify-center shadow-lg">
-                <Wallet className="w-8 h-8 text-white" />
+            <div className="flex items-center space-x-3">
+              <div className="w-11 h-11 bg-gradient-to-br from-orange-500 to-amber-600 rounded-xl flex items-center justify-center shadow-lg shadow-orange-500/20">
+                <Wallet className="w-6 h-6 text-white" />
               </div>
               <div>
-                <h1 className="text-2xl sm:text-4xl font-bold bg-gradient-to-r from-gray-900 via-blue-900 to-purple-900 bg-clip-text text-transparent">Personal Wallet</h1>
-                <p className="text-gray-600 text-base sm:text-lg">Secure digital asset management</p>
+                <h1 className="text-xl sm:text-2xl font-bold text-white">Mtaa Wallet</h1>
+                <p className="text-slate-400 text-xs sm:text-sm">Multi-chain treasury, transfers & self-custody</p>
               </div>
             </div>
           }
         >
-          <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-purple-50 dark:bg-gray-950 flex items-center justify-center px-4">
-            <Card className="w-full max-w-xl p-8 text-center">
-              <div className="mx-auto mb-6 h-16 w-16 rounded-2xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center shadow-lg">
-                <Wallet className="h-8 w-8 text-white" />
-              </div>
-              <h2 className="text-3xl font-bold mb-3">Connect your wallet</h2>
-              <p className="text-gray-600 dark:text-gray-300 mb-6">
-                Connect a wallet to view balances, send transfers, and access wallet features.
-              </p>
-              {error && <p className="mb-4 text-sm text-red-500">{error}</p>}
-              <div className="space-y-3">
-                <Button onClick={connectMetaMask} disabled={isLoading} className="w-full">
-                  {isLoading ? 'Connecting…' : 'Connect MetaMask'}
-                </Button>
-                <Button variant="outline" onClick={connectValora} disabled={isLoading} className="w-full">
-                  Connect Valora
-                </Button>
-                <Button variant="outline" onClick={connectMiniPay} disabled={isLoading} className="w-full">
-                  Connect MiniPay
-                </Button>
-              </div>
-            </Card>
+          <div className="min-h-[calc(100vh-5rem)] bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center px-4 py-10">
+            <div className="w-full max-w-2xl space-y-6">
+              <Card className="bg-slate-900/90 border border-slate-800 p-8 shadow-2xl backdrop-blur-xl">
+                <div className="flex flex-col items-center text-center">
+                  <div className="mb-5 h-16 w-16 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center shadow-lg shadow-orange-500/25">
+                    <Wallet className="h-8 w-8 text-white" />
+                  </div>
+                  <span className="px-3 py-1 rounded-full text-xs font-medium bg-orange-500/15 text-orange-300 border border-orange-500/30 mb-3">
+                    MtaaDAO Non-Custodial &amp; Multi-Chain
+                  </span>
+                  <h2 className="text-3xl font-bold text-white mb-2">Connect or Create Your Wallet</h2>
+                  <p className="text-slate-300 text-sm sm:text-base max-w-md mb-6">
+                    Manage Celo, Base, Ethereum, Polygon &amp; Arbitrum assets, sign DAO treasury actions, or spin up a new Mtaa wallet in seconds.
+                  </p>
+                </div>
+
+                {error && (
+                  <div className="mb-5 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300 text-center">
+                    {error}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
+                  <Button
+                    onClick={() => void connectInternalWallet()}
+                    disabled={isLoading}
+                    className="sm:col-span-2 h-12 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white font-semibold shadow-lg shadow-orange-500/20"
+                  >
+                    🔐 Use My Mtaa Wallet
+                  </Button>
+
+                  <Button
+                    onClick={() => navigate('/wallet-setup')}
+                    variant="outline"
+                    className="sm:col-span-2 h-11 bg-slate-800/70 border-orange-500/40 text-orange-300 hover:bg-orange-500/10"
+                  >
+                    <Plus className="w-4 h-4 mr-2" />
+                    Create or Import New Wallet
+                  </Button>
+
+                  <Button
+                    onClick={connectMetaMask}
+                    disabled={isLoading}
+                    variant="outline"
+                    className="h-11 bg-slate-800/80 border-slate-700 text-white hover:bg-slate-800 hover:border-orange-500/50"
+                  >
+                    {isLoading ? 'Connecting…' : 'Connect MetaMask / Browser'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={connectValora}
+                    disabled={isLoading}
+                    className="h-11 bg-slate-800/80 border-slate-700 text-white hover:bg-slate-800 hover:border-emerald-500/50"
+                  >
+                    Connect Valora (Celo)
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={connectMiniPay}
+                    disabled={isLoading}
+                    className="sm:col-span-2 h-11 bg-slate-800/80 border-slate-700 text-slate-200 hover:bg-slate-800 hover:border-emerald-500/50"
+                  >
+                    Connect Opera MiniPay
+                  </Button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3 pt-4 border-t border-slate-800 text-center text-xs text-slate-400">
+                  <div className="p-2 rounded-lg bg-slate-950/60">
+                    <Shield className="w-4 h-4 text-emerald-400 mx-auto mb-1" />
+                    Self-Custody Keys
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-950/60">
+                    <TrendingUp className="w-4 h-4 text-orange-400 mx-auto mb-1" />
+                    DeFi &amp; Lending Ready
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-950/60">
+                    <Users className="w-4 h-4 text-amber-400 mx-auto mb-1" />
+                    DAO Multisig Sync
+                  </div>
+                </div>
+              </Card>
+            </div>
           </div>
         </Shell>
       </React.Suspense>
@@ -281,28 +343,31 @@ const EnhancedWalletPage = () => {
   }
 
   return (
-    <React.Suspense fallback={<div className="p-8 text-center">Loading wallet...</div>}>
+    <React.Suspense fallback={<div className="p-8 text-center text-slate-300">Loading wallet...</div>}>
       <Shell
       brand={
-        <div className="flex items-center space-x-4">
-          <div className="w-16 h-16 bg-gradient-to-br from-blue-500 via-purple-500 to-pink-500 rounded-2xl flex items-center justify-center shadow-lg">
-            <Wallet className="w-8 h-8 text-white" />
+        <div className="flex items-center space-x-3">
+          <div className="w-11 h-11 bg-gradient-to-br from-orange-500 to-amber-600 rounded-xl flex items-center justify-center shadow-lg shadow-orange-500/20">
+            <Wallet className="w-6 h-6 text-white" />
           </div>
           <div>
-            <h1 className="text-2xl sm:text-4xl font-bold bg-gradient-to-r from-gray-900 via-blue-900 to-purple-900 bg-clip-text text-transparent">Personal Wallet</h1>
-            <p className="text-gray-600 text-base sm:text-lg">Secure digital asset management</p>
+            <h1 className="text-xl sm:text-2xl font-bold text-white">Mtaa Wallet</h1>
+            <p className="text-slate-400 text-xs sm:text-sm">Multi-chain digital asset management</p>
           </div>
         </div>
       }
       userActions={
         <div className="flex items-center gap-3">
+          <Button onClick={() => navigate('/wallet-setup')} variant="outline" size="sm" className="border-slate-700 text-slate-200 hover:bg-slate-800">
+            <Plus className="w-3.5 h-3.5 mr-1.5" /> New / Import
+          </Button>
           {isConnected && (
-            <Button onClick={disconnect} variant="outline" size="sm" className="text-red-600">Disconnect</Button>
+            <Button onClick={disconnect} variant="outline" size="sm" className="border-red-500/40 text-red-400 hover:bg-red-500/10">Disconnect</Button>
           )}
         </div>
       }
     >
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-purple-50 dark:bg-gray-950 relative overflow-hidden">
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 relative overflow-hidden">
       {/* Subtle background wash for calm surface */}
       <div className="absolute inset-0 bg-gradient-to-b from-transparent to-white/2 opacity-5" />
 
@@ -312,9 +377,71 @@ const EnhancedWalletPage = () => {
           <WalletBackupReminder userId={user?.id} walletAddress={address} />
         )}
         {walletDataError && (
-          <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-            Could not load transaction data: {walletDataError}
+          <div className="mb-5">
+            <ErrorState
+              title="Could not load wallet transactions"
+              message={walletDataError}
+              onRetry={() => setRefreshTrigger((current) => current + 1)}
+            />
           </div>
+        )}
+
+        {/* Playbook: One number first + last updated + primary next actions */}
+        {isConnected && address && (
+          <Card className="mb-6 bg-slate-900/90 border-slate-800 p-6 shadow-xl">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 mb-1.5">
+                  <span className="text-xs uppercase tracking-wider text-slate-400 font-medium">Available Balance</span>
+                  <StatusBadge status={store.pendingCount > 0 ? 'pending' : 'settled'} />
+                </div>
+                <div className="flex items-center gap-3">
+                  <Money
+                    amount={store.total || balance || '0'}
+                    currency="CELO"
+                    size="hero"
+                    hidden={!balanceVisible}
+                    className="text-white"
+                  />
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setBalanceVisible((v) => !v)}
+                    className="text-slate-400 hover:text-white hover:bg-slate-800"
+                    aria-label={balanceVisible ? 'Hide balance' : 'Show balance'}
+                  >
+                    {balanceVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </Button>
+                </div>
+                <p className="text-xs text-slate-400 mt-1.5">
+                  Last updated {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} •{' '}
+                  <span className="font-mono text-slate-300">{address.slice(0, 6)}…{address.slice(-4)}</span>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  onClick={() => setDepositOpen(true)}
+                  className="bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white"
+                >
+                  <Send className="w-4 h-4 mr-1.5" /> Send
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => { setRampMode('deposit'); setRampOpen(true); }}
+                  className="border-slate-700 text-slate-200 hover:bg-slate-800"
+                >
+                  <Plus className="w-4 h-4 mr-1.5" /> Add KES / Crypto
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => navigate('/trading')}
+                  className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+                >
+                  Open YUKI
+                </Button>
+              </div>
+            </div>
+          </Card>
         )}
 
         {/* Capital overview layer (replaced multiple surfaces with a single focused component) */}
@@ -341,28 +468,29 @@ const EnhancedWalletPage = () => {
 
         {/* Header with Settings Icon */}
         <div className="flex items-center justify-between gap-3 mb-5">
-          <div className="min-w-0 text-sm text-gray-600 dark:text-gray-300">
-            Connected: {address?.slice(0, 6)}…{address?.slice(-4)}
+          <div className="min-w-0 text-sm text-slate-300">
+            Connected: <span className="font-mono text-slate-200">{address?.slice(0, 6)}…{address?.slice(-4)}</span>
           </div>
           <div className="relative shrink-0">
               <Button 
                 variant="outline" 
                 size="sm"
+                className="border-slate-700 text-slate-200 hover:bg-slate-800"
                 onClick={() => setSettingsOpen(!settingsOpen)}
               >
                 <Settings className="w-4 h-4" />
               </Button>
               {settingsOpen && (
-                <div className="absolute right-0 mt-2 w-48 bg-white rounded-lg shadow-lg border z-50">
+                <div className="absolute right-0 mt-2 w-48 bg-slate-900 border-slate-800 text-slate-200 rounded-lg shadow-xl border z-50">
                   <div className="p-2 space-y-1">
                     <button
                       onClick={() => { setRefreshTrigger((current) => current + 1); setSettingsOpen(false); }}
-                      className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100 rounded flex items-center space-x-2"
+                      className="w-full text-left px-3 py-2 text-sm hover:bg-slate-800 rounded flex items-center space-x-2"
                     >
                       <Plus className="w-4 h-4" />
                       <span>Refresh</span>
                     </button>
-                    <button className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100 rounded flex items-center space-x-2" onClick={() => setShowBackupModal(true)}>
+                    <button className="w-full text-left px-3 py-2 text-sm hover:bg-slate-800 rounded flex items-center space-x-2" onClick={() => setShowBackupModal(true)}>
                       <Plus className="w-4 h-4" />
                       <span>Backup Wallet</span>
                     </button>

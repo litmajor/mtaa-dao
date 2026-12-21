@@ -15,7 +15,6 @@ import {
 
 import {
   dynamicRouteMapper,
-  trackRouteAccess,
   registerExpressRoutes,
   getRouteStatistics,
 } from './dynamic-route-mapper';
@@ -50,23 +49,19 @@ export function setupDefenderAgent(app: Express, authMiddleware: any) {
   registerCustomValidationHandlers(defenderRegistry);
   logger.info('[DEFENDER] Security policies initialized with custom validation handlers');
 
-  // 2. Register route tracking middleware (apply globally)
-  app.use(trackRouteAccess);
-  logger.info('[DEFENDER] Route tracking enabled');
-
-  // 3. Apply privilege checking middleware to DAO routes
+  // 2. Apply privilege checking middleware to DAO routes
   app.use('/api/dao/:daoId', authMiddleware, defenderPrivilegeCheck);
   logger.info('[DEFENDER] Privilege checking enabled on DAO routes');
 
-  // 4. Setup defender agent APIs before route scan so they are included in the route registry
+  // 3. Setup defender agent APIs before route scan so they are included in the route registry
   setupDefenderAgentAPIs(app, authMiddleware);
   logger.info('[DEFENDER] Defender agent APIs initialized');
 
-  // 5. Auto-register all Express routes
+  // 4. Auto-register all Express routes
   registerExpressRoutes(app);
   logger.info('[DEFENDER] Route mapper initialized');
 
-  // 6. Start defender agent analysis loop (every 5 minutes)
+  // 5. Start defender agent analysis loop (every 5 minutes)
   startDefenderAgentLoop();
   logger.info('[DEFENDER] Threat analysis loop started');
 

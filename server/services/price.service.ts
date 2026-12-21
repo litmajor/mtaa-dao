@@ -3,20 +3,21 @@
  * 
  * Fetches current prices for treasury assets from:
  * 1. Local database (assetPriceHistory table - cached prices)
- * 2. Coingecko API (real-time fallback)
+ * 2. The shared price oracle (batched provider fallback)
  * 3. Hardcoded defaults (last resort)
  */
 
 import { db } from '../db';
 import { assetPriceHistory } from '../../shared/schema';
 import { desc, sql } from 'drizzle-orm';
+import { priceOracle, type PriceData as OraclePriceData, type PriceSource } from './priceOracle';
 
 interface PriceData {
   symbol: string;
   chain?: string;
   priceUsd: number;
   timestamp: Date;
-  source: 'cache' | 'coingecko' | 'fallback';
+  source: 'cache' | 'oracle' | PriceSource | 'fallback';
 }
 
 // Coingecko token IDs mapping (symbol -> coingecko id)
@@ -54,6 +55,10 @@ const FALLBACK_PRICES: Record<string, number> = {
   'aDAI': 1.0,
 };
 
+priceOracle.registerSymbolMappings(
+  new Map(Object.entries(COINGECKO_IDS).map(([symbol, id]) => [symbol.toUpperCase(), id]))
+);
+
 /**
  * Get price for a single asset
  * Uses cache first, then real-time API if needed
@@ -62,33 +67,8 @@ export async function getAssetPrice(
   symbol: string,
   chain?: string
 ): Promise<PriceData> {
-  // Try cache first (last 1 hour)
-  const cachedPrice = await getCachedPrice(symbol);
-  if (cachedPrice && isRecent(cachedPrice.timestamp, 3600)) {
-    return { ...cachedPrice, source: 'cache' };
-  }
-
-  // Try Coingecko API
-  try {
-    const coingeckoPrice = await fetchFromCoingecko(symbol);
-    if (coingeckoPrice) {
-      // Store in cache for future use
-      await storePriceInCache(symbol, coingeckoPrice);
-      return { symbol, priceUsd: coingeckoPrice, timestamp: new Date(), source: 'coingecko' };
-    }
-  } catch (error) {
-    console.warn(`Failed to fetch Coingecko price for ${symbol}:`, error);
-  }
-
-  // Fallback to hardcoded defaults
-  const price = FALLBACK_PRICES[symbol] || 1;
-  return {
-    symbol,
-    chain,
-    priceUsd: price,
-    timestamp: new Date(),
-    source: 'fallback',
-  };
+  const prices = await getAssetPrices([symbol], chain ? { [symbol]: chain } : undefined);
+  return prices[symbol];
 }
 
 /**
@@ -99,26 +79,55 @@ export async function getAssetPrices(
   chains?: Record<string, string>
 ): Promise<Record<string, PriceData>> {
   const prices: Record<string, PriceData> = {};
+  const uniqueSymbols = [...new Set(symbols)];
 
-  // Fetch all prices in parallel
-  const pricePromises = symbols.map(symbol =>
-    getAssetPrice(symbol, chains?.[symbol])
-      .then(price => {
-        prices[symbol] = price;
-      })
-      .catch(error => {
-        console.warn(`Error fetching price for ${symbol}:`, error);
-        prices[symbol] = {
-          symbol,
-          chain: chains?.[symbol],
-          priceUsd: FALLBACK_PRICES[symbol] || 1,
-          timestamp: new Date(),
-          source: 'fallback',
-        };
-      })
-  );
+  const cachedPrices = await Promise.all(uniqueSymbols.map(async (symbol) => ({
+    symbol,
+    price: await getCachedPrice(symbol),
+  })));
+  const uncachedSymbols: string[] = [];
 
-  await Promise.all(pricePromises);
+  for (const { symbol, price } of cachedPrices) {
+    if (price && isRecent(price.timestamp, 3600)) {
+      prices[symbol] = { ...price, chain: chains?.[symbol], source: 'cache' };
+    } else {
+      uncachedSymbols.push(symbol);
+    }
+  }
+
+  let livePrices = new Map<string, OraclePriceData>();
+  if (uncachedSymbols.length) {
+    try {
+      livePrices = await priceOracle.getPrices(uncachedSymbols);
+    } catch (error) {
+      console.warn('Failed to fetch treasury prices from the price oracle:', error);
+    }
+  }
+
+  await Promise.all(uncachedSymbols.map(async (symbol) => {
+    const livePrice = livePrices.get(symbol.toUpperCase());
+    if (livePrice) {
+      const timestamp = livePrice.lastUpdated;
+      prices[symbol] = {
+        symbol,
+        chain: chains?.[symbol],
+        priceUsd: livePrice.priceUsd,
+        timestamp,
+        source: livePrice.source ?? 'oracle',
+      };
+      await storePriceInCache(symbol, livePrice.priceUsd);
+      return;
+    }
+
+    prices[symbol] = {
+      symbol,
+      chain: chains?.[symbol],
+      priceUsd: FALLBACK_PRICES[symbol] || 1,
+      timestamp: new Date(),
+      source: 'fallback',
+    };
+  }));
+
   return prices;
 }
 
@@ -199,32 +208,6 @@ async function storePriceInCache(
     });
   } catch (error) {
     console.error(`Error storing price for ${symbol}:`, error);
-  }
-}
-
-/**
- * Fetch price from Coingecko API
- */
-async function fetchFromCoingecko(symbol: string): Promise<number | null> {
-  const coingeckoId = COINGECKO_IDS[symbol];
-  if (!coingeckoId) {
-    return null;
-  }
-
-  try {
-    const response = await fetch(
-      `https://api.coingecko.com/api/v3/simple/price?ids=${coingeckoId}&vs_currencies=usd`
-    );
-
-    if (!response.ok) {
-      return null;
-    }
-
-    const data = await response.json();
-    return data[coingeckoId]?.usd || null;
-  } catch (error) {
-    console.error(`Error fetching from Coingecko for ${symbol}:`, error);
-    return null;
   }
 }
 

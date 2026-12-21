@@ -7,6 +7,7 @@ import { asyncHandler } from '../../middleware/errorHandler';
 import { isAuthenticated } from '../../auth';
 import { requirePINVerification, checkAmountThreshold } from '../../middleware/pin-verification';
 import { swapQuoteSchema, swapExecuteSchema } from './validation-schemas';
+import { serverWalletExecutionGate } from '../../middleware/serverWalletExecution';
 
 const router = Router();
 
@@ -43,6 +44,7 @@ router.post('/swap/quote', isAuthenticated, asyncHandler(async (req, res) => {
 // Execute swap
 router.post('/swap/execute', 
   isAuthenticated, 
+  serverWalletExecutionGate,
   requirePINVerification,
   checkAmountThreshold('2000'), // Require PIN for swaps > $2k
   asyncHandler(async (req, res) => {

@@ -755,20 +755,13 @@ router.post('/:id/futures/close', isAuthenticated, async (req: Request, res: Res
 
     // Verify ownership against futures_positions (fallback to limit_orders for legacy rows)
     const posResult = await pool.query(
-      `SELECT exchange, symbol, side, contracts AS amount, entry_price
+      `SELECT id, exchange, symbol, side, contracts AS amount, entry_price
        FROM futures_positions
-       WHERE (id::text = $1 OR position_id = $1) AND user_id = $2 AND status = 'open'
+       WHERE (id::text = $1 OR position_id = $1) AND user_id = $2 AND closed_at IS NULL
        LIMIT 1`,
       [params.positionId, userId]
     );
-
-    const orderResult = posResult.rows.length > 0
-      ? posResult
-      : await pool.query(
-          `SELECT exchange, symbol, side, amount, price AS entry_price FROM limit_orders
-           WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
-          [params.positionId, userId]
-        );
+    const orderResult = posResult;
 
     if (orderResult.rows.length === 0) {
       return res.status(404).json({
@@ -871,7 +864,11 @@ router.post('/:id/futures/close', isAuthenticated, async (req: Request, res: Res
         const realizedPnl = entryPrice > 0 && exitPrice > 0
           ? (exitPrice - entryPrice) * closeAmount * direction - fee
           : 0;
-        await futuresPositionRepository.closePosition(params.positionId, userId, realizedPnl);
+        await futuresPositionRepository.closePosition(
+          posResult.rows[0]?.id || params.positionId,
+          userId,
+          realizedPnl
+        );
         logger.info('[YUKI] Futures position fully closed', { positionId: params.positionId, realizedPnl });
       } catch (closeErr) {
         logger.error('[YUKI] Failed to mark position as closed in DB (non-blocking)', { error: closeErr });
@@ -880,7 +877,7 @@ router.post('/:id/futures/close', isAuthenticated, async (req: Request, res: Res
       // Partial close: record mark price update
       try {
         await futuresPositionRepository.recordMarkPrice(
-          params.positionId,
+          posResult.rows[0]?.id || params.positionId,
           closeResult.average || 0
         );
         logger.info('[YUKI] Recorded mark price update for partial close', { positionId: params.positionId });
@@ -936,17 +933,11 @@ router.post('/:id/futures/leverage', isAuthenticated, async (req: Request, res: 
 
     const posResult = await pool.query(
       `SELECT id, exchange, symbol FROM futures_positions
-       WHERE (id::text = $1 OR position_id = $1) AND user_id = $2 AND status = 'open'
+       WHERE (id::text = $1 OR position_id = $1) AND user_id = $2 AND closed_at IS NULL
        LIMIT 1`,
       [params.positionId, userId]
     );
-    const orderResult = posResult.rows.length > 0
-      ? posResult
-      : await pool.query(
-          `SELECT exchange, symbol FROM limit_orders
-           WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
-          [params.positionId, userId]
-        );
+    const orderResult = posResult;
 
     if (orderResult.rows.length === 0) {
       return res.status(404).json({

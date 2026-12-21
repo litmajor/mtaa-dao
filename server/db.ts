@@ -1,13 +1,22 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from "../shared/schema.js";
 import { metricsCollector } from './monitoring/metricsCollector';
+import { Logger, registerDbLogSink } from './utils/logger';
+import {
+  getRedisInstance,
+  getRedisInstanceCount,
+  isRedisConnected,
+  REDIS_COMMAND_TIMEOUT_MS,
+} from './config/redisConnectionManager';
 
 const DEFAULT_POOL_MAX = parseInt(process.env.DATABASE_POOL_MAX || '50', 10);
+const DEFAULT_LOG_POOL_MAX = Math.max(1, parseInt(process.env.DATABASE_LOG_POOL_MAX || '1', 10));
 const DEFAULT_IDLE_TIMEOUT = parseInt(process.env.DATABASE_POOL_IDLE_TIMEOUT_MS || '30000', 10);
-const DEFAULT_CONN_TIMEOUT = parseInt(process.env.DATABASE_POOL_CONN_TIMEOUT_MS || '120000', 10);
+const DEFAULT_CONN_TIMEOUT = parseInt(process.env.DATABASE_POOL_CONN_TIMEOUT_MS || '10000', 10);
 
 if (!process.env.DATABASE_URL) {
   throw new Error(
@@ -15,24 +24,82 @@ if (!process.env.DATABASE_URL) {
   );
 }
 
-export const pool = new Pool({ 
+const poolOptions = {
   connectionString: process.env.DATABASE_URL,
-  // Pool settings are configurable via env vars with safe defaults
-  max: DEFAULT_POOL_MAX,
   idleTimeoutMillis: DEFAULT_IDLE_TIMEOUT,
   connectionTimeoutMillis: DEFAULT_CONN_TIMEOUT,
   keepAlive: true,
   keepAliveInitialDelayMillis: 10000,
-  // Smart SSL detection: enable for Neon or when explicitly requested
   ssl: process.env.DATABASE_URL.includes('neon') || process.env.DATABASE_SSL === 'true'
     ? { rejectUnauthorized: false }
     : false,
-});
+};
+
+export const pool = new Pool({ ...poolOptions, max: DEFAULT_POOL_MAX });
+export const systemLogPool = new Pool({ ...poolOptions, max: DEFAULT_LOG_POOL_MAX });
 
 // Handle pool errors
 pool.on('error', (err: unknown) => {
   console.error('Unexpected PostgreSQL pool error:', err instanceof Error ? err.message : String(err));
 });
+
+systemLogPool.on('error', (err: unknown) => {
+  console.error('Unexpected PostgreSQL system-log pool error:', err instanceof Error ? err.message : String(err));
+});
+
+registerDbLogSink(async (level, message, service, metadata) => {
+  await systemLogPool.query(
+    `INSERT INTO system_logs (id, level, message, service, metadata, timestamp)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [randomUUID(), level, message, service, metadata, new Date()]
+  );
+});
+
+let redisMetricsInFlight = false;
+
+async function collectRedisMemoryMetrics(): Promise<void> {
+  if (redisMetricsInFlight) return;
+  redisMetricsInFlight = true;
+  try {
+    if (!isRedisConnected() || getRedisInstanceCount() === 0) {
+      metricsCollector.reportRedisMemory(false, null, null);
+      return;
+    }
+
+    const client = getRedisInstance();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const info = await Promise.race([
+        client.info('memory'),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('Redis memory metrics request timed out')),
+            REDIS_COMMAND_TIMEOUT_MS
+          );
+        }),
+      ]);
+      const usedMemory = info.match(/^used_memory:(\d+)/m);
+      const maxMemory = info.match(/^maxmemory:(\d+)/m);
+      const evictionPolicy = info.match(/^maxmemory_policy:([^\r\n]+)/m);
+      metricsCollector.reportRedisMemory(
+        true,
+        usedMemory ? Number(usedMemory[1]) : null,
+        maxMemory ? Number(maxMemory[1]) : null,
+        evictionPolicy?.[1].trim()
+      );
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+  } catch (error) {
+    metricsCollector.reportRedisMemory(isRedisConnected(), null, null);
+    console.warn(
+      '[DB Metrics] Failed to collect Redis memory metrics:',
+      error instanceof Error ? error.message : String(error)
+    );
+  } finally {
+    redisMetricsInFlight = false;
+  }
+}
 
 // Export a wait helper for startup to block until DB is available.
 // Uses exponential backoff and configurable retries via env or params.
@@ -76,9 +143,22 @@ try {
       const idle = (pool as Pool & { idleCount?: number }).idleCount ?? 0;
       const waiting = (pool as Pool & { waitingCount?: number }).waitingCount ?? 0;
       const active = Math.max(0, total - idle);
+      const logTotal = systemLogPool.totalCount ?? 0;
+      const logIdle = systemLogPool.idleCount ?? 0;
+      const logWaiting = systemLogPool.waitingCount ?? 0;
 
       // Report detailed pool gauges to metrics collector
       metricsCollector.reportDbPoolMetrics(total, idle, waiting);
+      metricsCollector.reportDbLogPoolMetrics(logTotal, logIdle, logWaiting);
+      const dbLogQueue = Logger.getDbLogQueueStats();
+      metricsCollector.reportDbLogQueueMetrics(
+        dbLogQueue.pending,
+        dbLogQueue.active,
+        dbLogQueue.dropped,
+        dbLogQueue.rateLimited,
+        dbLogQueue.persisted,
+        dbLogQueue.failed
+      );
 
       const poolStatus = `total=${total}, idle=${idle}, active=${active}, waiting=${waiting}`;
       if (poolStatus === lastLoggedPoolStatus) return;
@@ -97,3 +177,5 @@ try {
 } catch (err) {
   console.error('Failed to start DB metrics emitter:', err instanceof Error ? err.message : String(err));
 }
+
+setInterval(() => void collectRedisMemoryMetrics(), 30_000).unref();

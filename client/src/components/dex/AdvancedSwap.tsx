@@ -30,20 +30,28 @@ export default function AdvancedSwap() {
     }
   }, [preFilledTrade]);
 
-  const { data: dexList = [] } = useQuery({
+  const { data: dexList = [] } = useQuery<any[]>({
     queryKey: ['dex-list-advanced'],
-    queryFn: async () => await apiGet('/api/v1/yuki/dex/supported'),
+    queryFn: async () => {
+      const raw = await apiGet<any>('/api/v1/yuki/dex/supported');
+      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.allDexes)) return raw.allDexes;
+      if (Array.isArray(raw?.data?.allDexes)) return raw.data.allDexes;
+      return [];
+    },
   });
+
+  const safeDexList = Array.isArray(dexList) ? dexList : [];
 
   const chains = useMemo(() => {
     const set = new Set<string>();
-    dexList.forEach((d: any) => d.chain && set.add(d.chain));
+    safeDexList.forEach((d: any) => d?.chain && set.add(d.chain));
     return Array.from(set).sort();
-  }, [dexList]);
+  }, [safeDexList]);
 
   const dexesForChain = useMemo(() => {
-    return dexList.filter((d: any) => d.chain === selectedChain);
-  }, [dexList, selectedChain]);
+    return safeDexList.filter((d: any) => d?.chain === selectedChain);
+  }, [safeDexList, selectedChain]);
 
   const quoteMutation = useMutation({
     mutationFn: async () => {
@@ -63,6 +71,8 @@ export default function AdvancedSwap() {
     mutationFn: async (dex: string) => {
       const chainIdMap: Record<string, number> = {
         celo: 42220,
+        base: 8453,
+        robinhood: 46630,
         ethereum: 1,
         polygon: 137,
         arbitrum: 42161,

@@ -95,6 +95,41 @@ describe('PriceOracleService throttling', () => {
     expect(anyOracle.rateLimitState.nextRetryTime).toBe(0);
   });
 
+  it('prefetches allowlisted valuation prices in one CoinGecko request', async () => {
+    const oracle = new PriceOracleService();
+    const anyOracle = oracle as any;
+    anyOracle.allowlistReady = Promise.resolve(2);
+    anyOracle.valuationAllowlist.set('BTC', { coingeckoId: 'bitcoin', assetClass: 'major', maxDeviationPct: 2, haircutPct: 0 });
+    anyOracle.valuationAllowlist.set('ETH', { coingeckoId: 'ethereum', assetClass: 'major', maxDeviationPct: 2, haircutPct: 0 });
+    anyOracle.symbolToGeckoId.set('BTC', 'bitcoin');
+    anyOracle.symbolToGeckoId.set('ETH', 'ethereum');
+    vi.spyOn(oracle, 'getValuationPrice').mockResolvedValue(null);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        bitcoin: { usd: 60_000, last_updated_at: Math.floor(Date.now() / 1000) },
+        ethereum: { usd: 3_000, last_updated_at: Math.floor(Date.now() / 1000) },
+      }),
+    });
+
+    await oracle.getValuationPrices(['BTC', 'ETH']);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain('ids=bitcoin,ethereum');
+  });
+
+  it('honors CoinGecko Retry-After headers when applying backoff', () => {
+    const oracle = new PriceOracleService();
+    const anyOracle = oracle as any;
+    const before = Date.now();
+
+    anyOracle.applyBackoff('5');
+
+    expect(anyOracle.rateLimitState.nextRetryTime).toBeGreaterThanOrEqual(before + 5_000);
+  });
+
   it('tags gateway event cache entries with gateway source', () => {
     const oracle = new PriceOracleService();
     const anyOracle = oracle as any;

@@ -217,7 +217,7 @@ export class MarketUniverseBuilder {
       logger.warn(`[MarketUniverse] DexScreener enrichment failed: ${err?.message || err}`);
     }
 
-    // Seed OHLCV data source registry to avoid expensive CCXT discovery probes
+    // Seed listed exchanges as candidates; candle availability is verified on fetch.
     try {
       const { ohlcvService } = await import('./ohlcvService');
       for (const asset of assets) {

@@ -7,12 +7,15 @@ vi.mock('../ohlcvService', () => ({
   },
 }));
 
-vi.mock('../tokenDiscoveryService', () => ({
-  tokenDiscoveryService: {
-    buildUniverse: vi.fn(async () => [
-      { symbol: 'BTC', availableOn: ['binance'] },
-      { symbol: 'ETH', availableOn: ['binance', 'kraken'] }
-    ]),
+vi.mock('../ccxtService', () => ({
+  ccxtService: {
+    getMarkets: vi.fn(async () => [{ base: 'BTC', quote: 'USDT' }]),
+  },
+}));
+
+vi.mock('../dexscreenerClient', () => ({
+  dexscreenerClient: {
+    enrichWithCeloDEXData: vi.fn(async () => new Map()),
   },
 }));
 
@@ -21,7 +24,7 @@ describe('marketUniverseBuilder', () => {
     const mod = await import('../marketUniverseBuilder');
     const mub = mod.marketUniverseBuilder;
 
-    const res = await mub.buildUniverse();
+    const res = await mub.buildUniverse(['binance']);
     expect(res).toBeDefined();
     const ohlcv = (await import('../ohlcvService')).ohlcvService;
     expect(ohlcv.seedDataSourceRegistry).toHaveBeenCalled();

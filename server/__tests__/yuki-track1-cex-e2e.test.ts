@@ -233,6 +233,7 @@ describe('YUKI Track 1 CEX E2E (Picks 1-3)', () => {
           },
         ],
       }) // due jobs
+      .mockResolvedValueOnce({ rows: [{ id: 'cred-1' }] }) // credential ownership
       .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: 'algo-1' }] }) // claim
       .mockResolvedValueOnce({ rows: [] }) // getRiskSettings
       .mockResolvedValueOnce({ rows: [{ daily_vol: 0 }] }) // 24h vol

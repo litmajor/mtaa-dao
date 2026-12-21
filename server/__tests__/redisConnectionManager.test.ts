@@ -27,9 +27,12 @@ vi.mock('../utils/logger', () => {
 });
 
 const connectMock = vi.fn(() => Promise.resolve());
+const sendCommandMock = vi.fn();
 const createClientMock = vi.fn(() => ({
   isOpen: false,
+  isReady: true,
   connect: connectMock,
+  sendCommand: sendCommandMock,
   on: vi.fn(),
   once: vi.fn(),
   removeListener: vi.fn(),
@@ -47,6 +50,7 @@ describe('redisConnectionManager', () => {
   beforeEach(() => {
     vi.resetModules();
     connectMock.mockClear();
+    sendCommandMock.mockReset();
     createClientMock.mockClear();
   });
 
@@ -58,5 +62,34 @@ describe('redisConnectionManager', () => {
     expect(createClientMock).toHaveBeenCalledTimes(1);
     expect(connectMock).toHaveBeenCalledTimes(1);
     expect(client).toBeDefined();
+  });
+
+  it('sets and verifies noeviction when Redis reports an evicting policy', async () => {
+    let resolveVerification: ((value: unknown) => void) | undefined;
+    sendCommandMock
+      .mockResolvedValueOnce(['maxmemory-policy', 'allkeys-lru'])
+      .mockResolvedValueOnce('OK')
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveVerification = resolve;
+      }));
+
+    const { getRedisInstanceAsync } = await import('../config/redisConnectionManager');
+    let ready = false;
+    const clientPromise = getRedisInstanceAsync().then((client) => {
+      ready = true;
+      return client;
+    });
+    await vi.waitFor(() => expect(sendCommandMock).toHaveBeenCalledTimes(3));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ready).toBe(false);
+
+    if (!resolveVerification) throw new Error('Redis policy verification did not start');
+    resolveVerification(['maxmemory-policy', 'noeviction']);
+    await clientPromise;
+    expect(ready).toBe(true);
+
+    expect(sendCommandMock).toHaveBeenNthCalledWith(1, ['CONFIG', 'GET', 'maxmemory-policy']);
+    expect(sendCommandMock).toHaveBeenNthCalledWith(2, ['CONFIG', 'SET', 'maxmemory-policy', 'noeviction']);
+    expect(sendCommandMock).toHaveBeenNthCalledWith(3, ['CONFIG', 'GET', 'maxmemory-policy']);
   });
 });

@@ -14,6 +14,7 @@ import NotificationCenter from "./NotificationCenter";
 import { AnimatedLogo } from "@/components/ui/logo";
 import MorioHeaderButton from "./MorioHeaderButton";
 import { useActiveSubprofile, useSubprofileDetails, usePersona } from "@/contexts/persona-context";
+import { toast } from "sonner";
 
 /**
  * NEW GlobalNav Component (Week 1, Task 1.1)
@@ -58,13 +59,18 @@ export default function GlobalNav() {
     logout();
   }
 
-  const handlePersonaQuickSwitch = (subprofile: 'okedi' | 'yuki' | 'amara') => {
-    switchSubprofile(subprofile);
-    if (subprofile === 'yuki') {
-      navigate('/trading', { replace: true });
-      return;
+  const handlePersonaQuickSwitch = async (subprofile: 'okedi' | 'yuki' | 'amara') => {
+    if (!user || profileSwitching) return;
+    try {
+      await switchSubprofile(subprofile);
+      if (subprofile === 'yuki') {
+        navigate('/trading', { replace: true });
+        return;
+      }
+      navigate('/dashboard', { replace: true });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to switch persona');
     }
-    navigate('/dashboard', { replace: true });
   };
 
   // Each top-level item owns a set of route prefixes so sub-routes keep it highlighted.
@@ -132,7 +138,7 @@ export default function GlobalNav() {
   ];
 
   return (
-    <nav className="hidden lg:block sticky top-0 z-40 border-b border-border bg-background/95 dark:bg-slate-900/95 backdrop-blur-sm transition-colors">
+    <nav className="hidden md:block sticky top-0 z-40 border-b border-border bg-background/95 dark:bg-slate-900/95 backdrop-blur-sm transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16">
           {/* Logo */}
@@ -143,8 +149,8 @@ export default function GlobalNav() {
             </Link>
           </div>
 
-          {/* Main Navigation (4 items - Desktop only, hidden on mobile) */}
-          <div className="hidden lg:flex lg:gap-1">
+          {/* Main Navigation (4 items - Tablet & Desktop) */}
+          <div className="hidden md:flex md:gap-1">
             {mainNavItems.map((item) => {
               const IconComponent = item.icon;
               const active = isActive(item.matchPrefixes);
@@ -205,7 +211,7 @@ export default function GlobalNav() {
             {user && <DaoContextSelector />}
 
             {/* Profile Switcher Buttons (ENHANCED - Visible quick access) */}
-            <div className="hidden sm:flex gap-1 items-center px-2 py-1 bg-muted/60 rounded-lg border border-border">
+            {user && <div className="hidden sm:flex gap-1 items-center px-2 py-1 bg-muted/60 rounded-lg border border-border">
               {profileOptions.map((profile) => (
                 <Tooltip key={profile.id}>
                   <TooltipTrigger asChild>
@@ -234,7 +240,7 @@ export default function GlobalNav() {
                   </TooltipContent>
                 </Tooltip>
               ))}
-            </div>
+            </div>}
 
             {/* Subprofile Indicator Badge */}
             {activeSubprofile && subprofileDetails && (

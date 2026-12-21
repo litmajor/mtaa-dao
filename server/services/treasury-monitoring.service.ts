@@ -7,12 +7,13 @@
  * Runs every 6 hours by default (configurable)
  */
 
-import * as cron from 'node-cron';
+import type { ScheduledTask } from 'node-cron';
 import { db } from '../db';
 import { daos, vaultTokenHoldings, treasuryHealthHistory } from '../../shared/schema';
 import { generateTreasuryIntelligence } from './treasury-intelligence.service';
 import { desc, eq, and, gte } from 'drizzle-orm';
 import { logger } from '../utils/logger';
+import { scheduleMonitoredCronJob } from '../utils/monitoredCron';
 
 interface TreasuryMonitoringConfig {
   enabled?: boolean;
@@ -21,7 +22,7 @@ interface TreasuryMonitoringConfig {
   batchSize?: number;
 }
 
-let scheduledJob: cron.ScheduledTask | null = null;
+let scheduledJob: ScheduledTask | null = null;
 
 /**
  * Initialize treasury health monitoring
@@ -41,13 +42,11 @@ export function initTreasuryMonitoring(config: TreasuryMonitoringConfig = {}) {
 
   logger.info('Initializing treasury health monitoring', { scheduleExpression });
 
-  scheduledJob = cron.schedule(scheduleExpression, async () => {
-    try {
-      await monitorAllTreasuryHealth(includeMetadata, batchSize);
-    } catch (error) {
-      logger.error('Treasury monitoring job failed', error as Error);
-    }
-  });
+  scheduledJob = scheduleMonitoredCronJob(
+    'treasury-health-monitoring',
+    scheduleExpression,
+    async () => monitorAllTreasuryHealth(includeMetadata, batchSize)
+  );
 
   // Run initial check after 1 minute
   setTimeout(() => {

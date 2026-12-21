@@ -5,12 +5,13 @@ import { asyncHandler } from '../../middleware/errorHandler';
 import { isAuthenticated } from '../../auth';
 import { requirePINVerification, checkAmountThreshold } from '../../middleware/pin-verification';
 import { transferSchema } from './validation-schemas';
+import { serverWalletExecutionGate } from '../../middleware/serverWalletExecution';
 
 const router = Router();
 
 // Initiate cross-chain transfer
 // Requires: PIN verification for security (sending to external address)
-router.post('/transfer', isAuthenticated, requirePINVerification, checkAmountThreshold('5000'), asyncHandler(async (req, res) => {
+router.post('/transfer', isAuthenticated, serverWalletExecutionGate, requirePINVerification, checkAmountThreshold('5000'), asyncHandler(async (req, res) => {
   try {
     const validated = transferSchema.parse(req.body);
     const userId = (req.user as any)?.claims?.sub;

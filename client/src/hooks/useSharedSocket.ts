@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { API_CONFIG } from '@/config/apiConfig';
+import { useAuth } from '@/contexts/auth-context';
 import { WS_PATHS } from '../../../server/websocket/websocket-events';
 
 let sharedSocket: Socket | null = null;
@@ -29,22 +29,30 @@ export function getSharedSocket(): Socket {
     if (typeof window !== 'undefined') {
       (window as any).__mtaaSharedSocket = sharedSocket;
     }
+  } else if (!sharedSocket.active) {
+    sharedSocket.connect();
   }
 
   return sharedSocket;
 }
 
+export function disconnectSharedSocket(): void {
+  sharedSocket?.disconnect();
+}
+
 export function useSharedSocket() {
-  const [socket, setSocket] = useState<Socket | null>(() => {
-    if (typeof window === 'undefined') return null;
-    return getSharedSocket();
-  });
-  const [isConnected, setIsConnected] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return getSharedSocket().connected;
-  });
+  const { isAuthenticated } = useAuth();
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
+    if (!isAuthenticated || typeof window === 'undefined') {
+      disconnectSharedSocket();
+      setSocket(null);
+      setIsConnected(false);
+      return;
+    }
+
     const currentSocket = getSharedSocket();
     setSocket(currentSocket);
     setIsConnected(currentSocket.connected);
@@ -64,7 +72,7 @@ export function useSharedSocket() {
       currentSocket.off('disconnect', handleDisconnect);
       currentSocket.off('connect_error', handleConnectError);
     };
-  }, []);
+  }, [isAuthenticated]);
 
   return { socket, isConnected };
 }

@@ -43,6 +43,7 @@ import { priceOracle } from './priceOracle';
 import { logger } from '../utils/logger';
 import { publishSignal } from './signalsStreamer';
 import { marketDataClient } from './marketDataClient';
+import { isExcludedCexPair } from '../utils/cexMarketPolicy';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CONSTANTS
@@ -50,18 +51,17 @@ import { marketDataClient } from './marketDataClient';
 
 /**
  * Symbols whose primary liquidity lives on Celo DEXes, not CEXes.
- * CELO itself trades on both — routes to CEX by default unless the
- * caller requests a Celo DEX pair (e.g. 'CELO/cUSD').
+ * CELO/CGLD pairs are routed away from centralized exchanges.
  */
 const CELO_NATIVE_STABLECOINS = new Set([
-  'CUSD', 'CEUR', 'CKES', 'CREAL', 'EXOF',
+  'CUSD', 'CEUR', 'CKES', 'CREAL', 'EXOF', 'CELO', 'CGLD',
 ]);
 
 /**
  * CEX fallback chain — tried in order until one returns data.
  * Health scoring reorders this dynamically; this is the base priority.
  */
-const CEX_FALLBACK_CHAIN = ['binance', 'kraken', 'coinbase', 'kucoin'] as const;
+const CEX_FALLBACK_CHAIN = ['binance', 'kraken', 'coinbase', 'bybit', 'kucoin', 'okx'] as const;
 
 /** Timeframes accepted everywhere in this service. */
 const VALID_TIMEFRAMES = new Set(['1m', '5m', '15m', '30m', '1h', '4h', '1d']);
@@ -217,9 +217,18 @@ class OHLCVService {
   ): Promise<OHLCVResponse> {
     const resolved = this.resolveExchange(symbol, exchange);
     const chain    = resolved === 'dex' || resolved === 'celo_dex' ? 'dex' : 'cex';
-    const cacheKey = this.getCacheKey(symbol, timeframe, limit, exchange);
+    const cacheExchange = isExcludedCexPair(symbol) && chain === 'dex' ? resolved : exchange;
+    const cacheKey = this.getCacheKey(symbol, timeframe, limit, cacheExchange);
 
     try {
+      if (isExcludedCexPair(symbol) && chain === 'cex') {
+        return this.errorResponse(
+          symbol,
+          timeframe,
+          'Pair is excluded from centralized exchange candle requests'
+        );
+      }
+
       // 1. Fresh cache check
       const cached = await cacheService.get(cacheKey);
       if (cached) {
@@ -315,11 +324,12 @@ class OHLCVService {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
-   * Seed the data-source registry from MarketUniverseBuilder output.
+   * Seed listed markets as candidates, not as verified OHLCV sources.
    *
    * Call this once on startup before Symbol Universe begins discovery.
    * Without seeding, the registry is empty at cold-start and only
-   * builds up lazily as individual candle fetches succeed.
+   * builds up lazily as individual candle fetches succeed. Exchange listings
+   * alone do not guarantee that historical candles are available.
    */
   seedRegistry(entries: RegistrySeedEntry[]): void {
     for (const entry of entries) {
@@ -339,8 +349,8 @@ class OHLCVService {
           pair:          pair ?? symbol,
           exchange,
           quoteCurrency: quoteCurrency ?? 'USD',
-          hasOHLCV:      true,
-          lastVerified:  Date.now(),
+          hasOHLCV:      false,
+          lastVerified:  0,
         });
       }
 
@@ -371,7 +381,7 @@ class OHLCVService {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
-   * Seed the data source registry for a single symbol.
+   * Seed listed exchanges for a single symbol as unverified OHLCV candidates.
    * V2-style per-symbol seeding for services that don't have the full
    * MarketUniverseBuilder output available.
    */
@@ -385,14 +395,24 @@ class OHLCVService {
       exchange: ex,
       quoteCurrency: quoteCurrencies[0] || 'USDT',
       minOrder: undefined as number | undefined,
-      hasOHLCV: true,
-      lastVerified: Date.now(),
+      hasOHLCV: false,
+      lastVerified: 0,
     }));
 
-    this.dataSourceRegistry.set(symbol, { symbol, pairs });
+    const registry = this.dataSourceRegistry.get(symbol) ?? { symbol, pairs: [] };
+    for (const pair of pairs) {
+      const existing = registry.pairs.find(
+        (known) => known.exchange === pair.exchange && known.pair === pair.pair,
+      );
+      if (!existing) registry.pairs.push(pair);
+    }
+    this.dataSourceRegistry.set(symbol, registry);
 
     for (const ex of exchanges) {
-      this.registerDataSource(symbol, ex);
+      if (!this.exchangeCapabilities.has(symbol)) {
+        this.exchangeCapabilities.set(symbol, new Set());
+      }
+      this.exchangeCapabilities.get(symbol)!.add(ex);
       if (!this.exchangeHealth.has(ex)) {
         this.exchangeHealth.set(ex, {
           exchange: ex,
@@ -544,9 +564,13 @@ class OHLCVService {
       }
 
       const resolvedExchange = candles5m.exchange ?? primaryExchange;
-      const knownExchanges   = Array.from(
-        this.dataSourceRegistry.get(symbol)?.pairs.map(p => p.exchange) ?? [resolvedExchange],
-      );
+      const verifiedExchanges = this.dataSourceRegistry
+        .get(symbol)
+        ?.pairs.filter(pair => pair.hasOHLCV)
+        .map(pair => pair.exchange) ?? [];
+      const knownExchanges = verifiedExchanges.length > 0
+        ? Array.from(new Set(verifiedExchanges))
+        : [resolvedExchange];
 
       const elapsed = Date.now() - startTime;
       if (elapsed > 300) {
@@ -827,16 +851,34 @@ class OHLCVService {
         return scoreB - scoreA; // descending
       });
 
+    const pairSupport = await ccxtService.getPairSupport(symbol, candidates);
+    candidates = candidates.filter(ex => Boolean(pairSupport[ex]));
+
+    if (candidates.length === 0) {
+      return this.errorResponse(
+        symbol,
+        timeframe,
+        `No configured CEX lists ${symbol}; skipping ${timeframe} candle request`,
+      );
+    }
+
     let lastError = '';
+    const requiredCandles = limit >= 30 ? 30 : 1;
 
     for (const ex of candidates) {
       try {
-        logger.info(`[OHLCV] Fetching ${symbol}/${timeframe} from ${ex}`);
+        logger.debug(`[OHLCV] Fetching ${symbol}/${timeframe} from ${ex}`);
         const candles = await this.fetchWithTimeout(symbol, timeframe, limit, ex);
 
         if (!candles?.length) {
           lastError = `${ex} returned empty dataset`;
-          this.recordExchangeFailure(ex);
+          logger.debug(`[OHLCV] ${ex} returned no candles for ${symbol}/${timeframe}`);
+          continue;
+        }
+
+        if (candles.length < requiredCandles) {
+          lastError = `${ex} returned ${candles.length}/${requiredCandles} required candles`;
+          logger.debug(`[OHLCV] ${lastError} for ${symbol}/${timeframe}`);
           continue;
         }
 
@@ -1034,7 +1076,11 @@ class OHLCVService {
       this.dataSourceRegistry.set(symbol, { symbol, pairs: [] });
     }
     const reg = this.dataSourceRegistry.get(symbol)!;
-    if (!reg.pairs.some(p => p.exchange === exchange)) {
+    const existing = reg.pairs.find(p => p.exchange === exchange);
+    if (existing) {
+      existing.hasOHLCV = true;
+      existing.lastVerified = Date.now();
+    } else {
       reg.pairs.push({
         pair:          symbol,
         exchange,

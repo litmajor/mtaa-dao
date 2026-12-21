@@ -1,5 +1,5 @@
-import cron from 'node-cron';
 import { logger } from '../utils/logger';
+import { scheduleMonitoredCronJob } from '../utils/monitoredCron';
 import { rebalancingService } from '../services/rebalancingService';
 import { performanceTrackingService } from '../services/performanceTrackingService';
 import { db } from '../db';
@@ -16,71 +16,56 @@ export function setupInvestmentPoolsAutomation() {
   logger.info('🤖 Setting up investment pools automation...');
 
   // Record asset prices every 5 minutes
-  cron.schedule('*/5 * * * *', async () => {
-    try {
-      await rebalancingService.recordAssetPrices();
-    } catch (error) {
-      logger.error('Error in price recording job:', error);
-    }
+  scheduleMonitoredCronJob('investment-pools:record-prices', '*/5 * * * *', async () => {
+    await rebalancingService.recordAssetPrices();
   });
   logger.info('✅ Price recording job scheduled (every 5 minutes)');
 
   // Record performance snapshots every hour
-  cron.schedule('0 * * * *', async () => {
-    try {
-      await performanceTrackingService.recordAllPoolSnapshots();
-    } catch (error) {
-      logger.error('Error in performance tracking job:', error);
-    }
+  scheduleMonitoredCronJob('investment-pools:performance-snapshots', '0 * * * *', async () => {
+    await performanceTrackingService.recordAllPoolSnapshots();
   });
   logger.info('✅ Performance tracking job scheduled (every hour)');
 
   // Refresh mark-to-market share prices every 15 minutes.
-  cron.schedule('*/15 * * * *', async () => {
-    try {
-      const activePools = await db
-        .select({ id: investmentPools.id })
-        .from(investmentPools)
-        .where(eq(investmentPools.isActive, true));
-      const period = Math.floor(Date.now() / (15 * 60 * 1000));
-      for (const pool of activePools) {
-        try {
-          await jobQueueService.queueJob(
-            'pool-valuation',
-            { userId: 'system', poolId: pool.id },
-            { attempts: 3, jobId: `pool-valuation-${pool.id}-${period}` }
-          );
-        } catch (error) {
-          logger.error('Failed to queue valuation for investment pool', {
-            poolId: pool.id,
-            error,
-          });
-        }
+  scheduleMonitoredCronJob('investment-pools:valuation-queue', '*/15 * * * *', async () => {
+    const activePools = await db
+      .select({ id: investmentPools.id })
+      .from(investmentPools)
+      .where(eq(investmentPools.isActive, true));
+    const period = Math.floor(Date.now() / (15 * 60 * 1000));
+    const failedPoolIds: string[] = [];
+    for (const pool of activePools) {
+      try {
+        await jobQueueService.queueJob(
+          'pool-valuation',
+          { userId: 'system', poolId: pool.id },
+          { attempts: 3, jobId: `pool-valuation-${pool.id}-${period}` }
+        );
+      } catch (error) {
+        failedPoolIds.push(pool.id);
+        logger.error('Failed to queue valuation for investment pool', {
+          poolId: pool.id,
+          error,
+        });
       }
-    } catch (error) {
-      logger.error('Error queuing pool valuation jobs:', error);
+    }
+    if (failedPoolIds.length > 0) {
+      throw new Error(`Failed to queue valuations for ${failedPoolIds.length} pools`);
     }
   });
   logger.info('✅ Pool valuation job scheduled (every 15 minutes)');
 
   // Check and rebalance pools every 6 hours
-  cron.schedule('0 */6 * * *', async () => {
-    try {
-      await rebalancingService.checkAndRebalanceAll();
-    } catch (error) {
-      logger.error('Error in rebalancing job:', error);
-    }
+  scheduleMonitoredCronJob('investment-pools:rebalance', '0 */6 * * *', async () => {
+    await rebalancingService.checkAndRebalanceAll();
   });
   logger.info('✅ Rebalancing check job scheduled (every 6 hours)');
 
   // Daily summary at midnight
-  cron.schedule('0 0 * * *', async () => {
-    try {
-      logger.info('📊 Daily Investment Pools Summary:');
-      // Could add email notifications or dashboard updates here
-    } catch (error) {
-      logger.error('Error in daily summary job:', error);
-    }
+  scheduleMonitoredCronJob('investment-pools:daily-summary', '0 0 * * *', async () => {
+    logger.info('📊 Daily Investment Pools Summary:');
+    // Could add email notifications or dashboard updates here
   });
   logger.info('✅ Daily summary job scheduled (midnight)');
 

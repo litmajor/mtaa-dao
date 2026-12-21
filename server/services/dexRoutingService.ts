@@ -143,6 +143,10 @@ class DexRoutingService {
     slippageToleranceOrDex?: number | string,
     dex?: string
   ): Promise<SwapResult> {
+    return {
+      success: false,
+      error: 'Server-signed DEX swaps are disabled. Use the non-custodial prepare/sign/confirm flow.',
+    };
     productionDexRouting.initializeWallet('celo');
     let recipientAddress: string | undefined;
     let slippageTolerance = 0.5;
@@ -207,6 +211,10 @@ class DexRoutingService {
     recipientAddress: string,
     slippageTolerance: number = 0.5
   ): Promise<SwapResult> {
+    return {
+      success: false,
+      error: 'Server-signed treasury swaps are disabled. Use governance-approved non-custodial execution.',
+    };
     if (!recipientAddress || !ethers.isAddress(recipientAddress)) {
       return {
         success: false,
@@ -242,6 +250,10 @@ class DexRoutingService {
     swaps: Array<{ fromAsset: string; toAsset: string; amount: number; recipientAddress: string }>,
     options: { delayMs?: number; sequential?: boolean } = {}
   ): Promise<Array<SwapResult>> {
+    return swaps.map(() => ({
+      success: false,
+      error: 'Server-signed batch swaps are disabled. Use the non-custodial prepare/sign/confirm flow.',
+    }));
     const { delayMs = 1000, sequential = true } = options;
     const results: SwapResult[] = [];
 

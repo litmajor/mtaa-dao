@@ -1,4 +1,5 @@
 import type { HDAccount, PrivateKeyAccount } from 'viem/accounts';
+import { authClient } from './authClient';
 
 /**
  * ⚠️ ASSUMPTION FLAGGED, NOT CONFIRMED: this treats `passphrase` as the real
@@ -86,73 +87,55 @@ export async function createAndBackupWallet(
     throw new Error('Failed to derive wallet private key');
   }
 
-  // Register the address first — if this fails, nothing sensitive has left
-  // the browser yet.
-  const challengeResp = await fetch('/api/v1/wallets/register/challenge', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({ address }),
-  });
-
-  if (!challengeResp.ok) {
-    const err = await challengeResp.json().catch(() => ({}));
-    throw new Error(err.error || `Wallet ownership challenge failed (${challengeResp.status})`);
+  // Register the address first using authClient (sends JWT + CSRF token).
+  const challengeRes = await authClient.post<{ data?: { challengeId: string; message: string }; challengeId?: string; message?: string }>(
+    '/api/v1/wallets/register/challenge',
+    { address }
+  );
+  const challenge = (challengeRes as any)?.data ?? challengeRes;
+  if (!challenge?.message || !challenge?.challengeId) {
+    throw new Error('Wallet ownership challenge failed');
   }
 
-  const { data: challenge } = await challengeResp.json();
   const signature = await wallet.signMessage({ message: challenge.message });
-  const registerResp = await fetch('/api/v1/wallets/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({
+  const registerRes = await authClient.post<{ data?: { walletId: string }; walletId?: string }>(
+    '/api/v1/wallets/register',
+    {
       address,
-      currency: opts.currency,
-      walletType: opts.walletType,
+      currency: opts.currency || 'cUSD',
+      walletType: opts.walletType || 'personal',
       challengeId: challenge.challengeId,
       signature,
       publicKey: wallet.publicKey,
-    }),
-  });
-  if (!registerResp.ok) {
-    const err = await registerResp.json().catch(() => ({}));
-    throw new Error(err.error || `Wallet registration failed (${registerResp.status})`);
+    }
+  );
+  const registration = (registerRes as any)?.data ?? registerRes;
+  const walletId = registration?.walletId;
+  if (!walletId) {
+    throw new Error('Wallet registration did not return a walletId');
   }
-  const { data: registration } = await registerResp.json();
-  const walletId = registration.walletId;
 
   // Encrypt (scrypt — expect 2-3s) and persist locally FIRST, so the user
   // has a working wallet even if the backup call below fails.
   const encryptedBlob = await encryptKeystoreV3(privateKey, address, passphrase);
   await setStoredKeystore({ walletId, address, encryptedBlob });
+  try {
+    localStorage.setItem(
+      'mtaa_wallet_session',
+      JSON.stringify({ address, isConnected: true, balance: '0', chainId: 42220, provider: 'internal' })
+    );
+  } catch {
+    // ignore storage errors
+  }
 
-  // Now back up server-side. This can fail without the user being
-  // functionally blocked — but they must be told clearly, not left assuming
-  // they're covered when they're not.
+  // Now back up server-side.
   const backupBlob = await encryptMnemonicBackup(mnemonic, passphrase);
-  const backupResp = await fetch('/api/v1/wallets/setup/backup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(backupBlob),
-  });
-
-  if (!backupResp.ok) {
-    // Retry once — transient network failures are common enough on the
-    // target market's connectivity to be worth one automatic retry before
-    // surfacing this to the user as a real problem.
-    const retryResp = await fetch('/api/v1/wallets/setup/backup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(backupBlob),
-    });
-
-    if (!retryResp.ok) {
-      // Do NOT silently proceed as if backup succeeded — surface this as an
-      // explicit, distinct state the caller must handle (e.g. block "setup
-      // complete" and prompt the user to retry backup before leaving the page).
+  try {
+    await authClient.post('/api/v1/wallets/setup/backup', backupBlob);
+  } catch {
+    try {
+      await authClient.post('/api/v1/wallets/setup/backup', backupBlob);
+    } catch {
       throw new Error(
         'BACKUP_FAILED: Wallet was created and works on this device, but the encrypted server backup ' +
         'did not save. If this device is lost without another successful backup, the wallet cannot be recovered.'

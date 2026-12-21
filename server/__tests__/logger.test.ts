@@ -100,6 +100,81 @@ describe('logger infrastructure safeguards', () => {
     expect((Logger as any).dbLoggingDisabledUntil).toBeGreaterThan(Date.now());
   });
 
+  it('serializes DB writes and bounds pending log persistence', async () => {
+    let releaseFirstWrite!: () => void;
+    const firstWrite = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let activeWrites = 0;
+    let maximumActiveWrites = 0;
+    createSystemLogMock.mockImplementation(async () => {
+      activeWrites++;
+      maximumActiveWrites = Math.max(maximumActiveWrites, activeWrites);
+      if (createSystemLogMock.mock.calls.length === 1) {
+        await firstWrite;
+      }
+      activeWrites--;
+    });
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const { Logger, registerDbLogSink } = await import('../utils/logger');
+    registerDbLogSink(async () => {
+      await createSystemLogMock();
+    });
+    const instance = new Logger('service-queue');
+
+    for (let i = 0; i < 102; i++) {
+      instance.info(`queued-${i}`);
+    }
+
+    expect(createSystemLogMock).toHaveBeenCalledOnce();
+    expect(Logger.getDbLogQueueStats()).toEqual({
+      pending: 100,
+      active: 1,
+      dropped: 1,
+      rateLimited: 0,
+      persisted: 0,
+      failed: 0,
+    });
+    expect(consoleWarn).toHaveBeenCalledWith(
+      expect.stringContaining('1 records have skipped DB persistence')
+    );
+
+    releaseFirstWrite();
+    await Logger.flushDatabaseLogs();
+    expect(Logger.getDbLogQueueStats()).toEqual({
+      pending: 0,
+      active: 0,
+      dropped: 1,
+      rateLimited: 81,
+      persisted: 20,
+      failed: 0,
+    });
+
+    expect(maximumActiveWrites).toBe(1);
+    expect(createSystemLogMock).toHaveBeenCalledTimes(20);
+  });
+
+  it('rate limits routine info logs without throttling warnings or errors', async () => {
+    const { Logger } = await import('../utils/logger');
+    const instance = new Logger('service-priority');
+
+    for (let i = 0; i < 21; i++) {
+      instance.info(`routine-${i}`);
+    }
+    instance.warn('important warning');
+    instance.error('important error');
+
+    await Logger.flushDatabaseLogs();
+
+    expect(createSystemLogMock).toHaveBeenCalledTimes(22);
+    expect(Logger.getDbLogQueueStats()).toMatchObject({
+      rateLimited: 1,
+      persisted: 22,
+      failed: 0,
+    });
+  });
+
   it('preserves structured connection error fields in log metadata', async () => {
     const { Logger } = await import('../utils/logger');
     const instance = new Logger('service-structured-error');
@@ -141,7 +216,7 @@ describe('logger infrastructure safeguards', () => {
     });
   });
 
-  it('preserves rate-limited DB logs in the local fallback file', async () => {
+  it('preserves rate-limited info logs while continuing to persist warnings', async () => {
     const { Logger } = await import('../utils/logger');
     (Logger as any).dbLogCount = 20;
     (Logger as any).dbLogWindowStart = Date.now();
@@ -151,16 +226,11 @@ describe('logger infrastructure safeguards', () => {
     instance.info('burst');
     await vi.waitFor(() => expect(appendFileMock).toHaveBeenCalledOnce());
     instance.warn('during pause');
-    await vi.waitFor(() => expect(appendFileMock).toHaveBeenCalledTimes(2));
+    await Logger.flushDatabaseLogs();
 
-    expect(createSystemLogMock).not.toHaveBeenCalled();
-    expect((Logger as any).dbLoggingDisabledUntil).toBeGreaterThan(Date.now());
-    expect(appendFileMock.mock.calls.map((call) => call[1])).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('"message":"burst"'),
-        expect.stringContaining('"message":"during pause"'),
-      ])
-    );
+    expect(createSystemLogMock).toHaveBeenCalledOnce();
+    expect((Logger as any).dbLoggingDisabledUntil).toBe(0);
+    expect(appendFileMock.mock.calls[0]?.[1]).toContain('"message":"burst"');
   });
 
   it('redacts sensitive payload fields before they reach the logger sink', async () => {

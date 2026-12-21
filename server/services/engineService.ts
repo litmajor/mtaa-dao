@@ -496,7 +496,7 @@ export class EngineService {
   }
 
   /**
-   * Get OHLCV data with multi-service fallback & production hardening
+   * Get OHLCV data using the production service's verified exchange fallback.
    */
   async getOHLCDataMultiService(
     symbol: string,
@@ -534,27 +534,6 @@ export class EngineService {
         logger.debug(`[Engine] Production OHLCV service unavailable:`, {
           error: error instanceof Error ? error.message : String(error)
         });
-      }
-
-      // Fallback: Try foundation OHLCV service
-      try {
-        const { ohlcvService: foundationService } = await import('./ohlcvServicev1');
-        const response = await foundationService.getCandles(symbol, timeframe, limit);
-        
-        if (response.status === 'success' && response.data.length > 0) {
-          logger.debug(`[Engine] OHLCV from foundation service: ${symbol}/${timeframe} (${response.data.length} candles)`);
-          return response.data.map((candle: any) => [
-            candle.timestamp * 1000,
-            candle.open,
-            candle.high,
-            candle.low,
-            candle.close,
-            candle.volume,
-            candle.volume_quote
-          ]);
-        }
-      } catch (error) {
-        logger.debug(`[Engine] Foundation OHLCV service unavailable`);
       }
 
       logger.debug(`[Engine] No OHLC data available for ${symbol}/${timeframe}`);
@@ -659,12 +638,12 @@ export class EngineService {
         return JSON.parse(cached);
       }
 
-      // Use the multi-service OHLCV fetch which handles production fallback gracefully
+      // The production service filters exchanges by pair support before fetching candles.
       const ohlcData = await this.getOHLCDataMultiService(symbol, timeframe);
       
       // 🛡️ Depth Check: Require a minimum tracking payload length to calculate stable TA indicators
       if (!ohlcData || ohlcData.length < 30) {
-        logger.warn(
+        logger.debug(
           `[Engine] Insufficient structural history depth for ${symbol}:${timeframe}. ` +
           `Got ${ohlcData?.length || 0}/30 required candles. Aborting signal calculation.`
         );
@@ -755,7 +734,7 @@ export class EngineService {
     const results = new Map<string, any>();
 
     try {
-      logger.info(`[Engine] Fetching indicators for ${symbol} across ${timeframes.length} timeframes: ${timeframes.join(', ')}`);
+      logger.debug(`[Engine] Fetching indicators for ${symbol} across ${timeframes.length} timeframes: ${timeframes.join(', ')}`);
 
       const indicatorPromises = timeframes.map((tf) =>
         this.getTechnicalIndicators(symbol, tf)
@@ -777,7 +756,7 @@ export class EngineService {
       }
 
       const elapsed = Date.now() - startTime;
-      logger.info(`[Engine] Multi-timeframe indicators for ${symbol}: ${successCount}/${timeframes.length} succeeded in ${elapsed}ms`);
+      logger.debug(`[Engine] Multi-timeframe indicators for ${symbol}: ${successCount}/${timeframes.length} succeeded in ${elapsed}ms`);
 
       return results;
     } catch (error) {

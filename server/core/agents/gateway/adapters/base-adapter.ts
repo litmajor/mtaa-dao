@@ -69,6 +69,8 @@ export abstract class BaseAdapter {
     console.log(`[${this.name}] ${message}`, ...args);
   }
 
+  protected onRateLimited(_retryAfterMs: number): void {}
+
   /**
    * Fetch data from external API
    * @param dataType - Type of data to fetch (price, liquidity, apy, risk)
@@ -154,6 +156,7 @@ export abstract class BaseAdapter {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
       let delayBeforeRetry: number | undefined;
+      let rateLimited = false;
 
       try {
         const response = await fetch(url, {
@@ -165,6 +168,7 @@ export abstract class BaseAdapter {
 
         if (!response.ok) {
           if (response.status === 429) {
+            rateLimited = true;
             delayBeforeRetry = retryAfterMs(response.headers.get("Retry-After"), Date.now());
           }
           throw new Error(
@@ -186,8 +190,12 @@ export abstract class BaseAdapter {
           message
         );
 
+        const delay = delayBeforeRetry ?? baseDelay * Math.pow(2, attempt);
+        if (rateLimited) {
+          this.onRateLimited(delay);
+        }
+
         if (attempt < maxRetries - 1) {
-          const delay = delayBeforeRetry ?? baseDelay * Math.pow(2, attempt);
           await new Promise((resolve) => setTimeout(resolve, delay));
         }
       }

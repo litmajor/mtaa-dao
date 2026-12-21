@@ -1,5 +1,5 @@
-import cron from 'node-cron';
 import { logger } from '../utils/logger';
+import { scheduleMonitoredCronJob } from '../utils/monitoredCron';
 
 /**
  * Weekly Rewards Distribution Job
@@ -12,59 +12,49 @@ export function setupWeeklyRewardsDistribution() {
   // Cron format: minute hour day-of-month month day-of-week
   // '0 0 * * 0' = minute 0, hour 0, every Sunday
   
-  const job = cron.schedule('0 0 * * 0', async () => {
+  const job = scheduleMonitoredCronJob('weekly-rewards-distribution', '0 0 * * 0', async () => {
     logger.info('🏆 Starting weekly rewards distribution...');
-    
-    try {
-      // Calculate week ending date (last Saturday)
-      const now = new Date();
-      const weekEnding = new Date(now);
-      weekEnding.setDate(now.getDate() - 1); // Yesterday (Saturday if running Sunday midnight)
-      weekEnding.setHours(23, 59, 59, 999);
-      
-      // Call the distribution API
-      const adminToken = process.env.ADMIN_TOKEN;
-      if (!adminToken) {
-        logger.error('ADMIN_TOKEN not configured — skipping weekly rewards distribution');
-        return;
-      }
 
-      const response = await fetch('http://localhost:5000/api/referral-rewards/distribute', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          weekEnding: weekEnding.toISOString().split('T')[0], // YYYY-MM-DD
-        }),
-      });
-      
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || 'Distribution failed');
-      }
-      
-      const result = await response.json();
-      
-      logger.info(`✅ Weekly rewards distributed successfully!`);
-      logger.info(`   - Winners: ${result.distributed}`);
-      logger.info(`   - Total Amount: ${result.totalAmount} MTAA`);
-      logger.info(`   - Week Ending: ${weekEnding.toISOString().split('T')[0]}`);
-      
-      // TODO: Send email notifications to winners
-      // await sendWinnerNotifications(result.distributions);
-      
-    } catch (error) {
-      logger.error('❌ Weekly rewards distribution failed:', error);
-      
-      // TODO: Send alert to admin
-      // await sendAdminAlert('Weekly rewards distribution failed', error);
+    // Calculate week ending date (last Saturday)
+    const now = new Date();
+    const weekEnding = new Date(now);
+    weekEnding.setDate(now.getDate() - 1); // Yesterday (Saturday if running Sunday midnight)
+    weekEnding.setHours(23, 59, 59, 999);
+
+    // Call the distribution API
+    const adminToken = process.env.ADMIN_TOKEN;
+    if (!adminToken) {
+      throw new Error('ADMIN_TOKEN not configured');
     }
+
+    const response = await fetch('http://localhost:5000/api/referral-rewards/distribute', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        weekEnding: weekEnding.toISOString().split('T')[0], // YYYY-MM-DD
+      }),
+    });
+
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.error || 'Distribution failed');
+    }
+
+    const result = await response.json();
+
+    logger.info(`✅ Weekly rewards distributed successfully!`);
+    logger.info(`   - Winners: ${result.distributed}`);
+    logger.info(`   - Total Amount: ${result.totalAmount} MTAA`);
+    logger.info(`   - Week Ending: ${weekEnding.toISOString().split('T')[0]}`);
+
+    // TODO: Send email notifications to winners
+    // await sendWinnerNotifications(result.distributions);
   }, {
-    scheduled: true,
     timezone: "UTC" // Use UTC or your preferred timezone
-  } as any);
+  });
   
   logger.info('⏰ Weekly rewards distribution job scheduled (Every Sunday at 00:00 UTC)');
   

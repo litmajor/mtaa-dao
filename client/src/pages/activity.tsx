@@ -1,491 +1,543 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Bell,
+  Bot,
+  Copy,
+  Download,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Shuffle,
+  Wallet,
+} from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
-  ArrowUpRight, ArrowDownLeft, Send, LogIn, LogOut,
-  Gift, Zap, Filter, Download, Calendar, Search, TrendingUp, DollarSign,
-  Wallet, Lock, Shuffle, Plus, Minus, Eye, EyeOff, Users, Zap as ZapIcon,
-  LogOut as LogoutIcon, Eye as EyeIcon, CreditCard, Building2
-} from 'lucide-react';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { authClient } from '@/utils/authClient';
+import { Money } from '@/components/ui/money';
+import {
+  EmptyState,
+  ErrorState,
+  StatusBadge,
+  TransferTimeline,
+} from '@/components/ui/fintech-states';
 
-type ActivityType = 'transaction' | 'session' | 'dao' | 'governance' | 'reward' | 'escrow';
-type ActivityStatus = 'completed' | 'pending' | 'failed';
+type ActivityCategory = 'alert' | 'deposit' | 'withdrawal' | 'swap' | 'lending' | 'bot' | 'transfer';
+type ActivityStatus = 'pending' | 'confirmed' | 'completed' | 'failed';
 
-interface Activity {
+interface ActivityItem {
   id: string;
-  type: ActivityType;
-  category: 'send' | 'receive' | 'deposit' | 'withdraw' | 'swap' | 'claim' | 'bridge' | 'stake' | 'unstake' | 'login' | 'logout' | 'proposal' | 'vote' | 'escrow' | 'reward';
-  description: string;
-  details?: string;
+  category: ActivityCategory;
+  direction: 'in' | 'out' | 'neutral';
+  title: string;
+  subtitle?: string;
   amount?: number;
   currency?: string;
   status: ActivityStatus;
-  date: Date;
-  hash?: string;
-  fromAddress?: string;
-  toAddress?: string;
-  metadata?: {
-    ipAddress?: string;
-    deviceType?: string;
-    location?: string;
-    daoName?: string;
-    proposalId?: string;
-  };
+  severity?: 'info' | 'warning' | 'critical';
+  timestamp: Date;
+  reference?: string;
+  chainId?: number;
+  source: string;
 }
 
-// Mock data for demo - aggregated from sessions, transactions, DAO activity
-const mockActivities: Activity[] = [
-  {
-    id: '1',
-    type: 'session',
-    category: 'login',
-    description: 'Logged in from Chrome',
-    status: 'completed',
-    date: new Date(Date.now() - 5 * 60 * 1000),
-    metadata: { deviceType: 'Desktop', ipAddress: '192.168.1.100', location: 'San Francisco, CA' }
-  },
-  {
-    id: '2',
-    type: 'transaction',
-    category: 'receive',
-    description: 'Received from DAO Treasury',
-    amount: 1500,
-    currency: 'cUSD',
-    status: 'completed',
-    date: new Date(Date.now() - 2 * 60 * 60 * 1000),
-  },
-  {
-    id: '3',
-    type: 'dao',
-    category: 'vote',
-    description: 'Voted on Proposal #42',
-    details: 'Treasury Reallocation - Voted YES',
-    status: 'completed',
-    date: new Date(Date.now() - 3 * 60 * 60 * 1000),
-    metadata: { daoName: 'MtaaDAO', proposalId: '42' }
-  },
-  {
-    id: '4',
-    type: 'transaction',
-    category: 'deposit',
-    description: 'Deposited to Vault',
-    amount: 500,
-    currency: 'cEUR',
-    status: 'completed',
-    date: new Date(Date.now() - 5 * 60 * 60 * 1000),
-  },
-  {
-    id: '5',
-    type: 'reward',
-    category: 'claim',
-    description: 'Claimed Rewards',
-    amount: 250,
-    currency: 'CELO',
-    status: 'completed',
-    date: new Date(Date.now() - 24 * 60 * 60 * 1000),
-  },
-  {
-    id: '6',
-    type: 'transaction',
-    category: 'swap',
-    description: 'Swapped CELO for cUSD',
-    amount: 100,
-    currency: 'CELO',
-    status: 'completed',
-    date: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
-  },
-  {
-    id: '7',
-    type: 'session',
-    category: 'logout',
-    description: 'Logged out',
-    status: 'completed',
-    date: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000),
-    metadata: { deviceType: 'Mobile', location: 'New York, NY' }
-  },
-  {
-    id: '8',
-    type: 'dao',
-    category: 'proposal',
-    description: 'New proposal created',
-    details: 'Community Fund Allocation - 50,000 cUSD',
-    status: 'pending',
-    date: new Date(Date.now() - 15 * 60 * 60 * 1000),
-    metadata: { daoName: 'MtaaDAO', proposalId: '43' }
-  },
-  {
-    id: '9',
-    type: 'escrow',
-    category: 'escrow',
-    description: 'Escrow transaction initiated',
-    amount: 1000,
-    currency: 'cUSD',
-    status: 'pending',
-    date: new Date(Date.now() - 20 * 60 * 60 * 1000),
-  },
-  {
-    id: '10',
-    type: 'transaction',
-    category: 'bridge',
-    description: 'Cross-chain bridge',
-    amount: 1000,
-    currency: 'cUSD',
-    status: 'completed',
-    date: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
-  },
-  {
-    id: '11',
-    type: 'transaction',
-    category: 'stake',
-    description: 'Staked for governance',
-    amount: 5000,
-    currency: 'CELO',
-    status: 'completed',
-    date: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
-  },
-  {
-    id: '12',
-    type: 'transaction',
-    category: 'withdraw',
-    description: 'Withdrew from Vault',
-    amount: 250,
-    currency: 'cUSD',
-    status: 'completed',
-    date: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000),
-  },
-];
-
-function getActivityIcon(type: ActivityType, category: string) {
-  const iconProps = { className: 'w-5 h-5' };
-  
-  // Session activities
-  if (type === 'session') {
-    if (category === 'login') return <LogIn {...iconProps} />;
-    if (category === 'logout') return <LogOut {...iconProps} />;
-  }
-  
-  // Transaction categories
-  if (type === 'transaction') {
-    switch (category) {
-      case 'send': return <Send {...iconProps} />;
-      case 'receive': return <ArrowDownLeft {...iconProps} />;
-      case 'deposit': return <Plus {...iconProps} />;
-      case 'withdraw': return <Minus {...iconProps} />;
-      case 'claim': return <Gift {...iconProps} />;
-      case 'swap': return <Shuffle {...iconProps} />;
-      case 'bridge': return <Shuffle {...iconProps} />;
-      case 'stake': return <Lock {...iconProps} />;
-      default: return <Wallet {...iconProps} />;
-    }
-  }
-  
-  // DAO activities
-  if (type === 'dao') {
-    if (category === 'vote') return <TrendingUp {...iconProps} />;
-    if (category === 'proposal') return <Building2 {...iconProps} />;
-  }
-  
-  // Governance
-  if (type === 'governance') {
-    return <Users {...iconProps} />;
-  }
-  
-  // Rewards
-  if (type === 'reward') {
-    return <Gift {...iconProps} />;
-  }
-  
-  // Escrow
-  if (type === 'escrow') {
-    return <Lock {...iconProps} />;
-  }
-  
-  return <Wallet {...iconProps} />;
-}
-
-function getStatusBadge(status: ActivityStatus) {
-  switch (status) {
-    case 'completed':
-      return <Badge className="bg-green-100 text-green-800">Completed</Badge>;
-    case 'pending':
-      return <Badge className="bg-yellow-100 text-yellow-800 animate-pulse">Pending</Badge>;
-    case 'failed':
-      return <Badge className="bg-red-100 text-red-800">Failed</Badge>;
-  }
-}
-
-function getActivityTypeColor(type: ActivityType): string {
-  switch (type) {
-    case 'transaction': return 'bg-blue-100 text-blue-600';
-    case 'session': return 'bg-purple-100 text-purple-600';
-    case 'dao': return 'bg-orange-100 text-orange-600';
-    case 'governance': return 'bg-indigo-100 text-indigo-600';
-    case 'reward': return 'bg-green-100 text-green-600';
-    case 'escrow': return 'bg-red-100 text-red-600';
-    default: return 'bg-gray-100 text-gray-600';
-  }
-}
-
-function formatDate(date: Date): string {
-  const now = new Date();
-  const diff = now.getTime() - date.getTime();
-  const minutes = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-
-  if (minutes < 60) return `${minutes}m ago`;
-  if (hours < 24) return `${hours}h ago`;
+function formatRelativeTime(date: Date): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
   if (days < 7) return `${days}d ago`;
   return date.toLocaleDateString();
 }
 
-export default function ActivityPage() {
-  const [activities, setActivities] = useState<Activity[]>(mockActivities);
-  const [filterType, setFilterType] = useState<ActivityType | 'all'>('all');
-  const [filterStatus, setFilterStatus] = useState<ActivityStatus | 'all'>('all');
-  const [searchTerm, setSearchTerm] = useState('');
+function normalizeStatus(raw: unknown): ActivityStatus {
+  const s = String(raw || '').toLowerCase();
+  if (s.includes('fail') || s.includes('error') || s.includes('revert')) return 'failed';
+  if (s.includes('pend') || s.includes('init') || s.includes('await') || s.includes('bridg')) return 'pending';
+  if (s.includes('confirm')) return 'confirmed';
+  return 'completed';
+}
 
-  const filteredActivities = activities.filter((activity) => {
-    if (filterType !== 'all' && activity.type !== filterType) return false;
-    if (filterStatus !== 'all' && activity.status !== filterStatus) return false;
-    if (searchTerm && !activity.description.toLowerCase().includes(searchTerm.toLowerCase())) return false;
-    return true;
+function mapTxCategory(txType: string): { category: ActivityCategory; direction: 'in' | 'out' | 'neutral'; label: string } {
+  const t = txType.toLowerCase();
+  if (t.includes('deposit') || t.includes('receive') || t.includes('fund') || t === 'in') {
+    return { category: 'deposit', direction: 'in', label: 'Deposit' };
+  }
+  if (t.includes('withdraw') || t.includes('cashout') || t.includes('send') || t === 'out') {
+    return { category: 'withdrawal', direction: 'out', label: 'Withdrawal' };
+  }
+  if (t.includes('swap')) {
+    return { category: 'swap', direction: 'neutral', label: 'Swap' };
+  }
+  if (t.includes('supply') || t.includes('borrow') || t.includes('repay')) {
+    return { category: 'lending', direction: t.includes('borrow') ? 'in' : 'out', label: `Lending ${txType}` };
+  }
+  return { category: 'transfer', direction: 'neutral', label: txType || 'Transfer' };
+}
+
+export default function ActivityPage() {
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<'all' | 'alerts' | 'deposits' | 'withdrawals' | 'defi'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'failed'>('all');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedItem, setSelectedItem] = useState<ActivityItem | null>(null);
+
+  const {
+    data: items = [],
+    isLoading,
+    error,
+    refetch,
+    isFetching,
+  } = useQuery<ActivityItem[]>({
+    queryKey: ['unified-activity-feed'],
+    queryFn: async () => {
+      const [txRes, rampRes, alertRes, notifRes, botRes] = await Promise.allSettled([
+        authClient.get<any>('/api/v1/wallets/transactions'),
+        authClient.get<any>('/api/v1/yuki/ramps/history'),
+        authClient.get<any>('/api/v1/yuki/alerts'),
+        authClient.get<any>('/api/notifications'),
+        authClient.get<any>('/api/v1/yuki/strategies/executions'),
+      ]);
+
+      const feed: ActivityItem[] = [];
+
+      // 1. On-chain & wallet transactions (deposits, withdrawals, swaps, lending)
+      if (txRes.status === 'fulfilled') {
+        const list = Array.isArray(txRes.value?.data)
+          ? txRes.value.data
+          : Array.isArray(txRes.value)
+          ? txRes.value
+          : [];
+        for (const tx of list) {
+          const meta = mapTxCategory(String(tx.type || 'transfer'));
+          feed.push({
+            id: `tx-${tx.id}`,
+            category: meta.category,
+            direction: meta.direction,
+            title: tx.description || `${meta.label} ${tx.currency || ''}`.trim(),
+            subtitle: tx.walletAddress ? `Wallet ${String(tx.walletAddress).slice(0, 6)}…${String(tx.walletAddress).slice(-4)}` : 'Wallet Transaction',
+            amount: Number(tx.amount || 0),
+            currency: tx.currency || 'CELO',
+            status: normalizeStatus(tx.status),
+            timestamp: new Date(tx.createdAt || Date.now()),
+            reference: tx.transactionHash || tx.id,
+            chainId: tx.chainId,
+            source: 'Wallet Ledger',
+          });
+        }
+      }
+
+      // 2. KES <-> Stablecoin ramps (deposits & withdrawals)
+      if (rampRes.status === 'fulfilled') {
+        const ramps = rampRes.value?.data?.orders || rampRes.value?.orders || [];
+        for (const r of ramps) {
+          const isDeposit = String(r.direction || r.type || '').toLowerCase().includes('fund') || String(r.direction || '').toLowerCase().includes('onramp');
+          feed.push({
+            id: `ramp-${r.id || r.referenceId}`,
+            category: isDeposit ? 'deposit' : 'withdrawal',
+            direction: isDeposit ? 'in' : 'out',
+            title: isDeposit
+              ? `KES Deposit → ${r.targetToken || 'USDC'}`
+              : `Cash Out ${r.sourceToken || 'USDC'} → M-Pesa KES`,
+            subtitle: `${r.chain || 'celo'} • ${r.phoneNumber || 'Mobile Money'}`,
+            amount: Number(r.fiatAmount || r.cryptoAmount || 0),
+            currency: isDeposit ? 'KES' : r.sourceToken || 'USDC',
+            status: normalizeStatus(r.status),
+            timestamp: new Date(r.createdAt || Date.now()),
+            reference: r.referenceId || r.id,
+            source: 'KES Ramp',
+          });
+        }
+      }
+
+      // 3. YUKI alerts (liquidation, price, security)
+      if (alertRes.status === 'fulfilled') {
+        const alerts = alertRes.value?.data || alertRes.value?.alerts || [];
+        if (Array.isArray(alerts)) {
+          for (const a of alerts) {
+            feed.push({
+              id: `alert-${a.id}`,
+              category: 'alert',
+              direction: 'neutral',
+              title: a.symbol ? `Price Alert: ${a.symbol}` : a.title || 'YUKI Trading Alert',
+              subtitle: a.condition ? `${a.condition} ${a.targetPrice ?? ''}`.trim() : a.message || 'Alert rule configured',
+              status: a.triggered ? 'completed' : 'pending',
+              severity: a.triggered ? 'warning' : 'info',
+              timestamp: new Date(a.triggeredAt || a.createdAt || Date.now()),
+              reference: a.id,
+              source: 'YUKI Alerts',
+            });
+          }
+        }
+      }
+
+      // 4. Platform notifications
+      if (notifRes.status === 'fulfilled') {
+        const notifs = notifRes.value?.notifications || notifRes.value?.data || [];
+        if (Array.isArray(notifs)) {
+          for (const n of notifs.slice(0, 20)) {
+            feed.push({
+              id: `notif-${n.id}`,
+              category: 'alert',
+              direction: 'neutral',
+              title: n.title || 'Account Alert',
+              subtitle: n.message || n.body,
+              status: n.read ? 'completed' : 'pending',
+              severity: String(n.type || '').includes('warn') || String(n.type || '').includes('risk') ? 'warning' : 'info',
+              timestamp: new Date(n.createdAt || Date.now()),
+              reference: n.id,
+              source: 'Notifications',
+            });
+          }
+        }
+      }
+
+      // 5. Strategy bot executions
+      if (botRes.status === 'fulfilled') {
+        const execs = botRes.value?.data?.executions || botRes.value?.executions || [];
+        if (Array.isArray(execs)) {
+          for (const b of execs) {
+            feed.push({
+              id: `bot-${b.id}`,
+              category: 'bot',
+              direction: 'neutral',
+              title: `Strategy Bot: ${b.strategyName || b.strategyId || 'Automated Execution'}`,
+              subtitle: `${b.venue || b.exchange || 'multi-venue'} • ${b.status || 'active'}`,
+              status: normalizeStatus(b.status === 'active' ? 'confirmed' : b.status),
+              timestamp: new Date(b.startedAt || b.createdAt || Date.now()),
+              reference: b.id,
+              source: 'YUKI Bots',
+            });
+          }
+        }
+      }
+
+      return feed.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+    },
+    staleTime: 30_000,
   });
 
-  // Calculate stats by type
-  const stats = {
-    transactions: activities.filter((a) => a.type === 'transaction' && a.status === 'completed').length,
-    sessions: activities.filter((a) => a.type === 'session').length,
-    dao: activities.filter((a) => a.type === 'dao').length,
-    pending: activities.filter((a) => a.status === 'pending').length,
+  const filtered = useMemo(() => {
+    return items.filter((item) => {
+      if (activeTab === 'alerts' && item.category !== 'alert') return false;
+      if (activeTab === 'deposits' && item.category !== 'deposit') return false;
+      if (activeTab === 'withdrawals' && item.category !== 'withdrawal') return false;
+      if (activeTab === 'defi' && !['swap', 'lending', 'bot', 'transfer'].includes(item.category)) return false;
+
+      if (statusFilter === 'pending' && item.status !== 'pending' && item.status !== 'confirmed') return false;
+      if (statusFilter === 'completed' && item.status !== 'completed') return false;
+      if (statusFilter === 'failed' && item.status !== 'failed') return false;
+
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        const hay = `${item.title} ${item.subtitle || ''} ${item.reference || ''} ${item.source}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, activeTab, statusFilter, searchTerm]);
+
+  const counts = useMemo(() => {
+    const pending = items.filter((i) => i.status === 'pending' || i.status === 'confirmed').length;
+    const alerts = items.filter((i) => i.category === 'alert').length;
+    const deposits = items.filter((i) => i.category === 'deposit').length;
+    const withdrawals = items.filter((i) => i.category === 'withdrawal').length;
+    return { pending, alerts, deposits, withdrawals };
+  }, [items]);
+
+  const exportCsv = () => {
+    const header = ['Timestamp', 'Category', 'Title', 'Amount', 'Currency', 'Status', 'Reference', 'Source'];
+    const rows = filtered.map((i) => [
+      i.timestamp.toISOString(),
+      i.category,
+      `"${i.title.replace(/"/g, '""')}"`,
+      i.amount ?? '',
+      i.currency ?? '',
+      i.status,
+      i.reference ?? '',
+      i.source,
+    ]);
+    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mtaa-activity-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
-  const totalVolume = activities
-    .filter((a) => a.type === 'transaction' && a.status === 'completed')
-    .reduce((sum, a) => sum + (a.amount || 0), 0);
+  const renderIcon = (item: ActivityItem) => {
+    if (item.category === 'alert') {
+      return item.severity === 'warning' || item.severity === 'critical' ? (
+        <AlertTriangle className="w-5 h-5 text-amber-400" />
+      ) : (
+        <Bell className="w-5 h-5 text-sky-400" />
+      );
+    }
+    if (item.category === 'deposit') return <ArrowDownLeft className="w-5 h-5 text-emerald-400" />;
+    if (item.category === 'withdrawal') return <ArrowUpRight className="w-5 h-5 text-rose-400" />;
+    if (item.category === 'swap') return <Shuffle className="w-5 h-5 text-orange-400" />;
+    if (item.category === 'bot') return <Bot className="w-5 h-5 text-purple-400" />;
+    return <Wallet className="w-5 h-5 text-slate-300" />;
+  };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-purple-50 py-8 px-4">
-      <div className="max-w-6xl mx-auto">
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white py-6 px-4 sm:px-6">
+      <div className="max-w-6xl mx-auto space-y-6">
         {/* Header */}
-        <div className="mb-8">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h1 className="text-4xl font-bold text-gray-900 mb-2">Activity</h1>
-              <p className="text-gray-600">Transactions, sessions, DAO governance, and account activity all in one place</p>
-            </div>
-            <div className="flex gap-2">
-              <Button variant="outline">
-                <Download className="w-4 h-4 mr-2" />
-                Export
-              </Button>
-              <Button variant="outline">
-                <Calendar className="w-4 h-4 mr-2" />
-                Date Range
-              </Button>
-            </div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold text-white">Activity &amp; Alerts</h1>
+            <p className="text-sm text-slate-400 mt-1">
+              Live deposits, withdrawals, swaps, lending actions, bots, and security alerts
+            </p>
           </div>
-
-          {/* Stats Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <Card className="p-6 bg-white/80 backdrop-blur-xl border border-white/20 hover:shadow-lg transition-shadow">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600 mb-1">Transactions</p>
-                  <p className="text-2xl font-bold text-blue-600">{stats.transactions}</p>
-                </div>
-                <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
-                  <CreditCard className="w-6 h-6 text-blue-600" />
-                </div>
-              </div>
-            </Card>
-
-            <Card className="p-6 bg-white/80 backdrop-blur-xl border border-white/20 hover:shadow-lg transition-shadow">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600 mb-1">Sessions</p>
-                  <p className="text-2xl font-bold text-purple-600">{stats.sessions}</p>
-                </div>
-                <div className="w-12 h-12 bg-purple-100 rounded-lg flex items-center justify-center">
-                  <LogIn className="w-6 h-6 text-purple-600" />
-                </div>
-              </div>
-            </Card>
-
-            <Card className="p-6 bg-white/80 backdrop-blur-xl border border-white/20 hover:shadow-lg transition-shadow">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600 mb-1">DAO Activities</p>
-                  <p className="text-2xl font-bold text-orange-600">{stats.dao}</p>
-                </div>
-                <div className="w-12 h-12 bg-orange-100 rounded-lg flex items-center justify-center">
-                  <Building2 className="w-6 h-6 text-orange-600" />
-                </div>
-              </div>
-            </Card>
-
-            <Card className="p-6 bg-white/80 backdrop-blur-xl border border-white/20 hover:shadow-lg transition-shadow">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-600 mb-1">Total Volume</p>
-                  <p className="text-2xl font-bold text-green-600">${totalVolume.toLocaleString()}</p>
-                </div>
-                <div className="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center">
-                  <TrendingUp className="w-6 h-6 text-green-600" />
-                </div>
-              </div>
-            </Card>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              className="border-slate-700 text-slate-200 hover:bg-slate-800"
+            >
+              <RefreshCw className={`w-4 h-4 mr-1.5 ${isFetching ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={exportCsv}
+              disabled={filtered.length === 0}
+              className="border-slate-700 text-slate-200 hover:bg-slate-800"
+            >
+              <Download className="w-4 h-4 mr-1.5" />
+              Export CSV
+            </Button>
           </div>
         </div>
 
-        {/* Filters and Search */}
-        <Card className="p-6 bg-white/80 backdrop-blur-xl border border-white/20 mb-6">
-          <div className="space-y-4">
-            {/* Search */}
-            <div className="flex items-center gap-2 bg-gray-100 rounded-lg px-4 py-2">
-              <Search className="w-5 h-5 text-gray-500" />
-              <input
-                type="text"
-                placeholder="Search activities..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="bg-transparent outline-none flex-1"
-              />
+        {/* Summary KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <Card className="bg-slate-900/90 border-slate-800 p-4">
+            <p className="text-xs text-slate-400">Active Alerts</p>
+            <p className="text-2xl font-bold text-amber-400 tabular-nums mt-1">{counts.alerts}</p>
+          </Card>
+          <Card className="bg-slate-900/90 border-slate-800 p-4">
+            <p className="text-xs text-slate-400">Deposits</p>
+            <p className="text-2xl font-bold text-emerald-400 tabular-nums mt-1">{counts.deposits}</p>
+          </Card>
+          <Card className="bg-slate-900/90 border-slate-800 p-4">
+            <p className="text-xs text-slate-400">Withdrawals</p>
+            <p className="text-2xl font-bold text-rose-400 tabular-nums mt-1">{counts.withdrawals}</p>
+          </Card>
+          <Card className="bg-slate-900/90 border-slate-800 p-4">
+            <p className="text-xs text-slate-400">Pending Items</p>
+            <p className="text-2xl font-bold text-sky-400 tabular-nums mt-1">{counts.pending}</p>
+          </Card>
+        </div>
+
+        {/* Search & Filters */}
+        <Card className="bg-slate-900/90 border-slate-800 p-4 space-y-4">
+          <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2">
+            <Search className="w-4 h-4 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search deposits, withdrawals, alerts, hashes..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="bg-transparent outline-none flex-1 text-sm text-white placeholder:text-slate-500"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'all', label: 'All Activity' },
+                  { id: 'alerts', label: 'Alerts' },
+                  { id: 'deposits', label: 'Deposits' },
+                  { id: 'withdrawals', label: 'Withdrawals' },
+                  { id: 'defi', label: 'Swaps, Lending & Bots' },
+                ] as const
+              ).map((tab) => (
+                <Button
+                  key={tab.id}
+                  size="sm"
+                  variant={activeTab === tab.id ? 'default' : 'outline'}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={
+                    activeTab === tab.id
+                      ? 'bg-orange-500 hover:bg-orange-600 text-white border-orange-500'
+                      : 'border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }
+                >
+                  {tab.label}
+                </Button>
+              ))}
             </div>
 
-            {/* Filter Controls */}
-            <div className="flex flex-wrap gap-3">
-              <div className="flex gap-2 flex-wrap">
-                <span className="text-sm font-medium text-gray-600 self-center">Activity Type:</span>
-                {(['all', 'transaction', 'session', 'dao', 'governance', 'reward', 'escrow'] as const).map((type) => (
-                  <Button
-                    key={type}
-                    variant={filterType === type ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => setFilterType(type)}
-                  >
-                    {type === 'all' ? 'All' : type.charAt(0).toUpperCase() + type.slice(1)}
-                  </Button>
-                ))}
-              </div>
-
-              <div className="flex gap-2 w-full md:w-auto">
-                <span className="text-sm font-medium text-gray-600 self-center">Status:</span>
-                {(['all', 'completed', 'pending', 'failed'] as const).map((status) => (
-                  <Button
-                    key={status}
-                    variant={filterStatus === status ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => setFilterStatus(status)}
-                  >
-                    {status.charAt(0).toUpperCase() + status.slice(1)}
-                  </Button>
-                ))}
-              </div>
+            <div className="flex flex-wrap gap-2">
+              {(['all', 'pending', 'completed', 'failed'] as const).map((st) => (
+                <Button
+                  key={st}
+                  size="sm"
+                  variant={statusFilter === st ? 'default' : 'outline'}
+                  onClick={() => setStatusFilter(st)}
+                  className={
+                    statusFilter === st
+                      ? 'bg-slate-700 text-white border-slate-600'
+                      : 'border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }
+                >
+                  {st === 'completed' ? 'Settled' : st.charAt(0).toUpperCase() + st.slice(1)}
+                </Button>
+              ))}
             </div>
           </div>
         </Card>
 
-        {/* Activities List */}
-        <Card className="bg-white/80 backdrop-blur-xl border border-white/20 overflow-hidden">
-          <Tabs defaultValue="list" className="w-full">
-            <TabsList className="w-full rounded-none border-b border-gray-200 bg-gray-50/50">
-              <TabsTrigger value="list">List View</TabsTrigger>
-              <TabsTrigger value="timeline">Timeline</TabsTrigger>
-            </TabsList>
+        {/* Feed States: Loading, Error, Empty, List */}
+        {error && (
+          <ErrorState
+            title="Could not load activity feed"
+            message={error instanceof Error ? error.message : 'Unable to fetch activity'}
+            onRetry={() => void refetch()}
+          />
+        )}
 
-            <TabsContent value="list" className="p-6 m-0">
-              {filteredActivities.length > 0 ? (
-                <div className="space-y-4">
-                  {filteredActivities.map((activity) => (
-                    <div
-                      key={activity.id}
-                      className="flex items-center justify-between p-4 border border-gray-100 rounded-lg hover:bg-gray-50/50 transition-colors"
-                    >
-                      <div className="flex items-center gap-4">
-                        <div className={`w-12 h-12 ${getActivityTypeColor(activity.type)} rounded-lg flex items-center justify-center`}>
-                          {getActivityIcon(activity.type, activity.category)}
-                        </div>
-                        <div className="flex-1">
-                          <p className="font-medium text-gray-900">{activity.description}</p>
-                          {activity.details && <p className="text-xs text-gray-500">{activity.details}</p>}
-                          {activity.metadata?.location && (
-                            <p className="text-xs text-gray-500">{activity.metadata.location}</p>
-                          )}
-                          <p className="text-xs text-gray-500">{formatDate(activity.date)}</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-4">
-                        <div className="text-right">
-                          {activity.amount && (
-                            <p className={`font-semibold text-sm`}>
-                              ${activity.amount.toLocaleString()}
-                            </p>
-                          )}
-                          {activity.currency && (
-                            <p className="text-xs text-gray-500">{activity.currency}</p>
-                          )}
-                          <Badge variant="outline" className="text-xs mt-1">
-                            {activity.type}
-                          </Badge>
-                        </div>
-                        {getStatusBadge(activity.status)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-center py-12">
-                  <Wallet className="w-12 h-12 text-gray-300 mx-auto mb-4" />
-                  <p className="text-gray-500">No activities match your filters</p>
-                </div>
-              )}
-            </TabsContent>
-
-            <TabsContent value="timeline" className="p-6 m-0">
-              <div className="relative">
-                {filteredActivities.map((activity, index) => (
-                  <div key={activity.id} className="flex gap-4">
-                    <div className="flex flex-col items-center">
-                      <div className={`w-10 h-10 ${getActivityTypeColor(activity.type)} rounded-full flex items-center justify-center`}>
-                        {getActivityIcon(activity.type, activity.category)}
-                      </div>
-                      {index < filteredActivities.length - 1 && (
-                        <div className="w-1 h-12 bg-gray-200 mt-2" />
-                      )}
-                    </div>
-                    <div className="pb-8 flex-1">
-                      <div className="flex items-start justify-between">
-                        <div className="flex-1">
-                          <p className="font-medium text-gray-900">{activity.description}</p>
-                          {activity.details && <p className="text-sm text-gray-600 mt-1">{activity.details}</p>}
-                          <p className="text-xs text-gray-500 mt-1">{formatDate(activity.date)}</p>
-                        </div>
-                        <div className="text-right ml-4">
-                          {activity.amount && (
-                            <p className="font-semibold text-sm">
-                              ${activity.amount.toLocaleString()}
-                            </p>
-                          )}
-                          <div className="mt-2 flex gap-2 justify-end">
-                            <Badge variant="outline" className="text-xs">
-                              {activity.type}
-                            </Badge>
-                            {getStatusBadge(activity.status)}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+        {isLoading ? (
+          <div className="space-y-3">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="h-20 rounded-xl bg-slate-900/70 border border-slate-800 animate-pulse" />
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title="No activity yet"
+            description="Your real deposits, withdrawals, swaps, lending actions, and security alerts will appear here."
+            actionLabel="Go to Wallet"
+            onAction={() => navigate('/wallet')}
+          />
+        ) : (
+          <Card className="bg-slate-900/90 border-slate-800 divide-y divide-slate-800 overflow-hidden">
+            {filtered.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSelectedItem(item)}
+                className="w-full text-left p-4 hover:bg-slate-800/60 transition-colors flex items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="h-10 w-10 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center shrink-0">
+                    {renderIcon(item)}
                   </div>
-                ))}
-              </div>
-            </TabsContent>
-          </Tabs>
-        </Card>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-semibold text-white truncate">{item.title}</p>
+                      <Badge variant="outline" className="border-slate-700 text-slate-400 text-[10px]">
+                        {item.source}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      {item.subtitle || item.category} • {formatRelativeTime(item.timestamp)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  {typeof item.amount === 'number' && item.amount > 0 && (
+                    <Money
+                      amount={item.amount}
+                      currency={item.currency || 'CELO'}
+                      direction={item.direction}
+                      size="sm"
+                    />
+                  )}
+                  <StatusBadge status={item.status} />
+                </div>
+              </button>
+            ))}
+          </Card>
+        )}
       </div>
+
+      {/* Receipt & Timeline Detail Modal */}
+      <Dialog open={!!selectedItem} onOpenChange={(open) => !open && setSelectedItem(null)}>
+        <DialogContent className="bg-slate-900 border-slate-800 text-white sm:max-w-md">
+          {selectedItem && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                  {selectedItem.title}
+                </DialogTitle>
+                <DialogDescription className="text-slate-400">
+                  {selectedItem.source} • {selectedItem.timestamp.toLocaleString()}
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-4">
+                {typeof selectedItem.amount === 'number' && selectedItem.amount > 0 && (
+                  <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 flex items-center justify-between">
+                    <span className="text-xs text-slate-400">Amount</span>
+                    <Money
+                      amount={selectedItem.amount}
+                      currency={selectedItem.currency || 'CELO'}
+                      direction={selectedItem.direction}
+                      size="lg"
+                    />
+                  </div>
+                )}
+
+                <TransferTimeline
+                  currentStep={
+                    selectedItem.status === 'completed'
+                      ? 3
+                      : selectedItem.status === 'confirmed'
+                      ? 2
+                      : selectedItem.status === 'pending'
+                      ? 1
+                      : 0
+                  }
+                />
+
+                {selectedItem.reference && (
+                  <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-slate-400">Reference / Tx Hash</p>
+                      <p className="font-mono text-xs text-slate-200 truncate">{selectedItem.reference}</p>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => navigator.clipboard?.writeText(selectedItem.reference || '')}
+                      className="text-slate-300 hover:text-white"
+                    >
+                      <Copy className="w-4 h-4" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

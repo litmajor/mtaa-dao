@@ -43,7 +43,6 @@ export class GatewayAgent {
     this.cacheManager = new CacheManager({
       enabled: true,
       maxItems: 10000,
-      maxMemoryMb: 512,
       keyPrefix: "gateway:",
       defaultTtl: 300,
     });

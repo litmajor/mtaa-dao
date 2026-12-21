@@ -2,6 +2,8 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNotifications, useNotificationData } from '../hooks/useNotifications';
+import { useAuth } from '@/contexts/auth-context';
+import { authClient } from '@/utils/authClient';
 import { Bell, X, Check, CheckCircle, Trash2, Settings, Search, FileText, DollarSign, Users, ArrowDown, ArrowUp, CheckCheck, Clipboard as ClipboardIcon } from 'lucide-react';
 import { buildNotificationEndpoint } from '../lib/notificationEndpoints';
 import { Button } from './ui/button';
@@ -38,32 +40,33 @@ export default function NotificationCenter({ trigger }: NotificationCenterProps)
   const [filter, setFilter] = useState<'all' | 'unread' | 'high'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const queryClient = useQueryClient();
+  const { isAuthenticated } = useAuth();
   
   // Initialize real-time notifications
   const { isConnected, requestNotificationPermission } = useNotifications();
   
   // Request notification permission on mount
   useEffect(() => {
-    requestNotificationPermission();
-  }, [requestNotificationPermission]);
+    if (isAuthenticated) requestNotificationPermission();
+  }, [isAuthenticated, requestNotificationPermission]);
 
-  const { data: notificationsData, isLoading } = useNotificationData(filter);
+  const { data: notificationsData, isLoading } = useNotificationData(filter, isConnected);
 
   // Search notifications
   const { data: searchResults } = useQuery({
     queryKey: ['notifications', 'search', searchTerm],
     queryFn: async () => {
       if (!searchTerm.trim()) return null;
-      const response = await fetch(`${buildNotificationEndpoint('/search')}?q=${encodeURIComponent(searchTerm)}`);
+      const response = await authClient.fetch(`${buildNotificationEndpoint('/search')}?q=${encodeURIComponent(searchTerm)}`);
       if (!response.ok) throw new Error('Failed to search notifications');
       return response.json();
     },
-    enabled: searchTerm.length > 2,
+    enabled: isAuthenticated && searchTerm.length > 2,
   });
 
   const markAsReadMutation = useMutation({
     mutationFn: async (notificationId: string) => {
-      const response = await fetch(buildNotificationEndpoint(`/${notificationId}/read`), {
+      const response = await authClient.fetch(buildNotificationEndpoint(`/${notificationId}/read`), {
         method: 'PATCH',
       });
       if (!response.ok) throw new Error('Failed to mark as read');
@@ -76,7 +79,7 @@ export default function NotificationCenter({ trigger }: NotificationCenterProps)
 
   const markAllAsReadMutation = useMutation({
     mutationFn: async () => {
-      const response = await fetch(buildNotificationEndpoint('/mark-all-read'), {
+      const response = await authClient.fetch(buildNotificationEndpoint('/mark-all-read'), {
         method: 'PATCH',
       });
       if (!response.ok) throw new Error('Failed to mark all as read');
@@ -89,7 +92,7 @@ export default function NotificationCenter({ trigger }: NotificationCenterProps)
 
   const deleteNotificationMutation = useMutation({
     mutationFn: async (notificationId: string) => {
-      const response = await fetch(buildNotificationEndpoint(`/${notificationId}`), {
+      const response = await authClient.fetch(buildNotificationEndpoint(`/${notificationId}`), {
         method: 'DELETE',
       });
       if (!response.ok) throw new Error('Failed to delete notification');

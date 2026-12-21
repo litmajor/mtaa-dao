@@ -71,33 +71,49 @@ const DeFiDEXAnalytics: React.FC = () => {
   const [searchToken, setSearchToken] = useState<string>('');
 
   // Fetch available DEXes
-  const { data: dexList } = useQuery({
+  const { data: dexList = [] } = useQuery<DEXInfo[]>({
     queryKey: ['dex-list'],
     queryFn: async () => {
-      return await apiGet<DEXInfo[]>('/api/v1/yuki/dex/supported');
+      const raw = await apiGet<any>('/api/v1/yuki/dex/supported');
+      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.allDexes)) return raw.allDexes;
+      if (Array.isArray(raw?.data?.allDexes)) return raw.data.allDexes;
+      return [];
     },
   });
 
   // Fetch liquidity pools for selected chain
-  const { data: pools, isLoading: poolsLoading } = useQuery({
+  const { data: poolsRaw = [], isLoading: poolsLoading } = useQuery<LiquidityPool[]>({
     queryKey: ['dex-pools', selectedChain, selectedDEX],
     queryFn: async () => {
       const params = new URLSearchParams({
         chain: selectedChain,
         ...(selectedDEX !== 'all' && { dex: selectedDEX }),
       });
-      return await apiGet<LiquidityPool[]>(`/api/v1/yuki/dex/pools?${params}`);
+      const raw = await apiGet<any>(`/api/v1/yuki/dex/pools?${params}`);
+      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.pools)) return raw.pools;
+      if (Array.isArray(raw?.data?.pools)) return raw.data.pools;
+      if (Array.isArray(raw?.data)) return raw.data;
+      return [];
     },
   });
+  const pools = Array.isArray(poolsRaw) ? poolsRaw : [];
 
   // Fetch swap opportunities
-  const { data: opportunities } = useQuery({
+  const { data: opportunitiesRaw = [] } = useQuery<SwapOpportunity[]>({
     queryKey: ['swap-opportunities', selectedChain],
     queryFn: async () => {
-      return await apiGet<SwapOpportunity[]>(`/api/v1/yuki/dex/opportunities?chain=${selectedChain}`);
+      const raw = await apiGet<any>(`/api/v1/yuki/dex/opportunities?chain=${selectedChain}`);
+      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.opportunities)) return raw.opportunities;
+      if (Array.isArray(raw?.data?.opportunities)) return raw.data.opportunities;
+      if (Array.isArray(raw?.data)) return raw.data;
+      return [];
     },
     staleTime: 60 * 1000, // 1 minute - opportunities change frequently
   });
+  const opportunities = Array.isArray(opportunitiesRaw) ? opportunitiesRaw : [];
 
   // Calculate chain TVL
   const totalTVL = pools?.reduce((sum, pool) => sum + (pool.liquidity || 0), 0) || 0;

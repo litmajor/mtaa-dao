@@ -12,7 +12,7 @@ import {
   MISS_LIMIT, StandingError, applySkips, assertElderEligible, assertNotRestricted, recordMiss, restoreStanding,
 } from '../services/memberStandingService';
 import { signerHealth } from '../services/treasurySignerChangeService';
-import { syncLiveRotation, planRotation, ROTATION_CONFIRMATIONS, type ModuleEvent, type RotationChain } from '../services/liveRotationService';
+import { syncLiveRotation, planRotation, moduleAddress, ROTATION_CONFIRMATIONS, type ModuleEvent, type RotationChain } from '../services/liveRotationService';
 import { seedDao, seedUser, wallet } from './helpers/treasuryTestKit';
 
 const cs = (a: string) => ethers.getAddress(a);
@@ -22,6 +22,24 @@ let n = 0;
 // unique per run: the event table is keyed on (tx hash, log index) and the test database persists
 const RUN = ethers.hexlify(ethers.randomBytes(16)).slice(2);
 const tx = () => '0x' + RUN + (++n).toString(16).padStart(32, '0');
+
+describe('rotation module address configuration', () => {
+  test('uses the canonical rotation address when the Chama-specific alias is unset', () => {
+    const previousChamaAddress = process.env.CHAMA_ROTATION_MODULE_ADDRESS;
+    const previousRotationAddress = process.env.ROTATION_MODULE_ADDRESS;
+    delete process.env.CHAMA_ROTATION_MODULE_ADDRESS;
+    process.env.ROTATION_MODULE_ADDRESS = MODULE;
+
+    try {
+      expect(moduleAddress()).toBe(MODULE);
+    } finally {
+      if (previousChamaAddress === undefined) delete process.env.CHAMA_ROTATION_MODULE_ADDRESS;
+      else process.env.CHAMA_ROTATION_MODULE_ADDRESS = previousChamaAddress;
+      if (previousRotationAddress === undefined) delete process.env.ROTATION_MODULE_ADDRESS;
+      else process.env.ROTATION_MODULE_ADDRESS = previousRotationAddress;
+    }
+  });
+});
 
 async function memberWithRole(daoId: string, role: 'elder' | 'member') {
   const address = cs(wallet());

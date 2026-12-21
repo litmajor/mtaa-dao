@@ -15,7 +15,20 @@ import {
   ServiceDiscoveryError,
 } from '../types';
 import type { ServiceInstance,ServiceRegistry,OperationalFrameworkConfig} from '../types';
+import type { MappedRoute } from '../../../middleware/dynamic-route-mapper';
 import { logger } from '../../../utils/logger';
+
+const DASHBOARD_PERSONAS = new Set(['okedi', 'yuki', 'amara']);
+const AMARA_DASHBOARD_DOMAINS = new Set([
+  'portfolio',
+  'positions',
+  'exposures',
+  'risks',
+  'yields',
+  'summary',
+  'vaults-pools',
+  'forecast',
+]);
 
 export function createServiceId(
   service: Pick<ServiceInstance, 'name' | 'type' | 'host' | 'port'>
@@ -36,7 +49,9 @@ export class SystemDiscovery extends EventEmitter {
   private healthCheckInterval: NodeJS.Timeout | null = null;
   private config: OperationalFrameworkConfig;
   private isRunning: boolean = false;
+  private initialDiscoveryComplete = false;
   private discoveredServices: Map<string, ServiceInstance> = new Map();
+  private applicationRoutesByService = new Map<string, MappedRoute[]>();
   
   // Metrics for diagnostics
   private metrics = {
@@ -60,7 +75,7 @@ export class SystemDiscovery extends EventEmitter {
    * Start the discovery and health monitoring process
    * Runs discovery once on startup, then schedules periodic health checks
    */
-  async start(): Promise<void> {
+  async start(options: { waitForInitialDiscovery?: boolean } = {}): Promise<void> {
     if (this.isRunning) {
       console.warn('[SystemDiscovery] Already running, skipping start');
       return;
@@ -70,8 +85,26 @@ export class SystemDiscovery extends EventEmitter {
     console.log('[SystemDiscovery] Starting system discovery and monitoring...');
 
     try {
-      // Initial full discovery
-      await this.discoverAll();
+      const initialDiscovery = this.discoverAll();
+      if (options.waitForInitialDiscovery === false) {
+        void initialDiscovery
+          .then(() => {
+            this.emit('discovery:completed', {
+              timestamp: new Date(),
+              servicesDiscovered: this.discoveredServices.size,
+            });
+          })
+          .catch((error) => {
+            const err = new ServiceDiscoveryError(
+              `Initial discovery failed: ${error instanceof Error ? error.message : String(error)}`,
+              { originalError: error }
+            );
+            this.emit('discovery:error', err);
+            logger.error('Initial system discovery failed', err);
+          });
+      } else {
+        await initialDiscovery;
+      }
 
       // Schedule continuous health checks
       this.healthCheckInterval = setInterval(
@@ -85,7 +118,11 @@ export class SystemDiscovery extends EventEmitter {
         servicesDiscovered: this.discoveredServices.size,
       });
 
-      console.log(`[SystemDiscovery] Initialized with ${this.discoveredServices.size} services`);
+      if (options.waitForInitialDiscovery === false) {
+        console.log('[SystemDiscovery] Monitoring initialized; initial discovery is running in the background');
+      } else {
+        console.log(`[SystemDiscovery] Initialized with ${this.discoveredServices.size} services`);
+      }
     } catch (error) {
       this.isRunning = false;
       const err = new ServiceDiscoveryError(
@@ -152,14 +189,23 @@ export class SystemDiscovery extends EventEmitter {
     const results = await Promise.all(discoveryPromises);
     const discovered = results.filter((s) => s !== null) as ServiceInstance[];
 
+    const applicationServices = [...this.discoveredServices.values()].filter(
+      (service) => service.type === ServiceType.APPLICATION_COMPONENT
+    );
     this.discoveredServices.clear();
     discovered.forEach((service) => {
+      this.discoveredServices.set(service.id, service);
+    });
+    const apiServer = discovered.find((service) => service.type === ServiceType.API_SERVER);
+    applicationServices.forEach((service) => {
+      service.dependencies = apiServer ? [apiServer.id] : [];
       this.discoveredServices.set(service.id, service);
     });
 
     this.registry.services = this.discoveredServices;
     this.registry.lastUpdated = new Date();
     this.metrics.lastDiscoveryTime = Date.now() - startTime;
+    this.initialDiscoveryComplete = true;
 
     console.log(
       `[SystemDiscovery] Discovery complete: ${discovered.length} services in ${this.metrics.lastDiscoveryTime}ms`
@@ -208,6 +254,11 @@ export class SystemDiscovery extends EventEmitter {
     const startTime = Date.now();
 
     try {
+      if (service.type === ServiceType.APPLICATION_COMPONENT) {
+        this.checkApplicationServiceHealth(service);
+        return;
+      }
+
       if (service.type === ServiceType.DATABASE) {
         await this.checkDatabaseHealth(service, startTime);
         return;
@@ -349,19 +400,31 @@ export class SystemDiscovery extends EventEmitter {
   private markHealthCheckResult(
     service: ServiceInstance,
     status: ServiceHealthStatus,
-    responseTime: number
+    responseTime?: number
   ): void {
     const previousStatus = service.healthStatus;
     service.healthStatus = status;
     service.lastHealthCheck = new Date();
     service.lastModifiedAt = new Date();
-    service.responseTimes ??= [];
-    service.responseTimes.push(responseTime);
-    if (service.responseTimes.length > 10) service.responseTimes.shift();
+    if (responseTime !== undefined && Number.isFinite(responseTime)) {
+      service.responseTimes ??= [];
+      service.responseTimes.push(responseTime);
+      if (service.responseTimes.length > 10) service.responseTimes.shift();
+    }
     if (status === ServiceHealthStatus.HEALTHY && service.metadata) {
       const metadata = { ...service.metadata };
       delete metadata.healthCheckError;
       service.metadata = metadata;
+    }
+
+    if (previousStatus !== status) {
+      this.emit('service:health_changed', {
+        service: service.id,
+        name: service.name,
+        previousStatus,
+        status,
+        timestamp: new Date(),
+      });
     }
 
     if (status === ServiceHealthStatus.HEALTHY) {
@@ -374,6 +437,171 @@ export class SystemDiscovery extends EventEmitter {
         timestamp: new Date(),
       });
     }
+  }
+
+  /**
+   * Register in-process API components from the complete Express route inventory.
+   */
+  registerApplicationRoutes(routes: MappedRoute[]): void {
+    const groupedRoutes = new Map<string, { prefix: string; area: string; routes: MappedRoute[] }>();
+
+    for (const route of routes) {
+      const segments = route.path.split('?')[0].split('/').filter(Boolean);
+      if (segments[0]?.toLowerCase() !== 'api') continue;
+
+      const version = /^v\d+$/i.test(segments[1] || '') ? segments[1] : undefined;
+      const areaIndex = version ? 2 : 1;
+      const rootArea = (segments[areaIndex] || version || 'core').toLowerCase();
+      const nextSegment = segments[areaIndex + 1];
+      const child = nextSegment?.toLowerCase();
+      let area = rootArea;
+      let domainSegmentCount = areaIndex + 1;
+
+      if (rootArea === 'yuki' && child && !child.startsWith(':')) {
+        area = `${rootArea}-${child}`;
+        domainSegmentCount = areaIndex + 2;
+      } else if (rootArea === 'dashboard' && child) {
+        if (DASHBOARD_PERSONAS.has(child)) {
+          area = `${child}-dashboard`;
+          domainSegmentCount = areaIndex + 2;
+        } else if (!version && AMARA_DASHBOARD_DOMAINS.has(child)) {
+          area = `amara-${child}`;
+          domainSegmentCount = areaIndex + 2;
+        }
+      }
+
+      const prefixSegments = segments.slice(0, Math.min(domainSegmentCount, segments.length));
+      const prefix = `/${prefixSegments.join('/')}`;
+      const key = `${prefix.toLowerCase()}:${area}`;
+      const group = groupedRoutes.get(key) ?? { prefix, area, routes: [] };
+      group.routes.push(route);
+      groupedRoutes.set(key, group);
+    }
+
+    const apiServer = [...this.discoveredServices.values()].find(
+      (service) => service.type === ServiceType.API_SERVER
+    );
+    const registeredIds = new Set<string>();
+    let changed = false;
+
+    for (const { prefix, area, routes: groupRoutes } of groupedRoutes.values()) {
+      const words = area.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').split(/\s+/);
+      const areaName = words
+        .filter(Boolean)
+        .map((word) => `${word[0].toUpperCase()}${word.slice(1)}`)
+        .join(' ');
+      const identity = {
+        name: `${areaName} Application Service`,
+        type: ServiceType.APPLICATION_COMPONENT,
+        host: 'in-process',
+        port: 0,
+      };
+      const id = createServiceId(identity);
+      registeredIds.add(id);
+
+      const metadata = {
+        source: 'express-route-registry',
+        registrationState: 'registered',
+        domain: area.replace(/-/g, '/'),
+        routePrefix: prefix,
+        routeCount: groupRoutes.length,
+        protectedRouteCount: groupRoutes.filter((route) => route.protected).length,
+        methods: [...new Set(groupRoutes.map((route) => route.method))].sort(),
+        routePaths: groupRoutes.map((route) => `${route.method} ${route.path}`).sort(),
+      };
+      const now = new Date();
+      const existing = this.discoveredServices.get(id);
+
+      if (existing) {
+        const previousMetadata = existing.metadata ?? {};
+        const routeMetadataChanged =
+          previousMetadata.routePrefix !== metadata.routePrefix ||
+          previousMetadata.routeCount !== metadata.routeCount ||
+          previousMetadata.protectedRouteCount !== metadata.protectedRouteCount ||
+          JSON.stringify(previousMetadata.methods) !== JSON.stringify(metadata.methods) ||
+          JSON.stringify(previousMetadata.routePaths) !== JSON.stringify(metadata.routePaths);
+        if (routeMetadataChanged) {
+          existing.metadata = { ...previousMetadata, ...metadata };
+          existing.dependencies = apiServer ? [apiServer.id] : [];
+          existing.lastModifiedAt = now;
+          changed = true;
+          this.emit('service:updated', { service: existing, timestamp: now });
+        }
+      } else {
+        const service: ServiceInstance = {
+          ...identity,
+          id,
+          protocol: 'http',
+          healthStatus: ServiceHealthStatus.UNKNOWN,
+          trustLevel: TrustLevel.TRUSTED,
+          privilegeLevel: PrivilegeLevel.SERVICE,
+          canAccess: [],
+          canBeAccessedBy: [],
+          dependencies: apiServer ? [apiServer.id] : [],
+          criticalityLevel: 'medium',
+          createdAt: now,
+          discoveredAt: now,
+          lastModifiedAt: now,
+          metadata,
+        };
+        this.discoveredServices.set(id, service);
+        changed = true;
+        this.emit('service:discovered', service);
+      }
+
+      this.applicationRoutesByService.set(id, groupRoutes);
+    }
+
+    for (const [id] of this.applicationRoutesByService) {
+      if (registeredIds.has(id)) continue;
+      this.applicationRoutesByService.delete(id);
+      const removedService = this.discoveredServices.get(id);
+      if (removedService) {
+        this.discoveredServices.delete(id);
+        changed = true;
+        this.emit('service:removed', { service: removedService, timestamp: new Date() });
+      }
+    }
+
+    if (changed) {
+      this.registry.services = this.discoveredServices;
+      this.registry.lastUpdated = new Date();
+      this.emit('application-services:registered', {
+        timestamp: this.registry.lastUpdated,
+        serviceCount: registeredIds.size,
+      });
+    }
+  }
+
+  private checkApplicationServiceHealth(service: ServiceInstance): void {
+    const routes = this.applicationRoutesByService.get(service.id) ?? [];
+    const observedRoutes = routes.filter(
+      (route) => route.accessLog.lastAccessed && route.accessLog.lastStatusCode !== undefined
+    );
+    const latestRoute = observedRoutes.reduce<MappedRoute | undefined>(
+      (latest, route) =>
+        !latest || route.accessLog.lastAccessed!.getTime() > latest.accessLog.lastAccessed!.getTime()
+          ? route
+          : latest,
+      undefined
+    );
+    const latestStatus = latestRoute?.accessLog.lastStatusCode;
+    const status = latestStatus === undefined
+      ? ServiceHealthStatus.UNKNOWN
+      : latestStatus >= 500
+        ? ServiceHealthStatus.DEGRADED
+        : ServiceHealthStatus.HEALTHY;
+
+    service.metadata = {
+      ...service.metadata,
+      requestCount: routes.reduce((total, route) => total + route.accessLog.totalRequests, 0),
+      lastRequestAt: latestRoute?.accessLog.lastAccessed?.toISOString(),
+      lastStatusCode: latestStatus,
+      lastError: latestStatus !== undefined && latestStatus >= 500
+        ? latestRoute?.accessLog.lastError
+        : undefined,
+    };
+    this.markHealthCheckResult(service, status);
   }
 
   /**
@@ -517,6 +745,10 @@ export class SystemDiscovery extends EventEmitter {
    */
   isDiscoveryRunning(): boolean {
     return this.isRunning;
+  }
+
+  hasCompletedInitialDiscovery(): boolean {
+    return this.initialDiscoveryComplete;
   }
 }
 

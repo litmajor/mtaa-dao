@@ -44,6 +44,7 @@ import { wallets, walletSecuritySettings, multisigWallets, multisigSigners } fro
 import { eq, and, inArray } from 'drizzle-orm';
 import { logConsolidatedAuditEvent, AuditEventType } from '../services/auditConsolidated';
 import { strategyDashboardService } from '../services/strategyDashboardService';
+import { serverWalletExecutionGate } from '../middleware/serverWalletExecution';
 
 export type BridgeChainName = SupportedChain;
 
@@ -303,7 +304,7 @@ router.post(
  * ⚠️ RATE LIMITED: 20 swaps/minute per user
  * ⚠️ SECURITY: Validates amount (no negative, no overflow)
  */
-router.post('/execute/swap', [authenticateToken, yukiSwapLimiter], async (req: Request, res: Response) => {
+router.post('/execute/swap', [authenticateToken, serverWalletExecutionGate, yukiSwapLimiter], async (req: Request, res: Response) => {
   try {
     const { fromToken, toToken, amount, minOutput } = req.body as {
       fromToken: string;
@@ -422,7 +423,7 @@ router.post('/execute/bridge/preview', [authenticateToken], async (req: Request,
  *   - Validates recipient address format
  *   - Requires proper chain validation
  */
-router.post('/execute/bridge', [authenticateToken, yukiBridgeLimiter], async (req: Request, res: Response) => {
+router.post('/execute/bridge', [authenticateToken, serverWalletExecutionGate, yukiBridgeLimiter], async (req: Request, res: Response) => {
   try {
     const { token, amount, fromChain, toChain, recipient, attestations } = req.body as {
       token: string;
@@ -910,7 +911,7 @@ async function logBridgeTransferAudit(transferRecord: BridgeTransferAuditRecord)
  * POST /api/yuki/execute/move
  * Move assets between user's accounts (internal transfer)
  */
-router.post('/execute/move', [authenticateToken], async (req: Request, res: Response) => {
+router.post('/execute/move', [authenticateToken, serverWalletExecutionGate], async (req: Request, res: Response) => {
   try {
     const { fromAccount, toAccount, amount, currency } = req.body;
     const userId = req.user?.id;
@@ -950,7 +951,7 @@ router.post('/execute/move', [authenticateToken], async (req: Request, res: Resp
  * ⚠️ RATE LIMITED: 5 flash loans/minute per user
  * ⚠️ SECURITY: Validates amount and operations
  */
-router.post('/execute/flash-loan', [authenticateToken, yukiFlashLoanLimiter], async (req: Request, res: Response) => {
+router.post('/execute/flash-loan', [authenticateToken, serverWalletExecutionGate, yukiFlashLoanLimiter], async (req: Request, res: Response) => {
   try {
     const { token, amount, operations } = req.body;
     const userId = req.user?.id;

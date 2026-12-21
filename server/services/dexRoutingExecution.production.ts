@@ -164,23 +164,7 @@ class ProductionDexRouting {
    * Initialize production wallet (from STRATEGY_EXECUTOR_PRIVATE_KEY env)
    */
   initializeWallet(chain: string, privateKey?: string): void {
-    const key = privateKey || process.env.STRATEGY_EXECUTOR_PRIVATE_KEY;
-    if (!key) {
-      logger.warn('[DexRouting] No private key for transaction execution');
-      return;
-    }
-
-    try {
-      const w = createWalletIfValid(key);
-      if (w) {
-        this.wallet = w;
-        logger.info(`[DexRouting] ✅ Initialized executor wallet: ${this.wallet.address}`);
-      } else {
-        logger.warn('[DexRouting] No valid private key provided; executor wallet not initialized');
-      }
-    } catch (error) {
-      logger.error('[DexRouting] Failed to initialize wallet:', error);
-    }
+    logger.warn('[DexRouting] Platform-wallet initialization is disabled. Use non-custodial signing.');
   }
 
   /**

@@ -94,7 +94,7 @@ export interface RotationChain {
 }
 
 export function moduleAddress(): string {
-  const a = process.env.CHAMA_ROTATION_MODULE_ADDRESS;
+  const a = process.env.CHAMA_ROTATION_MODULE_ADDRESS || process.env.ROTATION_MODULE_ADDRESS;
   if (!a || !ethers.isAddress(a)) throw new LiveRotationError(503, 'The rotation module is not configured.', 'MODULE_NOT_CONFIGURED');
   return ethers.getAddress(a);
 }

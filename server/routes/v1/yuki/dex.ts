@@ -11,6 +11,8 @@
 import crypto from 'crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
+import { ethers } from 'ethers';
+import { pool } from '../../../db';
 import { isAuthenticated, requireAdmin, getAuthenticatedUserId } from '../../../auth';
 import { dexService } from '../../../services/dexRoutingService';
 import { computeIntentDigest } from '../../../services/execution/executionIntent';
@@ -24,7 +26,6 @@ import { solanaDexService } from '../../../services/solanaDexService';
 
 const dexFinancialOps = new FinancialOperationService();
 import { rateLimit } from 'express-rate-limit';
-import { isAuthenticated } from '../../../auth';
 import { requireRole } from '../../../middleware/rbac';
 import {
   getDexHealth,
@@ -38,6 +39,7 @@ import {
 } from '../../../api/dex-screener';
 import { logger } from '../../../utils/logger';
 import { priceOracle } from '../../../services/priceOracle';
+import { dexscreenerClient } from '../../../services/dexscreenerClient';
 
 const router = express.Router();
 
@@ -387,6 +389,87 @@ router.post('/swap/confirm', isAuthenticated, swapLimiter, async (req: Request, 
       return res.status(401).json({ success: false, error: 'Authentication required' });
     }
     const data = confirmDexSwapSchema.parse(req.body);
+
+    const opResult = await pool.query(
+      `SELECT fo.id, fo.destination_domain, fo.status, fo.external_reference, fo.asset, fo.amount
+       FROM financial_operations fo
+       WHERE fo.id = $1
+       LIMIT 1`,
+      [data.financialOperationId]
+    );
+    if (opResult.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Financial operation not found' });
+    }
+    const operation = opResult.rows[0];
+    if (operation.destination_domain !== 'dex_swap') {
+      return res.status(400).json({ success: false, error: 'Operation is not a DEX swap' });
+    }
+    if (!['authorized', 'settlement_pending'].includes(operation.status)) {
+      return res.status(409).json({ success: false, error: 'Operation cannot accept settlement evidence' });
+    }
+
+    const eventResult = await pool.query(
+      `SELECT actor, details
+       FROM financial_operation_events
+       WHERE operation_id = $1
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [data.financialOperationId]
+    );
+    const event = eventResult.rows[0];
+    if (!event || event.actor !== userId) {
+      return res.status(403).json({ success: false, error: 'Financial operation belongs to another user' });
+    }
+
+    const intentParams = event.details?.intentParams;
+    const intentScope = event.details?.intentScope;
+    if (!intentParams || !intentScope?.address || !intentScope?.chainId) {
+      return res.status(409).json({ success: false, error: 'Operation intent evidence is incomplete' });
+    }
+
+    const rpcMap: Record<number, string | undefined> = {
+      42220: process.env.CELO_RPC_URL || 'https://forno.celo.org',
+      1: process.env.ETHEREUM_RPC_URL,
+      137: process.env.POLYGON_RPC_URL,
+      42161: process.env.ARBITRUM_RPC_URL,
+      10: process.env.OPTIMISM_RPC_URL,
+      56: process.env.BSC_RPC_URL,
+    };
+    const chainId = Number(intentScope.chainId);
+    const rpc = rpcMap[chainId];
+    if (!rpc) {
+      return res.status(400).json({ success: false, error: `No RPC configured for chainId ${chainId}` });
+    }
+
+    const provider = new ethers.JsonRpcProvider(rpc);
+    const receipt = await provider.getTransactionReceipt(data.txHash);
+    if (!receipt) {
+      return res.status(409).json({ success: false, error: 'Transaction receipt not available yet' });
+    }
+    if (receipt.status !== 1) {
+      return res.status(409).json({ success: false, error: 'Transaction reverted' });
+    }
+    const transaction = await provider.getTransaction(data.txHash);
+    if (!transaction) {
+      return res.status(409).json({ success: false, error: 'Transaction data unavailable' });
+    }
+    if (transaction.chainId !== BigInt(chainId)) {
+      return res.status(409).json({ success: false, error: 'Transaction chain does not match the prepared intent' });
+    }
+    if (transaction.from.toLowerCase() !== String(intentScope.address).toLowerCase()) {
+      return res.status(409).json({ success: false, error: 'Transaction sender does not match the prepared wallet' });
+    }
+
+    const reuseResult = await pool.query(
+      `SELECT id FROM financial_operations
+       WHERE external_reference = $1 AND id <> $2
+       LIMIT 1`,
+      [data.txHash, data.financialOperationId]
+    );
+    if (reuseResult.rows.length > 0) {
+      return res.status(409).json({ success: false, error: 'Transaction hash is already used by another operation' });
+    }
+
     const updated = await dexFinancialOps.transitionOperation(
       data.financialOperationId,
       'settlement_pending',
@@ -417,76 +500,6 @@ router.post('/swap', isAuthenticated, swapLimiter, async (_req: Request, res: Re
   });
 });
 
-/* Legacy server-signed swap handler quarantined pending Phase 2 non-custodial migration
-router.post('/swap', swapLimiter, async (req: Request, res: Response) => {
-  try {
-    const { fromAsset, toAsset, amountIn, slippageTolerance = 0.5, chain = 'ethereum', dex } = req.body;
-
-    if (!fromAsset || !toAsset || !amountIn) {
-      return res.status(400).json({
-        error: 'Missing required fields: fromAsset, toAsset, amountIn'
-      });
-    }
-
-    const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
-    
-    if (!supportedChains.includes(chainStr)) {
-      return res.status(400).json({
-        error: `Unsupported chain: ${chain}`,
-        supported: supportedChains
-      });
-    }
-
-    if (!dexService.isAvailable()) {
-      return res.status(503).json({
-        error: 'DEX service not available - wallet not initialized'
-      });
-    }
-
-    // Get available DEXes for this chain
-    const availableOnChain = dexService.getDEXesByChain(chainStr);
-    if (availableOnChain.length === 0) {
-      return res.status(400).json({
-        error: `No DEXes available on chain: ${chain}`
-      });
-    }
-
-    // Determine which DEX to use
-    let selectedDex = dex || availableOnChain[0].id;
-
-    logger.info(`⚡ Executing swap: ${amountIn} ${fromAsset} → ${toAsset} on ${chainStr} via ${selectedDex}`);
-
-    const result = await dexService.executeSwap(
-      fromAsset,
-      toAsset,
-      Number(amountIn),
-      Number(slippageTolerance),
-      selectedDex
-    );
-
-    if (!result.success) {
-      return res.status(500).json({
-        error: 'Swap execution failed',
-        reason: result.error,
-        chain: chainStr
-      });
-    }
-
-    res.json({
-      ...result,
-      chain: chainStr,
-      dex: selectedDex
-    });
-  } catch (error) {
-    logger.error('Error executing swap:', error);
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to execute swap'
-    });
-  }
-});
-*/
-
 /**
  * POST /v1/yuki/dex/swap/batch
  * Execute multiple swaps atomically (for rebalancing)
@@ -501,61 +514,6 @@ router.post('/swap/batch', isAuthenticated, batchSwapLimiter, async (_req: Reque
   });
 });
 
-/* Legacy server-signed batch swap handler quarantined pending Phase 2 non-custodial migration
-router.post('/swap/batch', batchSwapLimiter, async (req: Request, res: Response) => {
-  try {
-    const { swaps, chain = 'ethereum', slippageTolerance = 0.5 } = req.body;
-
-    if (!Array.isArray(swaps) || swaps.length === 0) {
-      return res.status(400).json({
-        error: 'Invalid swaps array - must be non-empty'
-      });
-    }
-
-    const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
-    
-    if (!supportedChains.includes(chainStr)) {
-      return res.status(400).json({
-        error: `Unsupported chain: ${chain}`,
-        supported: supportedChains
-      });
-    }
-
-    // Validate all swaps
-    for (let i = 0; i < swaps.length; i++) {
-      const { fromAsset, toAsset, amount } = swaps[i];
-      if (!fromAsset || !toAsset || !amount) {
-        return res.status(400).json({
-          error: `Invalid swap at index ${i}: missing fromAsset, toAsset, or amount`
-        });
-      }
-    }
-
-    logger.info(`🔄 Batch swap: ${swaps.length} swaps on ${chainStr}`);
-
-    const results = await dexService.executeMultipleSwaps(swaps);
-    
-    const totalAmountSwapped = swaps.reduce((sum, swap) => sum + (swap.amount || 0), 0);
-    const successCount = results.filter((r: any) => r.success).length;
-
-    res.json({
-      chain: chainStr,
-      totalSwaps: swaps.length,
-      successfulSwaps: successCount,
-      failedSwaps: swaps.length - successCount,
-      totalAmountSwapped,
-      results,
-      timestamp: new Date().toISOString()
-    });
-  } catch (error) {
-    logger.error('Error executing batch swaps:', error);
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to execute swaps'
-    });
-  }
-});
-*/
 
 // ════════════════════════════════════════════════════════════════════════════════
 // POOLS & OPPORTUNITIES
@@ -569,10 +527,10 @@ router.post('/swap/batch', batchSwapLimiter, async (req: Request, res: Response)
  */
 router.get('/pools', async (req: Request, res: Response) => {
   try {
-    const { chain = 'ethereum', limit = 20, minLiquidity = 10000 } = req.query;
+    const { chain = 'ethereum', dex, limit = 20, minLiquidity = 10000 } = req.query;
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'solana', 'base'];
+    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'solana', 'base', 'robinhood'];
     
     if (!supportedChains.includes(chainStr)) {
       return res.status(400).json({
@@ -581,44 +539,41 @@ router.get('/pools', async (req: Request, res: Response) => {
       });
     }
 
-    logger.info(`📈 Pools query: chain=${chainStr}, limit=${limit}, minLiquidity=${minLiquidity}`);
+    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+    const parsedMinLiq = Number(minLiquidity) || 10000;
+    const rawPairs = await dexscreenerClient
+      .getTrendingPairsOnChain(chainStr, { minLiquidityUsd: parsedMinLiq, limit: parsedLimit })
+      .catch(() => []);
 
-    // Sync token universe to discover available tokens on chain
-    let syncStatus: any = { synced: false };
-    try {
-      logger.info('🌌 Syncing token universe for discovery...');
-      // Note: syncSymbolUniverse from dex-screener syncs tokens across chains
-      // This ensures we discover the latest tokens available on the selected chain
-      syncStatus = { synced: true, message: 'Token universe sync initiated for optimal pool discovery' };
-    } catch (e) {
-      logger.warn('Token sync not critical for query', { error: e });
-    }
+    const dexFilter = typeof dex === 'string' && dex !== 'all' ? dex.toLowerCase() : null;
+    const pools = rawPairs
+      .filter((p) => !dexFilter || (p.dexId || '').toLowerCase().includes(dexFilter))
+      .map((p) => {
+        const liq = Number(p.liquidity?.usd || 0);
+        const vol24h = Number(p.volume?.h24 || 0);
+        const estApy = liq > 0 ? Number((((vol24h * 0.003 * 365) / liq) * 100).toFixed(2)) : 0;
+        return {
+          id: p.pairAddress,
+          chain: p.chainId || chainStr,
+          dex: p.dexId || 'dex',
+          token0: p.baseToken?.symbol || 'TOKEN0',
+          token1: p.quoteToken?.symbol || 'TOKEN1',
+          liquidity: liq,
+          volume24h: vol24h,
+          apy: estApy,
+          priceUsd: p.priceUsd ? Number(p.priceUsd) : undefined,
+          priceChange24h: p.priceChange?.h24 ?? 0,
+          pairAddress: p.pairAddress,
+          url: p.url,
+        };
+      });
 
-    // Return instructions to use the discovery endpoints for real data
     res.json({
+      success: true,
       chain: chainStr,
       timestamp: new Date().toISOString(),
-      tokenSync: syncStatus,
-      message: 'Use /v1/yuki/dex/search or /v1/yuki/dex/pairs/trending for real-time pool data',
-      exampleEndpoints: {
-        trendingPools: `/v1/yuki/dex/pairs/trending?chainId=${chainStr}&minLiquidity=${minLiquidity}&limit=${limit}`,
-        searchToken: `/v1/yuki/dex/search?q=USDC&chains=${chainStr}&limit=${limit}`,
-        tokenDetails: `/v1/yuki/dex/pairs/${chainStr}/token/0x...tokenAddress`
-      },
-      poolStructure: {
-        id: 'pool_ethereum_unique_id',
-        chain: 'ethereum',
-        dex: 'uniswap-v3',
-        baseToken: 'USDC',
-        quoteToken: 'ETH',
-        liquidity: 2500000000,
-        volume24h: 850000000,
-        volume7d: 5200000000,
-        priceChange24h: 2.5,
-        apy: '8.5%',
-        pairAddress: '0x...',
-        url: 'https://dexscreener.com/...'
-      }
+      count: pools.length,
+      pools,
     });
   } catch (error) {
     logger.error('Error in pools endpoint:', error);
@@ -630,13 +585,11 @@ router.get('/pools', async (req: Request, res: Response) => {
 
 /**
  * GET /v1/yuki/dex/opportunities
- * Get high-yield and arbitrage opportunities
- * Query: { chain?, minAPY?, minLiquidity?, limit? }
- * Note: For real-time data, combine /search and trending endpoints
+ * Get high-yield and arbitrage opportunities from real DexScreener trending pools
  */
 router.get('/opportunities', async (req: Request, res: Response) => {
   try {
-    const { chain = 'ethereum', minAPY = 10, minLiquidity = 50000, limit = 20 } = req.query;
+    const { chain = 'ethereum', minAPY = 5, minLiquidity = 25000, limit = 20 } = req.query;
 
     const chainStr = String(chain).toLowerCase();
     const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
@@ -648,58 +601,42 @@ router.get('/opportunities', async (req: Request, res: Response) => {
       });
     }
 
-    logger.info(`💰 Opportunities search: chain=${chainStr}, minAPY=${minAPY}%`);
+    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+    const parsedMinLiq = Number(minLiquidity) || 25000;
+    const parsedMinApy = Number(minAPY) || 0;
 
-    // Get current prices for opportunity calculations
-    let priceData: any = {};
-    try {
-      const commonTokens = ['USDC', 'DAI', 'USDT', 'ETH', 'WETH'];
-      const prices = await priceOracle.getPrices(commonTokens);
-      prices.forEach((price: any, token: string) => {
-        priceData[token] = {
-          usd: price.priceUsd || price.value,
-          source: 'priceOracle'
+    const rawPairs = await dexscreenerClient
+      .getTrendingPairsOnChain(chainStr, { minLiquidityUsd: parsedMinLiq, limit: parsedLimit })
+      .catch(() => []);
+
+    const opportunities = rawPairs
+      .map((p) => {
+        const liq = Number(p.liquidity?.usd || 0);
+        const vol24h = Number(p.volume?.h24 || 0);
+        const estApy = liq > 0 ? Number((((vol24h * 0.003 * 365) / liq) * 100).toFixed(2)) : 0;
+        const spreadPct = Math.abs(Number(p.priceChange?.h1 || 0));
+        return {
+          fromToken: p.quoteToken?.symbol || 'USDC',
+          toToken: p.baseToken?.symbol || 'TOKEN',
+          dex: p.dexId || 'dex',
+          priceImpact: liq > 0 ? Number(((1000 / liq) * 100).toFixed(4)) : 0.5,
+          estimatedOutput: p.priceUsd ? Number((1000 / Math.max(Number(p.priceUsd), 1e-9)).toFixed(4)) : 0,
+          gasEstimate: chainStr === 'ethereum' ? 12 : 0.05,
+          profitPotential: Number((estApy / 10 + spreadPct).toFixed(2)),
+          apy: estApy,
+          liquidity: liq,
+          volume24h: vol24h,
         };
-      });
-    } catch (e) {
-      logger.warn('Could not fetch price data for opportunities', { error: e });
-    }
+      })
+      .filter((o) => o.apy >= parsedMinApy)
+      .slice(0, parsedLimit);
 
-    // Provide instructions and template response
     res.json({
+      success: true,
       chain: chainStr,
       timestamp: new Date().toISOString(),
-      message: 'Real opportunity data available from trending pools endpoint',
-      strategy: 'Query /pairs/trending endpoint with chain and minLiquidity filters to find high-yield pools',
-      exampleEndpoints: {
-        trending: `/v1/yuki/dex/pairs/trending?chainId=${chainStr}&minLiquidity=${minLiquidity}&limit=${limit}`,
-        bestRoute: `/v1/yuki/dex/route/best?fromAsset=USDC&toAsset=DAI&amountIn=1000&chain=${chainStr}`
-      },
-      filters: { minAPY, minLiquidity, limit },
-      opportunityTypes: {
-        HIGH_YIELD: 'Pools with APY > specified threshold',
-        HIGH_VOLUME: 'Pools with 24h volume > 2x liquidity',
-        ARBITRAGE: 'Price discrepancies across DEXes (>0.5% spread)'
-      },
-      exampleHighYieldOpportunity: {
-        pair: 'USDC/ETH',
-        dex: 'uniswap-v3',
-        liquidity: 2500000000,
-        volume24h: 850000000,
-        apy: 12.4,
-        opportunity: 'HIGH_YIELD',
-        recommendation: 'Provide liquidity or execute swap'
-      },
-      currentPrices: Object.keys(priceData).length > 0 ? priceData : undefined,
-      exampleArbitrageOpportunity: {
-        token: 'USDC',
-        spreadPercent: 0.75,
-        cheapestOn: 'uniswap-v3-ethereum',
-        expensiveOn: 'sushiswap-ethereum',
-        minPrice: 0.9995,
-        maxPrice: 1.0070,
-        recommendation: 'Buy on Uniswap, sell on Sushiswap for profit'
-      }
+      count: opportunities.length,
+      opportunities,
     });
   } catch (error) {
     logger.error('Error in opportunities endpoint:', error);

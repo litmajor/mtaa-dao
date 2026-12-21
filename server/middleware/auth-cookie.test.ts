@@ -53,7 +53,7 @@ describe('authenticateToken cookie support', () => {
     verifyTokenMock.mockReturnValue(null);
     const req = {
       headers: { authorization: 'Bearer invalid-token' },
-      cookies: { access_token: 'cookie-token' },
+      cookies: { access_token: 'cookie-token', refresh_token: 'refresh-token' },
       method: 'GET',
     } as unknown as Request;
     const res = createResponse();
@@ -63,6 +63,13 @@ describe('authenticateToken cookie support', () => {
 
     expect(verifyTokenMock).toHaveBeenCalledWith('invalid-token');
     expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      error: {
+        message: 'Invalid or expired token',
+        code: 'SESSION_REFRESH_AVAILABLE',
+      },
+    });
     expect(next).not.toHaveBeenCalled();
   });
 

@@ -216,11 +216,11 @@ function CardsSelector({
   return (
     <div className="space-y-4">
       <div className="text-center mb-6">
-        <h2 className="text-2xl font-bold text-gray-900">Choose Your Subprofile</h2>
-        <p className="text-gray-600 mt-2">
+        <h2 className="text-2xl font-bold text-white">Choose Your Subprofile</h2>
+        <p className="text-slate-300 mt-2">
           All features are available in any subprofile. This just organizes your dashboard.
         </p>
-        <p className="text-sm text-gray-500 mt-2">You can switch anytime in Settings.</p>
+        <p className="text-sm text-slate-400 mt-2">You can switch anytime in Settings.</p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -233,7 +233,8 @@ function CardsSelector({
               onClick={() => !disabled && onSwitch(option.id)}
               disabled={disabled}
               aria-pressed="true"
-              className={`p-6 rounded-xl border-2 transition-all duration-200 text-left focus:outline-none shadow-lg ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+              className={`p-6 rounded-xl border-2 bg-slate-900/80 transition-all duration-200 text-left focus:outline-none shadow-lg ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                  style={{ borderColor: option.color }}
                   data-color={option.color}
                   data-active={true}
             >
@@ -241,32 +242,34 @@ function CardsSelector({
               { }
                   <div
                     className="inline-flex items-center justify-center w-5 h-5 rounded-full text-white text-xs font-bold mb-4 ml-auto"
+                    style={{ backgroundColor: option.color }}
                     data-color={option.color}
                   >
                 {Check ? <Check className="w-3 h-3" /> : '✓'}
               </div>
 
               {/* Icon and Name */}
-              <div className="text-4xl mb-4">{option.icon}</div>
-              <h3 className="text-xl font-bold text-gray-900 mb-1">{option.name}</h3>
+              <div className="text-4xl mb-4 text-white">{option.icon}</div>
+              <h3 className="text-xl font-bold text-white mb-1">{option.name}</h3>
               { }
-                  <p className="text-sm font-medium mb-3" data-color={option.color}>
+                  <p className="text-sm font-medium mb-3" style={{ color: option.color }} data-color={option.color}>
                 {option.displayName} • {option.role}
               </p>
 
               {/* Description */}
-              <p className="text-sm text-gray-600 mb-4">{option.description}</p>
+              <p className="text-sm text-slate-300 mb-4">{option.description}</p>
 
               {/* Features List (data-driven) */}
-              <div className="text-xs space-y-1 mb-4 text-gray-500">
+              <div className="text-xs space-y-1 mb-4 text-slate-300">
                 {option.features?.map((f) => (
-                  <div key={f} className="flex items-center gap-2"><span>{Check ? <Check className="w-3 h-3 text-green-600" /> : '✓'}</span><span>{f}</span></div>
+                  <div key={f} className="flex items-center gap-2"><span>{Check ? <Check className="w-3 h-3 text-emerald-400" /> : '✓'}</span><span>{f}</span></div>
                 ))}
               </div>
 
               {/* Label */}
               <div
                 className={`w-full py-2 rounded-lg font-medium text-sm text-center transition-all duration-200 text-white`}
+                    style={{ backgroundColor: option.color }}
                     data-color={option.color}
                     data-active={true}
               >
@@ -280,30 +283,30 @@ function CardsSelector({
               onClick={() => !disabled && onSwitch(option.id)}
               disabled={disabled}
               aria-pressed="false"
-              className={`p-6 rounded-xl border-2 transition-all duration-200 text-left focus:outline-none hover:shadow-md border-gray-200 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+              className={`p-6 rounded-xl border-2 bg-slate-900/60 hover:bg-slate-900/90 transition-all duration-200 text-left focus:outline-none hover:shadow-md border-slate-700 hover:border-slate-500 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                   data-active={false}
             >
               {/* Icon and Name */}
-              <div className="text-4xl mb-4">{option.icon}</div>
-              <h3 className="text-xl font-bold text-gray-900 mb-1">{option.name}</h3>
+              <div className="text-4xl mb-4 text-slate-200">{option.icon}</div>
+              <h3 className="text-xl font-bold text-white mb-1">{option.name}</h3>
               { }
-                  <p className="text-sm font-medium mb-3" data-color={option.color}>
+                  <p className="text-sm font-medium mb-3" style={{ color: option.color }} data-color={option.color}>
                 {option.displayName} • {option.role}
               </p>
 
               {/* Description */}
-              <p className="text-sm text-gray-600 mb-4">{option.description}</p>
+              <p className="text-sm text-slate-300 mb-4">{option.description}</p>
 
               {/* Features List (data-driven) */}
-              <div className="text-xs space-y-1 mb-4 text-gray-500">
+              <div className="text-xs space-y-1 mb-4 text-slate-300">
                 {option.features?.map((f) => (
-                  <div key={f} className="flex items-center gap-2"><span>{Check ? <Check className="w-3 h-3 text-green-600" /> : '✓'}</span><span>{f}</span></div>
+                  <div key={f} className="flex items-center gap-2"><span>{Check ? <Check className="w-3 h-3 text-emerald-400" /> : '✓'}</span><span>{f}</span></div>
                 ))}
               </div>
 
               {/* Label */}
               <div
-                className={`w-full py-2 rounded-lg font-medium text-sm text-center transition-all duration-200 text-gray-700`}
+                className={`w-full py-2 rounded-lg font-medium text-sm text-center transition-all duration-200 bg-slate-800 text-slate-200 border border-slate-700`}
                     data-active={false}
               >
                 Select

@@ -7,6 +7,7 @@ import { getEventEmitter } from '../middleware/websocket-event-emitter';
 
 // Simple Prometheus-style metrics (without external dependency)
 class PrometheusMetrics {
+  private readonly maxHistogramSamples = 1000;
   private metrics: Map<string, any> = new Map();
   private counters: Map<string, number> = new Map();
   private gauges: Map<string, number> = new Map();
@@ -15,6 +16,10 @@ class PrometheusMetrics {
   counter(name: string, labels?: Record<string, string>): void {
     const key = this.getKey(name, labels);
     this.counters.set(key, (this.counters.get(key) || 0) + 1);
+  }
+
+  setCounter(name: string, value: number): void {
+    this.counters.set(name, value);
   }
 
   gauge(name: string, value: number, labels?: Record<string, string>): void {
@@ -27,7 +32,11 @@ class PrometheusMetrics {
     if (!this.histograms.has(key)) {
       this.histograms.set(key, []);
     }
-    this.histograms.get(key)!.push(value);
+    const values = this.histograms.get(key)!;
+    values.push(value);
+    if (values.length > this.maxHistogramSamples) {
+      values.splice(0, values.length - this.maxHistogramSamples);
+    }
   }
 
   private getKey(name: string, labels?: Record<string, string>): string {
@@ -58,7 +67,7 @@ class PrometheusMetrics {
       const baseName = key.split('{')[0];
       lines.push(`# TYPE ${baseName} histogram`);
 
-      const sorted = values.sort((a, b) => a - b);
+      const sorted = [...values].sort((a, b) => a - b);
       const count = values.length;
       const sum = values.reduce((a, b) => a + b, 0);
 
@@ -166,6 +175,7 @@ class MetricsCollector {
 
         this.requestCount++;
         this.responseTimes.push(responseTime);
+        if (this.responseTimes.length > 1000) this.responseTimes.shift();
 
         if (res.statusCode >= 400) {
           this.errorCount++;
@@ -173,7 +183,9 @@ class MetricsCollector {
 
         const metric: RequestMetrics = {
           method: req.method,
-          route: req.route?.path || req.path,
+          route: typeof req.route?.path === 'string'
+            ? `${req.baseUrl}${req.route.path}`
+            : 'unmatched',
           statusCode: res.statusCode,
           responseTime,
           timestamp: Date.now(),
@@ -321,6 +333,77 @@ class MetricsCollector {
       avgQueryTime: 0,
       errors: 0
     });
+  }
+
+  public reportDbLogQueueMetrics(
+    pending: number,
+    active: number,
+    dropped: number,
+    rateLimited: number,
+    persisted: number,
+    failed: number
+  ) {
+    prometheus.gauge('db_log_queue_pending', pending);
+    prometheus.gauge('db_log_queue_active', active);
+    prometheus.setCounter('db_log_queue_dropped_total', dropped);
+    prometheus.setCounter('db_log_rate_limited_total', rateLimited);
+    prometheus.setCounter('db_log_persisted_total', persisted);
+    prometheus.setCounter('db_log_failed_total', failed);
+  }
+
+  public reportDbLogPoolMetrics(total: number, idle: number, waiting: number) {
+    prometheus.gauge('db_log_pool_total_connections', total);
+    prometheus.gauge('db_log_pool_idle_connections', idle);
+    prometheus.gauge('db_log_pool_waiting_requests', waiting);
+    prometheus.gauge('db_log_pool_active_connections', Math.max(0, total - idle));
+  }
+
+  public reportExternalApiRequest(
+    provider: string,
+    statusCode: number | undefined,
+    durationMs: number,
+    failed = false
+  ) {
+    const labels = { provider };
+    prometheus.counter('external_api_requests_total', labels);
+    prometheus.histogram('external_api_request_duration_ms', durationMs, labels);
+    if (failed || statusCode === undefined || statusCode >= 400) {
+      prometheus.counter('external_api_errors_total', labels);
+    }
+  }
+
+  public reportRedisMemory(
+    connected: boolean,
+    usedMemoryBytes: number | null,
+    maxMemoryBytes: number | null,
+    evictionPolicy?: string
+  ) {
+    prometheus.gauge('redis_connected', connected ? 1 : 0);
+    if (usedMemoryBytes !== null) {
+      prometheus.gauge('redis_memory_used_bytes', usedMemoryBytes);
+    }
+    if (maxMemoryBytes !== null) {
+      prometheus.gauge('redis_memory_max_bytes', maxMemoryBytes);
+    }
+    if (evictionPolicy) {
+      prometheus.gauge('redis_eviction_policy_noeviction', evictionPolicy === 'noeviction' ? 1 : 0);
+    }
+  }
+
+  public recordCronJobEvent(
+    job: string,
+    outcome: 'started' | 'completed' | 'failed' | 'missed' | 'overlap' | 'skipped' | 'max_reached',
+    durationMs?: number
+  ) {
+    prometheus.counter('scheduled_job_events_total', { job, outcome });
+    if (durationMs !== undefined) {
+      prometheus.gauge('scheduled_job_last_duration_ms', durationMs, { job });
+    }
+  }
+
+  public reportEventLoopDelay(p95LagMs: number, maxLagMs: number) {
+    prometheus.gauge('event_loop_delay_ms_p95', p95LagMs);
+    prometheus.gauge('event_loop_delay_ms_max', maxLagMs);
   }
 
   public addBusinessMetric(metric: BusinessMetrics) {

@@ -5,6 +5,7 @@
 
 import type { RedisClientType } from 'redis';
 import { getRedisInstanceAsync } from '../../../config/redisConnectionManager';
+import { formatErrorDetails } from '../../../utils/errorDetails';
 import { type NormalizedData, type CacheEntry, type CacheConfig } from "./types";
 
 export interface CacheStats {
@@ -61,7 +62,6 @@ export class CacheManager {
     this.config = {
       enabled: hasValidRedis && config.enabled !== false,
       maxItems: config.maxItems || 10000,
-      maxMemoryMb: config.maxMemoryMb || 512,
       redisUrl: redisUrl,
       keyPrefix: config.keyPrefix || "gateway:",
       defaultTtl: config.defaultTtl || 300,
@@ -78,22 +78,11 @@ export class CacheManager {
     }
 
     try {
-      // Use the centralized Redis singleton to avoid multiple clients per process
+      // Redis memory and eviction policy are global; the connection manager owns them.
       this.client = await getRedisInstanceAsync();
-
-      // Apply cache-specific maxmemory and policy settings where appropriate
-      try {
-        await this.client.configSet(
-          'maxmemory',
-          (this.config.maxMemoryMb! * 1024 * 1024).toString()
-        );
-        await this.client.configSet('maxmemory-policy', 'allkeys-lru');
-      } catch (cfgErr) {
-        // Non-fatal if configSet fails (permissions, mock servers, etc.)
-        console.warn('Cache Manager: could not apply redis config settings', String(cfgErr));
-      }
     } catch (error) {
       this.client = null;
+      console.warn('Cache Manager: Redis initialization failed; cache writes are disabled', formatErrorDetails(error));
     }
   }
 
@@ -172,7 +161,7 @@ export class CacheManager {
       this.stats.itemsStored++;
       return true;
     } catch (error) {
-      console.error("Cache set error:", error);
+      console.error("Cache set error:", formatErrorDetails(error));
       return false;
     }
   }
@@ -215,7 +204,8 @@ export class CacheManager {
 
     try {
       for (const entry of entries) {
-        await this.set(entry.key, entry.data, entry.ttl);
+        const stored = await this.set(entry.key, entry.data, entry.ttl);
+        if (!stored) return false;
       }
       return true;
     } catch (error) {

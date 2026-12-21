@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useAuth } from './auth-context';
+import { authClient } from '@/utils/authClient';
 
 /**
  * Persona/Subprofile Context
@@ -55,9 +56,6 @@ interface PersonaContextType {
 const PersonaContext = createContext<PersonaContextType | undefined>(undefined);
 
 const SUBPROFILE_STORAGE_KEY = 'mtaa_dao_active_subprofile';const SUBPROFILE_PREFERENCES_KEY = 'mtaa_dao_subprofile_preferences'; // New: preferences storage key
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL ||
-  (typeof window !== 'undefined' ? `${window.location.origin}/api` : '/api');
 const SUBPROFILE_DETAILS_KEY = 'mtaa_dao_subprofile_details';
 /**
  * PersonaProvider Component
@@ -133,34 +131,25 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(true);
       setError(null);
 
-      const response = await fetch(`${API_BASE_URL}/personas/subprofile/active`, {
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          setActiveSubprofile(null);
-          setSubprofileDetails(null);
-          return;
-        }
-        throw new Error(`Failed to fetch active subprofile: ${response.statusText}`);
-      }
-
-      const data = await response.json();
+      const data = await authClient.get<{
+        activeSubprofile: SubprofileType | null;
+        details: SubprofileDetails | null;
+      }>('/api/personas/subprofile/active');
       
       // Store in localStorage for immediate availability
       if (data.activeSubprofile) {
         localStorage.setItem(SUBPROFILE_STORAGE_KEY, data.activeSubprofile);
-        setActiveSubprofile(data.activeSubprofile);
-
-        if (data.details) {
-          localStorage.setItem(SUBPROFILE_DETAILS_KEY, JSON.stringify(data.details));
-          setSubprofileDetails(data.details);
-        }
+      } else {
+        localStorage.removeItem(SUBPROFILE_STORAGE_KEY);
       }
+      setActiveSubprofile(data.activeSubprofile);
+      if (data.details) {
+        localStorage.setItem(SUBPROFILE_DETAILS_KEY, JSON.stringify(data.details));
+      } else {
+        localStorage.removeItem(SUBPROFILE_DETAILS_KEY);
+      }
+      setSubprofileDetails(data.details);
+      setPreferences(data.activeSubprofile ? loadPreferencesForProfile(data.activeSubprofile) : {});
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to refresh subprofile';
       setError(errorMessage);
@@ -178,41 +167,44 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, loadPreferencesForProfile]);
 
   /**
    * Switch to a different subprofile
    */
   const switchSubprofile = useCallback(
     async (subprofile: SubprofileType) => {
+      if (!isAuthenticated) {
+        const authError = new Error('Sign in to switch personas');
+        setError(authError.message);
+        throw authError;
+      }
+      if (activeSubprofile === subprofile) return;
+
+      setIsLoading(true);
+      setError(null);
       try {
-        setIsLoading(true);
-        setError(null);
-
-        // Optimistic update
-        setActiveSubprofile(subprofile);
-        localStorage.setItem(SUBPROFILE_STORAGE_KEY, subprofile);
-
-        // Load preferences for this profile
-        const profilePrefs = loadPreferencesForProfile(subprofile);
-        setPreferences(profilePrefs);
-
-        // Send to backend
-        const response = await fetch(`${API_BASE_URL}/personas/subprofile/switch`, {
+        const response = await authClient.fetch('/api/personas/subprofile/switch', {
           method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-          },
           body: JSON.stringify({ subprofile }),
         });
 
+        const data = await response.json().catch(() => undefined) as {
+          activeSubprofile?: SubprofileType;
+          details?: SubprofileDetails | null;
+          error?: string | { message?: string };
+        } | undefined;
         if (!response.ok) {
-          throw new Error(`Failed to switch subprofile: ${response.statusText}`);
+          const message = typeof data?.error === 'string' ? data.error : data?.error?.message;
+          throw new Error(message || `Failed to switch persona: ${response.statusText}`);
+        }
+        if (data?.activeSubprofile !== subprofile) {
+          throw new Error('The server did not confirm the requested persona');
         }
 
-        const data = await response.json();
-
+        setActiveSubprofile(subprofile);
+        setPreferences(loadPreferencesForProfile(subprofile));
+        localStorage.setItem(SUBPROFILE_STORAGE_KEY, subprofile);
         if (data.details) {
           localStorage.setItem(SUBPROFILE_DETAILS_KEY, JSON.stringify(data.details));
           setSubprofileDetails(data.details);
@@ -224,14 +216,12 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
         const errorMessage = err instanceof Error ? err.message : 'Failed to switch subprofile';
         setError(errorMessage);
         console.error('Subprofile switch error:', err);
-
-        // Revert optimistic update on error
-        await refreshSubprofile();
+        throw err;
       } finally {
         setIsLoading(false);
       }
     },
-    [refreshSubprofile, loadPreferencesForProfile]
+    [isAuthenticated, activeSubprofile, loadPreferencesForProfile]
   );
 
   /**

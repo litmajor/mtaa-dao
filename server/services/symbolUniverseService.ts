@@ -29,6 +29,7 @@ import { cacheManager } from '../core/consolidation/DataCacheConsolidation';
 import { priceOracle } from './priceOracle';
 import { SYMBOL_UNIVERSE_CONFIG } from '../config/symbolUniverseConfig';
 import { logger } from '../utils/logger';
+import { isExcludedCexPair } from '../utils/cexMarketPolicy';
 import { EventEmitter } from 'events';
 
 export interface SymbolPrice {
@@ -72,7 +73,7 @@ const DISCOVERY_QUOTE_CURRENCIES = ['USDT', 'USD', 'USDC', 'BUSD', 'BTC', 'ETH']
 // Tokens that are native to Celo or otherwise not listed on centralized exchanges
 // (uppercase keys for case-insensitive comparisons)
 const CEX_INCOMPATIBLE = new Set([
-  'CKES', 'CUSD', 'CEUR', 'CREAL', 'CELO', 'MTAA'
+  'CKES', 'CUSD', 'CEUR', 'CREAL', 'CELO', 'CGLD', 'MTAA'
 ]);
 
 /**
@@ -426,9 +427,9 @@ export class SymbolUniverseService extends EventEmitter {
       const parts = symbol.split('/');
       if (parts.length !== 2) continue;
 
-      const [, quote] = parts;
+      const [base, quote] = parts;
 
-      if (allQuotes.has(quote)) {
+      if (allQuotes.has(quote) && !CEX_INCOMPATIBLE.has(base) && !isExcludedCexPair(symbol)) {
         supportedPairs.add(symbol);
       }
     }
@@ -560,7 +561,7 @@ export class SymbolUniverseService extends EventEmitter {
     const upperSymbol = symbol.toUpperCase();
     const cexSources = SYMBOL_UNIVERSE_CONFIG.priceSources.cex as Record<string, any>;
 
-    if (CEX_INCOMPATIBLE.has(upperSymbol)) {
+    if (CEX_INCOMPATIBLE.has(upperSymbol) || isExcludedCexPair(upperSymbol)) {
       logger.debug(
         `[getPrice] ${upperSymbol} is CEX-incompatible; skipping CCXT sources for ${pair}`
       );

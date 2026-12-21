@@ -9,6 +9,7 @@ import { jobQueueService } from '../services/jobQueueService';
 import { logger } from '../utils/logger';
 import { strategyFreqtradeIntegration } from '../services/strategyFreqtradeIntegration';
 import { strategyNativeBacktestIntegration } from '../services/strategyNativeBacktestIntegration';
+import { pool } from '../db';
 
 export class StrategyJobWorker {
   /**
@@ -49,6 +50,13 @@ export class StrategyJobWorker {
 
     try {
       logger.info(`[StrategyBacktest] Starting for strategy ${strategyId} by user ${userId}`);
+      const backtestJobId = String(job.data.jobId || job.id);
+      await pool.query(
+        `UPDATE backtest_jobs
+         SET status = 'running', started_at = COALESCE(started_at, NOW())
+         WHERE id = $1`,
+        [backtestJobId]
+      ).catch(() => undefined);
 
       await job.progress(10);
 
@@ -105,10 +113,28 @@ export class StrategyJobWorker {
         completedAt: new Date(),
         duration: Date.now() - Number(job.data.timestamp || Date.now())
       };
+      await pool.query(
+        `UPDATE backtest_jobs
+         SET status = 'completed',
+             metrics = $2::jsonb,
+             completed_at = NOW(),
+             duration_ms = $3
+         WHERE id = $1`,
+        [backtestJobId, JSON.stringify(backtestResults), result.duration]
+      ).catch(() => undefined);
 
       logger.info(`[StrategyBacktest] Completed for strategy ${strategyId}`);
       return result;
     } catch (error) {
+      const backtestJobId = String(job.data.jobId || job.id);
+      await pool.query(
+        `UPDATE backtest_jobs
+         SET status = 'failed',
+             error = $2,
+             completed_at = NOW()
+         WHERE id = $1`,
+        [backtestJobId, error instanceof Error ? error.message : String(error)]
+      ).catch(() => undefined);
       logger.error(`[StrategyBacktest] Failed for strategy ${strategyId}:`, error);
       throw error;
     }

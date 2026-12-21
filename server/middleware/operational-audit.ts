@@ -88,13 +88,18 @@ export function auditLoggerRecordResponse(req: AuditableRequest, res: Response, 
     try {
       const auditLogger = getAuditLogger();
       const duration = req.auditStartTime ? Date.now() - req.auditStartTime : 0;
-      const actor = (req as any).user?.id || 'guest';
+      const actorId = (req as any).user?.id;
+      const actor = actorId || 'anonymous';
       const statusCode = res.statusCode;
       const isAuthenticationRequest = req.path.startsWith('/api/auth/');
+      const isRejectedUnauthenticatedRequest =
+        !actorId && (statusCode === 401 || statusCode === 403);
 
       let actionDescription = `${req.method} ${req.path}`;
       if (isAuthenticationRequest) {
         actionDescription = `AUTHENTICATION: ${actionDescription}`;
+      } else if (isRejectedUnauthenticatedRequest) {
+        actionDescription = `UNAUTHENTICATED_REQUEST: ${actionDescription}`;
       } else if (req.path.includes('/admin/')) {
         if (req.method === 'GET') actionDescription = `ADMIN_GET: ${req.path}`;
         if (req.method === 'POST') actionDescription = `ADMIN_CREATE: ${req.path}`;
@@ -102,7 +107,7 @@ export function auditLoggerRecordResponse(req: AuditableRequest, res: Response, 
         if (req.method === 'DELETE') actionDescription = `ADMIN_DELETE: ${req.path}`;
       }
 
-      const action = isAuthenticationRequest
+      const action = isAuthenticationRequest || isRejectedUnauthenticatedRequest
         ? AuditActionType.AUTHENTICATION
         : AuditActionType.CONFIG_CHANGED;
       const newState = statusCode < 400

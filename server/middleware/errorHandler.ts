@@ -2,7 +2,7 @@
 import type { Request, Response, NextFunction, ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { env, isDevelopment } from '../../shared/config.js';
-import { storage } from '../storage';
+import { logger } from '../utils/logger';
 
 export class AppError extends Error {
   public statusCode: number;
@@ -99,41 +99,29 @@ const formatErrorResponse = (error: AppError | Error, req: Request) => {
 };
 
 // Log error to database and console
-const logError = async (error: Error, req: Request, res: Response) => {
+const logError = (error: Error, req: Request) => {
   const severity = error instanceof AppError && error.statusCode < 500 ? 'medium' : 'high';
   const user = (req as any).user;
 
-  try {
-    // Log to system logs
-    await storage.createSystemLog(
-      'error',
-      error.message,
-      'api',
-      {
-        stack: error.stack,
-        statusCode: error instanceof AppError ? error.statusCode : 500,
-        path: req.path,
-        method: req.method,
-        userAgent: req.get('User-Agent'),
-        ipAddress: req.ip,
-        userId: user?.claims?.sub,
-        requestBody: req.body,
-        requestQuery: req.query,
-        requestParams: req.params,
-      }
-    );
+  logger.error(error.message, error, {
+    statusCode: error instanceof AppError ? error.statusCode : 500,
+    path: req.path,
+    method: req.method,
+    userAgent: req.get('User-Agent'),
+    ipAddress: req.ip,
+    userId: user?.claims?.sub,
+    requestBody: req.body,
+    requestQuery: req.query,
+    requestParams: req.params,
+  });
 
-    // Log critical errors to console
-    if (severity === 'high') {
-      console.error(`🚨 ${error.message}`, {
-        stack: error.stack,
-        path: req.path,
-        method: req.method,
-        userId: user?.claims?.sub,
-      });
-    }
-  } catch (logError) {
-    console.error('Failed to log error:', logError);
+  if (severity === 'high') {
+    console.error(`🚨 ${error.message}`, {
+      stack: error.stack,
+      path: req.path,
+      method: req.method,
+      userId: user?.claims?.sub,
+    });
   }
 };
 
@@ -145,7 +133,7 @@ export const errorHandler = async (
   next: NextFunction
 ) => {
   // Log the error
-  await logError(error, req, res);
+  logError(error, req);
 
   let statusCode = 500;
   let message = 'Internal server error';

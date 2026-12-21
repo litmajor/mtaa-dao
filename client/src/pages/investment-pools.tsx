@@ -33,8 +33,20 @@ interface InvestmentPool {
 }
 
 export default function InvestmentPools() {
-  const { address, isConnected, chainId } = useAccount();
-  const { connectMetaMask, connectValora, connectMiniPay, isLoading: isConnecting } = useWallet();
+  const { address: wagmiAddress, isConnected: wagmiConnected, chainId: wagmiChainId } = useAccount();
+  const {
+    address: walletAddress,
+    isConnected: walletConnected,
+    chainId: walletChainId,
+    connectMetaMask,
+    connectValora,
+    connectMiniPay,
+    connectInternalWallet,
+    isLoading: isConnecting,
+  } = useWallet();
+  const address = wagmiAddress || walletAddress || '';
+  const isConnected = Boolean(wagmiConnected || walletConnected);
+  const chainId = wagmiChainId || walletChainId || 42220;
   const [filter, setFilter] = useState<'all' | 'my' | 'joined'>('all');
   const [showWalletConnect, setShowWalletConnect] = useState(false);
 
@@ -46,80 +58,56 @@ export default function InvestmentPools() {
       if (address) params.append('userAddress', address);
       return authClient.get(`/api/investment-pools?${params.toString()}`);
     },
-    enabled: isConnected, // Only fetch when wallet is connected
+    enabled: true,
   });
-
-  // Show wallet connection prompt if not connected
-  if (!isConnected) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
-        <Card className="p-8 text-center max-w-md bg-slate-900/90 backdrop-blur-xl rounded-2xl shadow-lg border border-slate-700 text-white">
-          <Crown className="w-16 h-16 mx-auto mb-4 text-purple-400" />
-          <h2 className="text-2xl font-bold mb-4 text-white">Connect Your Wallet</h2>
-          <p className="text-slate-300 mb-6">
-            <strong>Web3 Required:</strong> Investment pools are secured on-chain. Choose your preferred wallet provider.
-          </p>
-          
-          <div className="space-y-2 mb-6">
-            <Button 
-              onClick={connectMetaMask} 
-              disabled={isConnecting}
-              className="w-full bg-gradient-to-r from-orange-500 to-yellow-500 hover:from-orange-600 hover:to-yellow-600"
-            >
-              {isConnecting ? 'Connecting...' : '🦊 MetaMask'}
-            </Button>
-            <Button 
-              onClick={connectValora}
-              disabled={isConnecting}
-              className="w-full bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600"
-            >
-              {isConnecting ? 'Connecting...' : '💳 Valora'}
-            </Button>
-            <Button 
-              onClick={connectMiniPay}
-              disabled={isConnecting}
-              className="w-full bg-gradient-to-r from-green-500 to-teal-500 hover:from-green-600 hover:to-teal-600"
-            >
-              {isConnecting ? 'Connecting...' : '💰 MiniPay'}
-            </Button>
-            <Button 
-              disabled={isConnecting}
-              className="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600"
-            >
-              {isConnecting ? 'Connecting...' : '🔐 Internal Wallet'}
-            </Button>
-          </div>
-
-          <p className="text-xs text-gray-500">
-            Your wallet will hold your pool shares and manage all transactions transparently on the blockchain.
-          </p>
-        </Card>
-      </div>
-    );
-  }
 
   return (
     <Shell
-      brand={<h1 className="text-4xl font-bold text-white mb-2">💰 Investment Pools</h1>}
+      brand={<h1 className="text-3xl sm:text-4xl font-bold text-white mb-1">💰 Investment Pools</h1>}
     >
-      <div className="min-h-screen bg-gradient-to-br from-gray-900 to-purple-900 p-8">
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 p-4 sm:p-8">
         <div className="max-w-7xl mx-auto">
         {/* Header with Wallet Status */}
-        <div className="mb-8 flex items-center justify-between">
+        <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-4xl font-bold text-white mb-2">💰 Investment Pools</h1>
-            <p className="text-white/70 text-lg">
-              Pool assets with friends on-chain. Transparent, secure, and decentralized.
+            <h1 className="text-3xl sm:text-4xl font-bold text-white mb-2">💰 Investment Pools</h1>
+            <p className="text-slate-300 text-base sm:text-lg">
+              Pool assets with your community on-chain. Transparent, non-custodial, and DAO-ready.
             </p>
           </div>
-          <div className="text-right">
-            <Badge className="bg-gradient-to-r from-emerald-400 to-teal-500 text-white mb-2 flex items-center gap-2 w-fit ml-auto">
-              <Lock className="w-3 h-3" />
-              ✓ Web3 Connected
-            </Badge>
-            <p className="text-white/60 text-sm font-mono mb-1">{address?.slice(0, 6)}...{address?.slice(-4)}</p>
-            <Badge className="bg-blue-500/30 text-blue-200">Chain ID: {chainId}</Badge>
-          </div>
+          {isConnected ? (
+            <div className="text-left sm:text-right">
+              <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 mb-2 inline-flex items-center gap-2">
+                <Lock className="w-3 h-3" />
+                Wallet Connected
+              </Badge>
+              <p className="text-slate-300 text-sm font-mono mb-1">{address.slice(0, 6)}...{address.slice(-4)}</p>
+              <Badge className="bg-slate-800 text-slate-200 border border-slate-700">Chain ID: {chainId}</Badge>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                onClick={() => void connectInternalWallet()}
+                disabled={isConnecting}
+                className="bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white"
+              >
+                🔐 Use Mtaa Wallet
+              </Button>
+              <Button
+                variant="outline"
+                onClick={connectMetaMask}
+                disabled={isConnecting}
+                className="border-slate-700 text-slate-200 hover:bg-slate-800"
+              >
+                🦊 MetaMask
+              </Button>
+              <Link to="/wallet-setup">
+                <Button variant="outline" className="border-orange-500/40 text-orange-300 hover:bg-orange-500/10">
+                  + Create Wallet
+                </Button>
+              </Link>
+            </div>
+          )}
         </div>
 
         {/* Info Banner - Web3 Features */}

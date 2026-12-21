@@ -86,7 +86,11 @@ export class BridgeRelayerService {
         targetChain
       );
 
-      if (bridgeStatus.status === 'completed') {
+      if (
+        bridgeStatus.status === 'completed' &&
+        typeof bridgeStatus.targetConfirmations === 'number' &&
+        bridgeStatus.targetConfirmations >= 1
+      ) {
         await db.update(crossChainTransfers)
           .set({
             status: 'completed',

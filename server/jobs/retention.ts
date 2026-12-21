@@ -17,7 +17,6 @@
  * await initRetentionJob();
  */
 
-import cron    from 'node-cron';
 import { db }  from '../db';
 import { sql, lt, and, eq } from 'drizzle-orm';
 import {
@@ -37,6 +36,7 @@ import {
   revenueMetrics,
 } from '../../shared/schema';
 import { Logger } from '../utils/logger';
+import { scheduleMonitoredCronJob } from '../utils/monitoredCron';
 
 const logger = Logger.getLogger();
 
@@ -411,12 +411,13 @@ async function runRetentionCycle(): Promise<void> {
   } catch (err) {
     logger.error('[Retention] Cycle failed:',
       err instanceof Error ? err.message : err);
+    throw err;
   }
 }
 
 export function initRetentionJob(): void {
   // Run at 02:00 EAT = 23:00 UTC
-  cron.schedule('0 23 * * *', runRetentionCycle, { timezone: 'UTC' });
+  scheduleMonitoredCronJob('nightly-retention', '0 23 * * *', runRetentionCycle, { timezone: 'UTC' });
   logger.info('[Retention] Nightly retention job scheduled (23:00 UTC / 02:00 EAT)');
 }
 

@@ -16,7 +16,7 @@ import {
 import { startSupportTicketMetricsJob } from './jobs/supportTicketMetrics';
 import { mtaaTokenomicsIndexer } from './services/mtaaTokenomicsIndexer';
 // Dev-only Vite helpers are dynamically imported later to avoid bundling Vite into the production server build
-import { logger, requestLogger, logStartup } from './utils/logger';
+import { Logger, logger, requestLogger, logStartup } from './utils/logger';
 import { initializeConsoleLogger, getConsoleLogger } from './utils/console-logger';
 import path from "path";
 import v8 from 'node:v8';
@@ -51,6 +51,7 @@ import { vaultAutomationService } from './vaultAutomation';
 import { activityTracker } from './middleware/activityTracker';
 import { bridgeRelayerService } from './services/bridgeRelayerService';
 import { performanceMonitor } from './middleware/performance';
+import { registerExpressRoutes, dynamicRouteMapper, trackRouteAccess } from './middleware/dynamic-route-mapper';
 
 // Route Imports
 import paymentReconciliationRoutes from './routes/payment-reconciliation';
@@ -120,7 +121,7 @@ import WebSocketEventService from './websocket/gateway-websocket-integration';
 import { WS_PATHS, NotificationsWS } from './websocket/websocket-events';
 import { initializeEventEmitter } from './middleware/websocket-event-emitter';
 import { JobMonitoringService } from './services/jobMonitoringService';
-import { pool, waitForDatabase } from './db';
+import { pool, systemLogPool, waitForDatabase } from './db';
 import { withClient } from './utils/dbClient';
 import { startPriceCollectionJob } from './services/cexPriceBackgroundJob';
 import { exchangeFeeService, parseTradingPair } from './services/exchangeFeeService';
@@ -486,6 +487,7 @@ app.use(createRequestLifecycleMiddleware());
 app.use(requestLogger);
 app.use(compressionMiddleware);
 app.use(performanceMonitor(1000));
+app.use(trackRouteAccess);
 
 app.use(metricsCollector.requestMiddleware());
 app.locals.metricsCollectorMounted = true;
@@ -724,6 +726,7 @@ process.on('uncaughtException', (error) => {
 // ASYNC INITIALIZATION BLOCK (STAGE A TO STAGE E)
 // ═══════════════════════════════════════════════════════════════════════════════
 (async () => {
+  initializeSystemMonitoring();
   try {
     const consoleLogger = initializeConsoleLogger();
     console.log('[STARTUP] Console logging to:', consoleLogger.getCurrentLogPath());
@@ -1332,20 +1335,15 @@ process.on('uncaughtException', (error) => {
 
     console.log('[STARTUP] Registering routes...');
     
-    // Add timeout to route registration (30 seconds max)
-    const routesPromise = withStartupStageTimeout(
-      'registerRoutes',
-      () => registerRoutes(app, server),
-      10000
-    );
-    const routesTimeout = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('Route registration timeout')), 30000)
-    );
-    
+    // Route registration is required before listening; allow a single bounded window.
     try {
-      await Promise.race([routesPromise, routesTimeout]);
+      await withStartupStageTimeout(
+        'registerRoutes',
+        () => registerRoutes(app, server),
+        30000
+      );
       console.log('[STARTUP] Routes registration complete');
-    } catch (routesError: any) {
+    } catch (routesError) {
       const errorMsg = routesError instanceof Error ? routesError.message : String(routesError);
       console.error('[STARTUP] Route registration failed:', errorMsg);
       // FATAL: Do not start the server if routes failed to register, avoiding silent partial failures
@@ -1786,18 +1784,21 @@ process.on('uncaughtException', (error) => {
       const viteRouter = express.Router();
       app.use(viteRouter);
       const viteSetupTimeoutMs = parseInt(process.env.VITE_SETUP_TIMEOUT_MS || '15000', 10) || 15000;
-      try {
-        await withStartupStageTimeout(
+      void withStartupStageTimeout(
           'setupVite',
           async () => {
             const { setupVite } = await import('./vite');
             await setupVite(viteRouter, server);
           },
           viteSetupTimeoutMs
-        );
-      } catch (err) {
-        logger.warn('⚠️ Dev Vite setup failed or timed out; continuing with API startup (Vite will attach if it finishes later):', metaFromUnknown(err));
-      }
+        )
+        .then(() => logger.info('[STARTUP] Vite development middleware ready'))
+        .catch((err) => {
+          logger.warn(
+            '⚠️ Dev Vite setup failed or timed out; continuing with API startup (Vite will attach if it finishes later):',
+            metaFromUnknown(err)
+          );
+        });
     } else {
       try {
         const { serveStatic } = await import('./vite');
@@ -1826,6 +1827,17 @@ process.on('uncaughtException', (error) => {
     // Skipping duplicate mounts here to avoid route duplication and ordering issues
     logger.info('✅ Skipping duplicate /api/jobs and /api/monitoring mounts (handled by registerRoutes)');
 
+    try {
+      registerExpressRoutes(app);
+      const { getOperationalFramework } = await import('./services/operational');
+      getOperationalFramework().registerApplicationRoutes(dynamicRouteMapper.getAllRoutes());
+    } catch (error) {
+      console.error(
+        '[STARTUP] Application service discovery failed:',
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+
     // 404 handler (must be after all routes including Vite/static)
     app.use(notFoundHandler);
 
@@ -1846,10 +1858,6 @@ process.on('uncaughtException', (error) => {
       eventFabric.publish('server.startup.ready', { port: PORT, host: HOST, environment: process.env.NODE_ENV || 'development' });
       logStartup(PORT.toString());
 
-      // Start system health monitoring (event loop saturation detection)
-      initializeSystemMonitoring();
-      logger.info('🏥 System health monitoring started (30s intervals)');
-      
       // Start real-time metrics reporting
       startMetricsReporting();
       logger.info('✅ Real-time metrics reporting job started');
@@ -2263,19 +2271,26 @@ process.on('uncaughtException', (error) => {
       // Close PostgreSQL pool to free database connections
       try {
         await pool.end();
-        logger.info('PostgreSQL pool closed successfully');
+        logger.info('PostgreSQL application pool closed successfully');
       } catch (err) {
         logger.error('Error while closing PostgreSQL pool during shutdown:', metaFromUnknown(err));
       }
 
+      await Logger.flushDatabaseLogs();
+      try {
+        await systemLogPool.end();
+      } catch (err) {
+        console.error('Error while closing PostgreSQL system-log pool during shutdown:', metaFromUnknown(err));
+      }
+
       server.close(() => {
-        logger.info('HTTP server closed');
+        console.info('HTTP server closed');
         process.exit(0);
       });
 
       // Force close after 30 seconds
       setTimeout(() => {
-        logger.error('Could not close connections in time, forcefully shutting down');
+        console.error('Could not close connections in time, forcefully shutting down');
         process.exit(1);
       }, 30000);
     };

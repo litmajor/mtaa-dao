@@ -113,6 +113,22 @@ export type DbLogSink = (
   meta: Record<string, unknown>
 ) => Promise<void>;
 
+interface PendingDbLog {
+  logger: Logger;
+  level: string;
+  message: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface DbLogQueueStats {
+  pending: number;
+  active: number;
+  dropped: number;
+  rateLimited: number;
+  persisted: number;
+  failed: number;
+}
+
 let customDbLogSink: DbLogSink | null = null;
 
 /** Optional: register a DB log sink at startup to decouple logger from storage.ts */
@@ -124,12 +140,67 @@ export class Logger {
   private service: string;
   private context: LogContext;
 
-  private static DB_LOG_RATE_LIMIT = 20;
+  private static DB_INFO_LOG_RATE_LIMIT = 20;
   private static dbLogWindowStart = Date.now();
   private static dbLogCount = 0;
   private static dbLoggingDisabledUntil = 0;
   private static fallbackDirEnsured = false;
   private static dbSinkUnavailableWarned = false;
+  private static readonly MAX_DB_LOG_QUEUE = 100;
+  private static dbLogQueue: PendingDbLog[] = [];
+  private static dbLogQueueRunning = false;
+  private static dbLogDropped = 0;
+  private static dbLogRateLimited = 0;
+  private static dbLogPersisted = 0;
+  private static dbLogFailed = 0;
+  private static dbLogQueueWarningAt = 0;
+
+  static getDbLogQueueStats(): DbLogQueueStats {
+    return {
+      pending: Logger.dbLogQueue.length,
+      active: Logger.dbLogQueueRunning ? 1 : 0,
+      dropped: Logger.dbLogDropped,
+      rateLimited: Logger.dbLogRateLimited,
+      persisted: Logger.dbLogPersisted,
+      failed: Logger.dbLogFailed,
+    };
+  }
+
+  static async flushDatabaseLogs(timeoutMs = 5_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Logger.dbLogQueueRunning || Logger.dbLogQueue.length > 0) {
+      if (!Logger.dbLogQueueRunning) void Logger.drainDbLogQueue();
+      if (Date.now() >= deadline) {
+        console.warn('[DBLog] Timed out waiting for queued database logs to flush', {
+          ...Logger.getDbLogQueueStats(),
+        });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  private static async drainDbLogQueue(): Promise<void> {
+    if (Logger.dbLogQueueRunning) return;
+    Logger.dbLogQueueRunning = true;
+
+    try {
+      while (Logger.dbLogQueue.length > 0) {
+        const entry = Logger.dbLogQueue.shift()!;
+        try {
+          await entry.logger.logToDatabase(entry.level, entry.message, entry.metadata);
+        } catch (error: unknown) {
+          Logger.dbLogFailed++;
+          console.error('[DBLog] Queue worker failed to persist log', redactSensitiveData(error));
+        }
+      }
+    } finally {
+      Logger.dbLogQueueRunning = false;
+      if (Logger.dbLogQueue.length > 0) {
+        void Logger.drainDbLogQueue();
+      }
+    }
+  }
 
   private async writeFallbackLog(
     level: string,
@@ -176,14 +247,10 @@ export class Logger {
     message: string,
     alreadySanitizedMeta: Record<string, unknown>
   ): Promise<void> {
-    const isStartup = (globalThis as typeof globalThis & { isServerStarting?: boolean }).isServerStarting === true;
-    if (isStartup) {
-      return;
-    }
-
     const now = Date.now();
     if (now < Logger.dbLoggingDisabledUntil) {
-      await this.writeFallbackLog(level, message, alreadySanitizedMeta);
+      Logger.dbLogRateLimited++;
+      await this.writeFallbackLog(level, message, alreadySanitizedMeta, 'database-circuit-open');
       return;
     }
 
@@ -192,18 +259,18 @@ export class Logger {
       Logger.dbLogCount = 0;
     }
 
-    if (Logger.dbLogCount >= Logger.DB_LOG_RATE_LIMIT) {
-      Logger.dbLoggingDisabledUntil = now + 60_000;
-      console.warn('[DBLog] Rate limit exceeded — temporarily disabling DB logging for 60s');
-      await this.writeFallbackLog(level, message, alreadySanitizedMeta);
+    if (level === 'info' && Logger.dbLogCount >= Logger.DB_INFO_LOG_RATE_LIMIT) {
+      Logger.dbLogRateLimited++;
+      await this.writeFallbackLog(level, message, alreadySanitizedMeta, 'database-info-rate-limited');
       return;
     }
 
-    Logger.dbLogCount++;
+    if (level === 'info') Logger.dbLogCount++;
 
     try {
       if (customDbLogSink) {
         await customDbLogSink(level, message, this.service, alreadySanitizedMeta);
+        Logger.dbLogPersisted++;
         return;
       }
 
@@ -214,11 +281,14 @@ export class Logger {
           Logger.dbSinkUnavailableWarned = true;
           console.warn('[DBLog] Database log sink is unavailable; logs will not be persisted to the database');
         }
+        Logger.dbLogFailed++;
         return;
       }
 
       await storage.createSystemLog(level, message, this.service, alreadySanitizedMeta);
+      Logger.dbLogPersisted++;
     } catch (error: unknown) {
+      Logger.dbLogFailed++;
       const errorMsg = error instanceof Error ? error.message : String(error);
       const critical = /timeout|too many clients|connection terminated|ECONNREFUSED|pool.*exhausted/i;
       const errorContext = redactSensitiveData({
@@ -228,6 +298,13 @@ export class Logger {
       });
 
       console.error('[DBLog] Failed to persist log record', errorContext);
+
+      if (customDbLogSink && !critical.test(errorMsg)) {
+        await this.writeFallbackLog(level, message, {
+          ...alreadySanitizedMeta,
+          dbError: errorContext.error,
+        }, 'database-failure');
+      }
 
       if (critical.test(errorMsg)) {
         Logger.dbLoggingDisabledUntil = Date.now() + 60_000;
@@ -251,10 +328,42 @@ export class Logger {
     winstonLogger.log(level, message, logData);
 
     if (['error', 'warn', 'info'].includes(level)) {
-      this.logToDatabase(level, message, logData).catch((error: unknown) => {
-        console.error('[Logger] Database logging task failed unexpectedly', redactSensitiveData(error));
-      });
+      this.enqueueDatabaseLog(level, message, logData);
     }
+  }
+
+  private enqueueDatabaseLog(
+    level: string,
+    message: string,
+    metadata: Record<string, unknown>
+  ): void {
+    const isStartup = (globalThis as typeof globalThis & { isServerStarting?: boolean }).isServerStarting === true;
+    if (isStartup) return;
+
+    if (Logger.dbLogQueue.length >= Logger.MAX_DB_LOG_QUEUE) {
+      Logger.dbLogDropped++;
+      if (level !== 'info') {
+        void this.writeFallbackLog(level, message, metadata, 'database-queue-full');
+      }
+      const now = Date.now();
+      if (now - Logger.dbLogQueueWarningAt >= 60_000) {
+        Logger.dbLogQueueWarningAt = now;
+        console.warn(
+          `[DBLog] Database log queue full; ${Logger.dbLogDropped} records have skipped DB persistence`
+        );
+      }
+      return;
+    }
+
+    const entry = { logger: this, level, message, metadata };
+    if (level === 'info') {
+      Logger.dbLogQueue.push(entry);
+    } else {
+      const firstInfoIndex = Logger.dbLogQueue.findIndex((queued) => queued.level === 'info');
+      if (firstInfoIndex < 0) Logger.dbLogQueue.push(entry);
+      else Logger.dbLogQueue.splice(firstInfoIndex, 0, entry);
+    }
+    void Logger.drainDbLogQueue();
   }
 
   error(message: string, error?: Error | unknown, meta: Record<string, unknown> = {}) {

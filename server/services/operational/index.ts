@@ -18,6 +18,7 @@ import { initializeAuditLogger, getAuditLogger } from './audit/logger';
 import { initializeVault, getVault } from './vault/manager';
 import { SystemMetadataModel, ArchitectureValidator } from './validation/metadata';
 import { initializeRemediation, getRemediation } from './remediation/executor';
+import type { MappedRoute } from '../../middleware/dynamic-route-mapper';
 
 export class OperationalFramework extends EventEmitter {
   private config: OperationalFrameworkConfig;
@@ -26,7 +27,12 @@ export class OperationalFramework extends EventEmitter {
 
   private metadataModel: SystemMetadataModel | null = null;
   private validator: ArchitectureValidator | null = null;
-  private validationInterval: NodeJS.Timeout | null = null;
+  private validationDebounceTimer: NodeJS.Timeout | null = null;
+  private validationChangeListener: (() => void) | null = null;
+  private discoveryReadyListener: (() => void) | null = null;
+  private discoveryReady = false;
+  private validationInProgress = false;
+  private validationQueued = false;
 
   constructor(config: OperationalFrameworkConfig) {
     super();
@@ -51,7 +57,7 @@ export class OperationalFramework extends EventEmitter {
         console.log('[OperationalFramework] Initializing service discovery...');
         initializeDiscovery(this.config);
         const discovery = getDiscovery();
-        await discovery.start();
+        await discovery.start({ waitForInitialDiscovery: false });
       }
 
       if (this.config.audit.enabled) {
@@ -87,9 +93,8 @@ export class OperationalFramework extends EventEmitter {
         console.log('[OperationalFramework] Initializing architecture validator...');
         this.metadataModel = new SystemMetadataModel(this.config);
         this.validator = new ArchitectureValidator(this.config, this.metadataModel);
-        await this.metadataModel.generateMetadata();
 
-        // Schedule validation
+        // Validate after discovery completes and whenever topology or health changes.
         this.scheduleValidation();
       }
 
@@ -122,9 +127,7 @@ export class OperationalFramework extends EventEmitter {
   async shutdown(): Promise<void> {
     console.log('[OperationalFramework] Shutting down...');
 
-    if (this.validationInterval) {
-      clearInterval(this.validationInterval);
-    }
+    this.stopValidationScheduling();
 
     if (this.config.discovery.enabled) {
       const discovery = getDiscovery();
@@ -181,14 +184,16 @@ export class OperationalFramework extends EventEmitter {
       recentRemediations: remediation.getActions().slice(-20),
       recentGaps: [],
       overallHealth: 'healthy',
-      lastValidationTime: now,
-      nextValidationTime: new Date(now.getTime() + this.config.validation.intervalMs),
+      lastValidationTime: metadata.capturedAt,
+      nextValidationTime: null,
       criticalAlerts: [],
       warningAlerts: [],
     };
 
     // Compute overall health
-    const unhealthyServices = discovery.getServices().filter((s) => s.healthStatus !== 'healthy');
+    const unhealthyServices = discovery.getServices().filter(
+      (service) => service.healthStatus === 'degraded' || service.healthStatus === 'offline'
+    );
     if (unhealthyServices.length > 0) {
       state.overallHealth = 'degraded';
       state.warningAlerts.push(
@@ -240,18 +245,93 @@ export class OperationalFramework extends EventEmitter {
   }
 
   /**
-   * Schedule periodic validation
+   * Debounce validation until discovery or a meaningful service state changes.
    */
   private scheduleValidation(): void {
-    this.validationInterval = setInterval(async () => {
-      try {
-        await this.validate();
-      } catch (error) {
-        console.error(
-          `[OperationalFramework] Validation failed: ${error instanceof Error ? error.message : String(error)}`
-        );
+    const discovery = getDiscovery();
+    this.discoveryReady = !this.config.discovery.enabled || discovery.hasCompletedInitialDiscovery();
+    this.validationChangeListener = () => {
+      if (this.discoveryReady) this.queueValidation();
+    };
+    this.discoveryReadyListener = () => {
+      this.discoveryReady = true;
+      this.queueValidation();
+    };
+
+    discovery.on('discovery:completed', this.discoveryReadyListener);
+    discovery.on('discovery:error', this.discoveryReadyListener);
+    for (const event of [
+      'service:discovered',
+      'service:removed',
+      'service:updated',
+      'service:health_changed',
+      'application-services:registered',
+    ]) {
+      discovery.on(event, this.validationChangeListener);
+    }
+
+    if (this.discoveryReady) this.queueValidation();
+  }
+
+  private queueValidation(): void {
+    if (this.validationDebounceTimer) clearTimeout(this.validationDebounceTimer);
+    this.validationDebounceTimer = setTimeout(() => {
+      this.validationDebounceTimer = null;
+      if (this.validationInProgress) {
+        this.validationQueued = true;
+        return;
       }
-    }, this.config.validation.intervalMs);
+
+      this.validationInProgress = true;
+      void this.validate()
+        .catch((error) => {
+          console.error(
+            `[OperationalFramework] Validation failed: ${error instanceof Error ? error.message : String(error)}`
+          );
+        })
+        .finally(() => {
+          this.validationInProgress = false;
+          if (this.validationQueued) {
+            this.validationQueued = false;
+            this.queueValidation();
+          }
+        });
+    }, 100);
+  }
+
+  private stopValidationScheduling(): void {
+    if (this.validationChangeListener || this.discoveryReadyListener) {
+      const discovery = getDiscovery();
+      if (this.validationChangeListener) {
+        for (const event of [
+          'service:discovered',
+          'service:removed',
+          'service:updated',
+          'service:health_changed',
+          'application-services:registered',
+        ]) {
+          discovery.removeListener(event, this.validationChangeListener);
+        }
+        this.validationChangeListener = null;
+      }
+      if (this.discoveryReadyListener) {
+        discovery.removeListener('discovery:completed', this.discoveryReadyListener);
+        discovery.removeListener('discovery:error', this.discoveryReadyListener);
+        this.discoveryReadyListener = null;
+      }
+    }
+    if (this.validationDebounceTimer) {
+      clearTimeout(this.validationDebounceTimer);
+      this.validationDebounceTimer = null;
+    }
+    this.validationQueued = false;
+  }
+
+  /**
+   * Register the application's complete route inventory as operational components.
+   */
+  registerApplicationRoutes(routes: MappedRoute[]): void {
+    getDiscovery().registerApplicationRoutes(routes);
   }
 
   /**

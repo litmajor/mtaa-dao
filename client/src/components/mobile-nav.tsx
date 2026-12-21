@@ -167,7 +167,7 @@ export function MobileNav() {
       </nav>
 
       {/* Primary Bottom Navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl border-t border-gray-200/50 dark:border-gray-700/50 z-50 lg:hidden shadow-lg">
+      <nav className="fixed bottom-0 left-0 right-0 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800 z-50 md:hidden shadow-lg">
         <div className="flex items-center justify-around px-2 py-2 safe-area-inset-bottom">
           {primaryNavItems.map((item) => {
             const Icon = item.icon;
@@ -185,7 +185,7 @@ export function MobileNav() {
                 >
                   <div className="relative">
                     <Icon className="w-5 h-5" />
-                    {item.badge && item.badge > 0 && (
+                    {item.badge > 0 && (
                       <Badge
                         variant="destructive"
                         className="absolute -top-2 -right-2 h-4 w-4 p-0 flex items-center justify-center text-[10px]"
@@ -194,8 +194,7 @@ export function MobileNav() {
                       </Badge>
                     )}
                   </div>
-                  <span className="text-xs font-medium hidden xs:inline">{item.label}</span>
-                  <span className="text-xs font-medium xs:hidden">{item.shortLabel || item.label}</span>
+                  <span className="text-[11px] font-medium">{item.label}</span>
                 </Button>
               </Link>
             );

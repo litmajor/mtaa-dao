@@ -25,6 +25,7 @@ import { orderRouter } from '../../../services/orderRouter';
 import { opportunityEngine } from '../../../services/opportunityEngine';
 import { assetGraphService } from '../../../services/assetGraphService';
 import advancedModeGuard from '../../../middleware/advancedModeGuard';
+import { jobQueueService } from '../../../services/jobQueueService';
 
 const router = express.Router();
 
@@ -688,12 +689,22 @@ router.post('/:id/backtest', isAuthenticated, advancedModeGuard, async (req: Req
       [backtestJobId, id, 'backtest', 'pending']
     );
 
-    // Publish a lightweight notification for workers (optional)
-    try {
-      await redis.publish('backtest_jobs:queue', JSON.stringify({ jobId: backtestJobId, strategyId: id }));
-    } catch (err) {
-      logger.warn('[YUKI-STRATEGIES] Redis publish backtest job failed', { err });
-    }
+    await jobQueueService.queueJob('strategy-backtest', {
+      jobId: backtestJobId,
+      userId,
+      strategyId: id,
+      pair: params.tradingPair,
+      timeframe: params.timeframe,
+      stakeAmount: params.initialCapital,
+      startingCapital: params.initialCapital,
+      timerange: `${params.startDate}-${params.endDate}`,
+      enableOptimization: false,
+      engine: 'native',
+      params,
+    }, {
+      jobId: backtestJobId,
+      timeout: 900000,
+    });
 
     return res.status(202).json({
       success: true,

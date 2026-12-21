@@ -18,6 +18,7 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger';
+import { metricsCollector } from '../monitoring/metricsCollector';
 
 export type ExternalAPIType =
   | 'ccxt'
@@ -89,6 +90,13 @@ export class ExternalAPITracker {
    */
   recordCall(metric: APICallMetric): void {
     try {
+      metricsCollector.reportExternalApiRequest(
+        metric.type,
+        metric.statusCode,
+        metric.duration,
+        Boolean(metric.error)
+      );
+
       // Add to in-memory buffer
       this.calls.push(metric);
 

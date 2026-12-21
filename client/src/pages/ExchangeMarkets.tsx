@@ -137,9 +137,16 @@ const useExchangeAssets = (exchangeName: string | null) => {
     queryFn: async () => {
       try {
         const resp = await authClient.get<any>(`/api/v1/yuki/market/top?limit=${limit}`);
-        const body = resp.data || {};
-        // server returns { success: true, data: [ ... ] }
-        const list = body.data || [];
+        const body = resp?.data || resp || {};
+        const list = Array.isArray(body)
+          ? body
+          : Array.isArray(body.data)
+          ? body.data
+          : Array.isArray(body.data?.assets)
+          ? body.data.assets
+          : Array.isArray(body.assets)
+          ? body.assets
+          : [];
         return list.map((a: any, idx: number) => ({ ...a, rank: a.rank || idx + 1 }));
       } catch (error) {
         console.error('Failed to fetch top assets:', error);

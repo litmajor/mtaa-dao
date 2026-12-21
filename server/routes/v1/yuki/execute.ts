@@ -29,6 +29,8 @@ import type { BridgeProtocol } from '../../../services/bridgeIntegration';
 import { FlashLoanSimulator } from '../../../services/tradingDexSimulator';
 import { serverWalletExecutionGate } from '../../../middleware/serverWalletExecution';
 import { gasPriceOracle } from '../../../services/gasPriceOracle';
+import { eq } from 'drizzle-orm';
+import type { TransactionDescription } from 'ethers';
 
 const router = express.Router();
 const bridgeIntegration = new BridgeIntegration();
@@ -790,6 +792,64 @@ router.post('/move/confirm', isAuthenticated, async (req: Request, res: Response
     const receipt = await provider.getTransactionReceipt(data.txHash);
     if (!receipt || receipt.status !== 1) {
       return res.status(409).json({ success: false, error: 'Transaction not confirmed on-chain yet or reverted' });
+    }
+
+    const transaction = await provider.getTransaction(data.txHash);
+    if (!transaction) {
+      return res.status(409).json({ success: false, error: 'Transaction data unavailable' });
+    }
+    if (transaction.chainId !== BigInt(data.chainId)) {
+      return res.status(409).json({ success: false, error: 'Transaction chain does not match claimed chain' });
+    }
+
+    const nativeAssets = new Set(['CELO', 'ETH', 'MATIC', 'BNB', 'AVAX']);
+    const normalizedToken = data.token.toUpperCase();
+    if (nativeAssets.has(normalizedToken)) {
+      if (transaction.to?.toLowerCase() !== data.recipient.toLowerCase()) {
+        return res.status(409).json({ success: false, error: 'Recipient does not match on-chain transaction' });
+      }
+      const claimedValue = ethers.parseEther(data.amount);
+      if (transaction.value !== claimedValue) {
+        return res.status(409).json({ success: false, error: 'Amount does not match on-chain transaction' });
+      }
+    } else {
+      if (!/^0x[a-fA-F0-9]{40}$/.test(data.token)) {
+        return res.status(400).json({ success: false, error: 'Token must be an ERC-20 contract address' });
+      }
+      if (transaction.to?.toLowerCase() !== data.token.toLowerCase()) {
+        return res.status(409).json({ success: false, error: 'Token contract does not match on-chain transaction' });
+      }
+      const iface = new ethers.Interface([
+        'function transfer(address to, uint256 amount)',
+        'function decimals() view returns (uint8)',
+      ]);
+      let decoded: TransactionDescription;
+      try {
+        decoded = iface.parseTransaction({ data: transaction.data });
+      } catch {
+        return res.status(409).json({ success: false, error: 'Transaction is not a token transfer' });
+      }
+      if (decoded.name !== 'transfer') {
+        return res.status(409).json({ success: false, error: 'Transaction is not a token transfer' });
+      }
+      if (String(decoded.args.to).toLowerCase() !== data.recipient.toLowerCase()) {
+        return res.status(409).json({ success: false, error: 'Recipient does not match on-chain transfer' });
+      }
+      const tokenContract = new ethers.Contract(data.token, ['function decimals() view returns (uint8)'], provider);
+      const decimals = Number(await tokenContract.decimals());
+      const claimedValue = ethers.parseUnits(data.amount, decimals);
+      if (BigInt(decoded.args.amount.toString()) !== claimedValue) {
+        return res.status(409).json({ success: false, error: 'Amount does not match on-chain transfer' });
+      }
+    }
+
+    const existing = await db
+      .select({ id: walletTransactions.id })
+      .from(walletTransactions)
+      .where(eq(walletTransactions.transactionHash, data.txHash))
+      .limit(1);
+    if (existing.length > 0) {
+      return res.status(409).json({ success: false, error: 'Transaction hash has already been confirmed' });
     }
 
     await db.insert(walletTransactions).values({

@@ -25,6 +25,7 @@ import { cacheManager } from '../core/consolidation/DataCacheConsolidation';
 import { ccxtService, CCXTSymbolError } from './ccxtService';
 import { symbolUniverseService } from './symbolUniverseService';
 import { logger } from '../utils/logger';
+import { isExcludedCexPair } from '../utils/cexMarketPolicy';
 import { type Pool } from 'pg';
 
 export interface PriceData {
@@ -104,10 +105,18 @@ export class CEXPriceCollector {
     tradingPairs?: string[]
   ): Promise<CollectionResult> {
     const startTime = Date.now();
-    const pairs =
+    const requestedPairs =
       (tradingPairs && tradingPairs.length > 0)
         ? tradingPairs
         : (await symbolUniverseService.getSupportedPairs(exchange as string));
+    const excludedPairs = requestedPairs.filter(isExcludedCexPair);
+    const pairs = requestedPairs.filter((pair) => !isExcludedCexPair(pair));
+
+    if (excludedPairs.length > 0) {
+      logger.info(
+        `[CEXPriceCollector] Skipping ${excludedPairs.length} excluded pair(s) for ${exchange}`
+      );
+    }
 
     logger.info(
       `[CEXPriceCollector] Starting collection for ${exchange} — ${pairs.length} pairs: ` +
@@ -377,15 +386,9 @@ export class CEXPriceCollector {
   ): Promise<any | null> {
     // Simplified: rely on CCXTAggregator.formatSymbolForExchange and
     // getTickerFromExchange to perform symbol normalization and market loading.
-    try {
-      const ticker = await ccxtService.getTickerFromExchange(exchange as string, originalPair);
-      if (!ticker) return null;
-      return { ...ticker, _resolvedSymbol: ticker.symbol };
-    } catch (error: any) {
-      // If CCXT reports the symbol is not supported on this exchange, return null
-      if (error instanceof CCXTSymbolError) return null;
-      throw error;
-    }
+    const ticker = await ccxtService.getTickerFromExchange(exchange as string, originalPair);
+    if (!ticker) return null;
+    return { ...ticker, _resolvedSymbol: ticker.symbol };
   }
 
   /**

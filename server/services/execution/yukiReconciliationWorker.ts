@@ -195,6 +195,23 @@ export class YukiReconciliationWorker {
               },
             });
             stats.settled++;
+          } else if (order.status === 'open' && typeof order.filled === 'number' && order.filled > 0) {
+            await this.deps.recordFinding({
+              findingKey: `yuki:cex:partial_fill:${op.id}:${String(order.filled)}`,
+              domain: 'yuki_cex',
+              ruleId: 'cex_order_partial_fill',
+              severity: 'medium',
+              operationId: op.id,
+              expectedState: { orderId: op.externalReference, status: 'closed' },
+              observedState: {
+                status: order.status,
+                filled: order.filled,
+                average: order.average,
+              },
+              evidenceReferences: [op.externalReference],
+              actor: 'yuki-reconciliation-worker',
+            });
+            stats.findingsOpened++;
           } else if (['canceled', 'cancelled', 'rejected', 'expired'].includes(order.status)) {
             await this.deps.transitionOperation(op.id, 'failed', {
               actor: 'yuki-reconciliation-worker',

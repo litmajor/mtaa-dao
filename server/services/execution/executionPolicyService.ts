@@ -310,6 +310,8 @@ export class ExecutionPolicyService {
         domain: intent.domain,
         scopeType: intent.scope.type,
         authorizationMode: intent.authorization.mode,
+        intentScope: intent.scope,
+        intentParams: intent.params,
         notionalUSD,
         oraclePriceUsd: oracle.priceUsd,
         evaluatedAt: now.toISOString(),

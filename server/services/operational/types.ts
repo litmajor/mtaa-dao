@@ -20,6 +20,7 @@ export enum ServiceType {
   MESSAGE_QUEUE = 'message_queue',
   LLM_SERVICE = 'llm_service',
   EXTERNAL_API = 'external_api',
+  APPLICATION_COMPONENT = 'application_component',
 }
 
 export enum ServiceHealthStatus {
@@ -378,7 +379,7 @@ export interface OperationalState {
   // Indicators
   overallHealth: 'healthy' | 'degraded' | 'critical';
   lastValidationTime: Date;
-  nextValidationTime: Date;
+  nextValidationTime: Date | null;
   
   // Warnings
   criticalAlerts: string[];

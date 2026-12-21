@@ -80,13 +80,14 @@ export const API_CONFIG = {
 // Helper function to fetch data
 export async function fetchAPI(endpoint: string, options?: RequestInit) {
   try {
-    const response = await fetch(endpoint, {
-      headers: {
-        'Content-Type': 'application/json',
-        ...(await authClient.getAuthHeaders()),
-      },
-      ...options,
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...authClient.getAuthHeaders(),
+    };
+    new Headers(options?.headers).forEach((value, key) => {
+      headers[key] = value;
     });
+    const response = await authClient.fetch(endpoint, { ...options, headers });
 
     if (!response.ok) {
       throw new Error(`API Error: ${response.status} ${response.statusText}`);

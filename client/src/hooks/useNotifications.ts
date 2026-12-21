@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { authClient } from '@/utils/authClient';
 import { type Socket } from 'socket.io-client';
 import { API_CONFIG } from '@/config/apiConfig';
-import { getSharedSocket } from '@/hooks/useSharedSocket';
+import { disconnectSharedSocket, getSharedSocket } from '@/hooks/useSharedSocket';
+import { useAuth } from '@/contexts/auth-context';
 
 export interface AppNotification {
   id: string;
@@ -21,6 +22,7 @@ export interface AppNotification {
 const SSE_FALLBACK_DELAY_MS = 4000;
 
 export function useNotifications() {
+  const { isAuthenticated } = useAuth();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const queryClient = useQueryClient();
@@ -55,22 +57,17 @@ export function useNotifications() {
   // ---------------------------------------------------------------------
   // Socket.IO connection
   //
-  // Auth here is cookie-based (httpOnly `access_token` cookie — see
-  // authClient.ts). There is no client-readable token to pass via `auth`/
-  // `query`; the previous version called `authClient.getToken()`, which
-  // does not exist on authClient and threw on mount. `withCredentials: true`
-  // lets the httpOnly cookie ride the handshake automatically, same as
-  // every authClient fetch call.
-  //
-  // COMPANION BACKEND CHANGE NEEDED: server/index.ts's `io.use()` currently
-  // reads `socket.handshake.query.token || socket.handshake.auth?.token` —
-  // it also needs to parse and verify the `access_token` cookie from the
-  // handshake headers (mirroring the cookie-preference fix already applied
-  // to `authenticate()` in auth.ts). Without that, this connects at the
-  // transport level but `socket.userId` never resolves, so the connection
-  // silently never joins the user's notification room.
+  // The Socket.IO handshake sends the httpOnly access cookie; the server
+  // verifies it before joining the user's notification room.
   // ---------------------------------------------------------------------
   useEffect(() => {
+    if (!isAuthenticated) {
+      disconnectSharedSocket();
+      setSocket(null);
+      setIsConnected(false);
+      return;
+    }
+
     const sharedSocket = getSharedSocket();
 
     const handleConnect = () => {
@@ -104,7 +101,7 @@ export function useNotifications() {
       sharedSocket.off('connect_error', handleConnectError);
       sharedSocket.off('new_notification', handleNewNotification);
     };
-  }, [pushNotification]);
+  }, [isAuthenticated, pushNotification]);
 
   // ---------------------------------------------------------------------
   // SSE fallback
@@ -114,14 +111,19 @@ export function useNotifications() {
   // re-ran on every `isConnected` flip, which could open/close the
   // EventSource repeatedly during Socket.IO's own reconnection attempts.
   //
-  // Also fixed: the previous version passed `?token=` on the URL — that
-  // token doesn't exist client-side (see above), and putting one in a query
-  // string would leak it into server/proxy logs regardless. `withCredentials`
-  // is the correct equivalent here; the `/api/sse/notifications` route needs
-  // to sit behind the same cookie-based `authenticate` middleware as the
-  // rest of the API for this to actually authenticate.
+  // Credentials are sent as cookies; guest sessions never open an SSE stream.
   // ---------------------------------------------------------------------
   useEffect(() => {
+    if (!isAuthenticated) {
+      if (sseFallbackTimerRef.current) {
+        clearTimeout(sseFallbackTimerRef.current);
+        sseFallbackTimerRef.current = null;
+      }
+      sseRef.current?.close();
+      sseRef.current = null;
+      return;
+    }
+
     if (isConnected) {
       if (sseFallbackTimerRef.current) {
         clearTimeout(sseFallbackTimerRef.current);
@@ -138,7 +140,7 @@ export function useNotifications() {
       if (isConnected || sseRef.current) return; // socket connected in the meantime
 
       const backendUrl = API_CONFIG.BASE_URL;
-      const es = new EventSource(`${backendUrl}/api/sse/notifications`, {
+      const es = new EventSource(`${backendUrl}/api/system/sse/notifications`, {
         withCredentials: true,
       } as EventSourceInit);
 
@@ -168,7 +170,7 @@ export function useNotifications() {
         sseFallbackTimerRef.current = null;
       }
     };
-  }, [isConnected, pushNotification]);
+  }, [isAuthenticated, isConnected, pushNotification]);
 
   // Final cleanup on unmount
   useEffect(() => {
@@ -192,7 +194,12 @@ export function useNotifications() {
   };
 }
 
-export function useNotificationData(filter: 'all' | 'unread' | 'high' = 'all') {
+export function useNotificationData(
+  filter: 'all' | 'unread' | 'high' = 'all',
+  realtimeConnected = false,
+) {
+  const { isAuthenticated } = useAuth();
+
   return useQuery({
     queryKey: ['notifications', filter],
     queryFn: async () => {
@@ -208,6 +215,7 @@ export function useNotificationData(filter: 'all' | 'unread' | 'high' = 'all') {
         `/api/notifications?${params}`
       );
     },
-    refetchInterval: 30000, // backup poll in case both WS and SSE are down
+    enabled: isAuthenticated,
+    refetchInterval: realtimeConnected ? false : 5 * 60 * 1000,
   });
 }

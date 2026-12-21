@@ -74,7 +74,9 @@ export const auditMiddleware = (req: Request, res: Response, next: NextFunction)
         timestamp: new Date(endTime),
         userId: userId,
         userEmail: userEmail,
-        action: getActionFromRequest(req, resolvedEndpoint),
+        action: res.statusCode === 401 && !userId && !isCredentialEndpoint(resolvedEndpoint)
+          ? 'failed_authentication'
+          : getActionFromRequest(req, resolvedEndpoint),
         resource: getResourceFromRequest(req, resolvedEndpoint),
         resourceId: req.params.id || req.params.daoId || req.params.proposalId,
         method: req.method,
@@ -87,7 +89,9 @@ export const auditMiddleware = (req: Request, res: Response, next: NextFunction)
           bodySize: JSON.stringify(body).length
         },
         severity: getSeverityFromRequest(req, res.statusCode, resolvedEndpoint),
-        category: getCategoryFromRequest(req, resolvedEndpoint)
+        category: res.statusCode === 401 && !userId
+          ? 'auth'
+          : getCategoryFromRequest(req, resolvedEndpoint)
       };
       
       void auditLogger.log(entry);
@@ -124,6 +128,7 @@ function shouldSkipAuditRequest(req: Request, endpoint: string, statusCode: numb
 
   const method = req.method.toUpperCase();
   const normalizedEndpoint = endpoint.toLowerCase();
+  if (method === 'GET' && statusCode === 401 && !req.user) return true;
   if (
     method === 'GET'
     && (normalizedEndpoint === '/api/docs' || normalizedEndpoint.startsWith('/api/docs/'))
@@ -139,6 +144,13 @@ function shouldSkipAuditRequest(req: Request, endpoint: string, statusCode: numb
     && normalizedEndpoint === '/api/auth/user'
     && statusCode === 401
     && !req.user;
+}
+
+function isCredentialEndpoint(endpoint: string): boolean {
+  const normalizedEndpoint = endpoint.toLowerCase();
+  return normalizedEndpoint.includes('/auth/login')
+    || normalizedEndpoint.includes('/auth/register')
+    || normalizedEndpoint.includes('/auth/refresh-token');
 }
 
 function getActionFromRequest(req: Request, endpoint: string): string {
@@ -175,6 +187,9 @@ function getResourceFromRequest(req: Request, endpoint: string): string {
 
 export function getSeverityFromRequest(req: Request, statusCode: number, endpoint: string): AuditLogEntry['severity'] {
   const normalizedEndpoint = (endpoint || req.path).toLowerCase();
+  if (statusCode === 401 && !req.user && !isCredentialEndpoint(normalizedEndpoint)) {
+    return 'low';
+  }
   if (
     req.method.toUpperCase() === 'GET' &&
     ['/api/features', '/api/features/flags', '/api/features/gating-status'].includes(normalizedEndpoint) &&

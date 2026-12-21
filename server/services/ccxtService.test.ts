@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import ccxtService from '../services/ccxtService';
+import ccxtService, { CCXTSymbolError } from '../services/ccxtService';
 
 describe('CCXT Service - Phase 1', () => {
   /**
@@ -57,8 +57,29 @@ describe('CCXT Service - Phase 1', () => {
    * ==========================================
    */
   describe('Price Discovery', () => {
+    it('does not request CELO pairs from centralized exchanges', async () => {
+      await expect(
+        ccxtService.getTickerFromExchange('binance', 'CELO/USDT')
+      ).rejects.toBeInstanceOf(CCXTSymbolError);
+      await expect(
+        ccxtService.getTickerFromExchange('coinbase', 'CGLD/USD')
+      ).rejects.toBeInstanceOf(CCXTSymbolError);
+      await expect(
+        ccxtService.getTickerFromExchange('binance', 'BTC/CELO')
+      ).rejects.toBeInstanceOf(CCXTSymbolError);
+      await expect(
+        ccxtService.getTickerFromExchange('binance', 'CCOP/USD')
+      ).rejects.toBeInstanceOf(CCXTSymbolError);
+      await expect(
+        ccxtService.getOHLCVFromExchange('binance', 'CELO/USDT', '1h', 24)
+      ).resolves.toBeNull();
+      await expect(
+        ccxtService.getOHLCVFromExchange('binance', 'CCOP/USD', '1h', 24)
+      ).resolves.toBeNull();
+    });
+
     it('should fetch ticker from binance', async () => {
-      const price = await ccxtService.getTickerFromExchange('binance', 'CELO');
+      const price = await ccxtService.getTickerFromExchange('binance', 'BTC');
       expect(price).not.toBeNull();
       expect(price).toHaveProperty('bid');
       expect(price).toHaveProperty('ask');
@@ -68,7 +89,7 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should fetch prices from multiple exchanges', async () => {
-      const prices = await ccxtService.getPricesFromMultipleExchanges('CELO', [
+      const prices = await ccxtService.getPricesFromMultipleExchanges('BTC', [
         'binance',
         'coinbase',
         'kraken'
@@ -86,16 +107,16 @@ describe('CCXT Service - Phase 1', () => {
     it('should cache prices for 30 seconds', async () => {
       // First call
       const start = Date.now();
-      const price1 = await ccxtService.getTickerFromExchange('binance', 'CELO');
+      const price1 = await ccxtService.getTickerFromExchange('binance', 'BTC');
 
       // Second call (should be from cache)
-      const price2 = await ccxtService.getTickerFromExchange('binance', 'CELO');
+      const price2 = await ccxtService.getTickerFromExchange('binance', 'BTC');
 
       expect(price1).toEqual(price2);
     });
 
     it('should find best price across exchanges', async () => {
-      const result = await ccxtService.getBestPrice('CELO', ['binance', 'coinbase']);
+      const result = await ccxtService.getBestPrice('BTC', ['binance', 'coinbase']);
 
       expect(result).toHaveProperty('best');
       expect(result).toHaveProperty('all');
@@ -116,7 +137,7 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should handle unavailable exchanges gracefully', async () => {
-      const prices = await ccxtService.getPricesFromMultipleExchanges('CELO', [
+      const prices = await ccxtService.getPricesFromMultipleExchanges('BTC', [
         'binance',
         'nonexistent_exchange'
       ]);
@@ -134,7 +155,7 @@ describe('CCXT Service - Phase 1', () => {
    */
   describe('OHLCV (Candle) Data', () => {
     it('should fetch OHLCV from binance', async () => {
-      const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'CELO', '1h', 24);
+      const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'BTC', '1h', 24);
 
       expect(ohlcv).not.toBeNull();
       expect(Array.isArray(ohlcv)).toBe(true);
@@ -148,8 +169,8 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should cache OHLCV for 5 minutes', async () => {
-      const ohlcv1 = await ccxtService.getOHLCVFromExchange('binance', 'CELO', '1h', 24);
-      const ohlcv2 = await ccxtService.getOHLCVFromExchange('binance', 'CELO', '1h', 24);
+      const ohlcv1 = await ccxtService.getOHLCVFromExchange('binance', 'BTC', '1h', 24);
+      const ohlcv2 = await ccxtService.getOHLCVFromExchange('binance', 'BTC', '1h', 24);
 
       expect(ohlcv1).toEqual(ohlcv2);
     });
@@ -158,14 +179,14 @@ describe('CCXT Service - Phase 1', () => {
       const timeframes = ['1h', '4h', '1d'];
 
       for (const tf of timeframes) {
-        const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'CELO', tf, 24);
+        const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'BTC', tf, 24);
         expect(ohlcv).not.toBeNull();
         expect((ohlcv as any[]).length).toBeGreaterThan(0);
       }
     });
 
     it('should get OHLCV from best available source', async () => {
-      const result = await ccxtService.getOHLCV('CELO', '1h', 24);
+      const result = await ccxtService.getOHLCV('BTC', '1h', 24);
 
       expect(result).toHaveProperty('data');
       expect(result).toHaveProperty('source');
@@ -174,7 +195,7 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should handle limited OHLCV requests', async () => {
-      const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'CELO', '1h', 5);
+      const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'BTC', '1h', 5);
 
       expect((ohlcv as any[]).length).toBeLessThanOrEqual(5);
     });
@@ -187,7 +208,7 @@ describe('CCXT Service - Phase 1', () => {
    */
   describe('Order Validation', () => {
     it('should validate valid market order', async () => {
-      const validation = await ccxtService.validateOrder('binance', 'CELO', 'buy', 10);
+      const validation = await ccxtService.validateOrder('binance', 'BTC', 'buy', 10);
 
       expect(validation.valid).toBe(true);
       expect(validation.errors).toHaveLength(0);
@@ -195,7 +216,7 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should reject order with invalid exchange', async () => {
-      const validation = await ccxtService.validateOrder('nonexistent', 'CELO', 'buy', 10);
+      const validation = await ccxtService.validateOrder('nonexistent', 'BTC', 'buy', 10);
 
       expect(validation.valid).toBe(false);
       expect(validation.errors.length).toBeGreaterThan(0);
@@ -209,7 +230,7 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should reject order with amount too small', async () => {
-      const validation = await ccxtService.validateOrder('binance', 'CELO', 'buy', 0.00001);
+      const validation = await ccxtService.validateOrder('binance', 'BTC', 'buy', 0.00001);
 
       // May be valid or invalid depending on market minimums
       expect(validation).toHaveProperty('valid');
@@ -219,10 +240,10 @@ describe('CCXT Service - Phase 1', () => {
     it('should validate limit order with price', async () => {
       const validation = await ccxtService.validateOrder(
         'binance',
-        'CELO',
+        'BTC',
         'buy',
         10,
-        0.65
+        65000
       );
 
       expect(validation.valid).toBe(true);
@@ -230,7 +251,7 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should return market information from validation', async () => {
-      const validation = await ccxtService.validateOrder('binance', 'CELO', 'buy', 10);
+      const validation = await ccxtService.validateOrder('binance', 'BTC', 'buy', 10);
 
       const market = validation.market;
       expect(market).toHaveProperty('id');
@@ -295,7 +316,7 @@ describe('CCXT Service - Phase 1', () => {
 
     it('should clear all caches', () => {
       // Populate cache
-      ccxtService.getTickerFromExchange('binance', 'CELO');
+      ccxtService.getTickerFromExchange('binance', 'BTC');
 
       // Clear
       ccxtService.clearCaches();
@@ -317,14 +338,14 @@ describe('CCXT Service - Phase 1', () => {
     it('should handle network timeout gracefully', async () => {
       // This would require mocking network errors
       // For now, just verify the method exists and completes
-      const price = await ccxtService.getTickerFromExchange('binance', 'CELO');
+      const price = await ccxtService.getTickerFromExchange('binance', 'BTC');
       expect(typeof price === 'object' || price === null).toBe(true);
     });
 
     it('should handle rate limiting', async () => {
       // Make multiple rapid requests
       const promises = Array(5).fill(0).map(() =>
-        ccxtService.getTickerFromExchange('binance', 'CELO')
+        ccxtService.getTickerFromExchange('binance', 'BTC')
       );
 
       const results = await Promise.all(promises);
@@ -333,9 +354,9 @@ describe('CCXT Service - Phase 1', () => {
 
     it('should handle concurrent requests', async () => {
       const promises = [
-        ccxtService.getTickerFromExchange('binance', 'CELO'),
-        ccxtService.getTickerFromExchange('coinbase', 'CELO'),
-        ccxtService.getOHLCVFromExchange('binance', 'CELO', '1h', 24),
+        ccxtService.getTickerFromExchange('binance', 'BTC'),
+        ccxtService.getTickerFromExchange('coinbase', 'BTC'),
+        ccxtService.getOHLCVFromExchange('binance', 'BTC', '1h', 24),
         ccxtService.getMarkets('binance')
       ];
 
@@ -345,7 +366,7 @@ describe('CCXT Service - Phase 1', () => {
 
     it('should handle symbol format variations', async () => {
       // Test various symbol formats
-      const formats = ['CELO', 'CELO/USDC', 'CELO/USDT'];
+      const formats = ['BTC', 'BTC/USDC', 'BTC/USDT'];
 
       for (const format of formats) {
         const price = await ccxtService.getTickerFromExchange('binance', format);
@@ -372,11 +393,11 @@ describe('CCXT Service - Phase 1', () => {
   describe('Performance', () => {
     it('should return cached price within 5ms', async () => {
       // First call (populates cache)
-      await ccxtService.getTickerFromExchange('binance', 'CELO');
+      await ccxtService.getTickerFromExchange('binance', 'BTC');
 
       // Second call (should be cached)
       const start = performance.now();
-      const price = await ccxtService.getTickerFromExchange('binance', 'CELO');
+      const price = await ccxtService.getTickerFromExchange('binance', 'BTC');
       const elapsed = performance.now() - start;
 
       expect(price).not.toBeNull();
@@ -384,7 +405,7 @@ describe('CCXT Service - Phase 1', () => {
     });
 
     it('should handle multiple simultaneous price requests', async () => {
-      const symbols = ['CELO', 'USDC', 'USDT'];
+      const symbols = ['BTC', 'USDC', 'USDT'];
       const exchanges = ['binance', 'coinbase'];
 
       const start = performance.now();
@@ -409,7 +430,7 @@ describe('CCXT Service - Phase 1', () => {
  */
 describe('CCXT Service - Integration (Live API)', () => {
   it('should connect to live Binance API', async () => {
-    const price = await ccxtService.getTickerFromExchange('binance', 'CELO');
+    const price = await ccxtService.getTickerFromExchange('binance', 'BTC');
 
     expect(price).not.toBeNull();
     expect(price!.bid).toBeGreaterThan(0);
@@ -417,7 +438,7 @@ describe('CCXT Service - Integration (Live API)', () => {
   });
 
   it('should provide realistic price data', async () => {
-    const prices = await ccxtService.getPricesFromMultipleExchanges('CELO', [
+    const prices = await ccxtService.getPricesFromMultipleExchanges('BTC', [
       'binance',
       'coinbase'
     ]);
@@ -433,7 +454,7 @@ describe('CCXT Service - Integration (Live API)', () => {
   });
 
   it('should provide consistent OHLCV data', async () => {
-    const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'CELO', '1h', 24);
+    const ohlcv = await ccxtService.getOHLCVFromExchange('binance', 'BTC', '1h', 24);
 
     expect(ohlcv).not.toBeNull();
     expect((ohlcv as any[]).length).toBe(24);

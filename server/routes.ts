@@ -1285,11 +1285,24 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
   // === V1 TREASURY ROUTES ===
   // DAO-scoped treasury analysis
   // Dynamically import V1 routers to avoid top-level await issues
-  v1DaosRouter = (await import('./routes/v1/daos')).default;
-  v1TreasuryRouter = (await import('./routes/v1/treasury')).default;
-  v1WalletsRouter = (await import('./routes/v1/wallets')).default;
-  const v1BotsRouter = (await import('./routes/v1/bots')).default;
-  const v1SettingsRouter = (await import('./routes/v1/settings')).default;
+  const [
+    v1DaosModule,
+    v1TreasuryModule,
+    v1WalletsModule,
+    v1BotsModule,
+    v1SettingsModule,
+  ] = await Promise.all([
+    import('./routes/v1/daos'),
+    import('./routes/v1/treasury'),
+    import('./routes/v1/wallets'),
+    import('./routes/v1/bots'),
+    import('./routes/v1/settings'),
+  ]);
+  v1DaosRouter = v1DaosModule.default;
+  v1TreasuryRouter = v1TreasuryModule.default;
+  v1WalletsRouter = v1WalletsModule.default;
+  const v1BotsRouter = v1BotsModule.default;
+  const v1SettingsRouter = v1SettingsModule.default;
 
   app.use('/api/v1/daos', v1DaosRouter);
   // System-level treasury monitoring

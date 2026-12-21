@@ -175,6 +175,10 @@ export class CrossChainSwapService {
    * Execute cross-chain swap with processing guardrails
    */
   async executeSwap(userId: string, quote: SwapQuote, userAddress: string): Promise<SwapExecution> {
+    throw new AppError(
+      'Platform-signed cross-chain swaps are disabled. Use non-custodial prepare/sign/confirm.',
+      403
+    );
     try {
       this.logger.info(`Registering cross-chain swap for account signature alignment: ${userId}`);
 

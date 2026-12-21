@@ -18,6 +18,7 @@
 
 import { logger } from '../utils/logger';
 import { db } from '../db';
+import { metricsCollector } from '../monitoring/metricsCollector';
 import { eq } from 'drizzle-orm';
 import { getGatewayAgentService } from '../core/agents/gateway/service';
 import { getGatewayService } from './gateway';
@@ -252,6 +253,15 @@ function getErrorMessage(error: unknown): string {
   return String(error);
 }
 
+function retryAfterMs(value: string | null, now: number): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+
+  const retryAt = Date.parse(value);
+  return Number.isNaN(retryAt) ? undefined : Math.max(0, retryAt - now);
+}
+
 // ─────────────────────────────────────────────────────────────
 // Service
 // ─────────────────────────────────────────────────────────────
@@ -349,6 +359,11 @@ export class PriceOracleService {
   private sourceCooldownUntil = new Map<PriceSource, number>();
   private coinGeckoBatchCache = new Map<string, { expiresAt: number; prices: Map<string, PriceData> }>();
   private coinGeckoBatchInFlight = new Map<string, Promise<Map<string, PriceData>>>();
+  private coinGeckoValuationCache = new TtlMap<SourceQuote>();
+  private coinGeckoValuationUnavailable = new TtlMap<boolean>();
+  private coinGeckoRequestQueue: Promise<void> = Promise.resolve();
+  private nextCoinGeckoRequestAt = 0;
+  private readonly coinGeckoMinimumRequestIntervalMs = 2_000;
 
   constructor() {
     this.subscribeToGatewayEvents();
@@ -680,6 +695,7 @@ export class PriceOracleService {
     options: ValuationOptions = {}
   ): Promise<Map<string, ValuationPrice>> {
     const out = new Map<string, ValuationPrice>();
+    await this.prefetchCoinGeckoValuations(symbols, options);
     await Promise.all(
       symbols.map(async (s) => {
         const v = await this.getValuationPrice(s, options);
@@ -687,6 +703,33 @@ export class PriceOracleService {
       })
     );
     return out;
+  }
+
+  private async prefetchCoinGeckoValuations(
+    symbols: string[],
+    options: ValuationOptions
+  ): Promise<void> {
+    await this.allowlistReady;
+    const minSources = options.minSources ?? cfg.valuationMinSources;
+    const haircutKey = options.applyHaircut !== false ? 'haircut' : 'raw';
+    const maxDeviationPct = options.maxDeviationPct;
+    const toFetch = Array.from(new Set(symbols.map((symbol) => symbol.toUpperCase())))
+      .filter((symbol) => {
+        const allow = this.valuationAllowlist.get(symbol);
+        if (!allow?.coingeckoId || !this.symbolToGeckoId.has(symbol)) return false;
+        if (this.coinGeckoValuationCache.has(symbol)) return false;
+        if (this.coinGeckoValuationUnavailable.has(symbol)) return false;
+        const cacheKey = `${symbol}:${minSources}:${maxDeviationPct ?? allow.maxDeviationPct}:${haircutKey}:${this.allowlistVersion}`;
+        if (this.valuationCache.has(cacheKey) || this.pendingValuationRequests.has(cacheKey)) return false;
+        return !this.hasActiveFailureCooldown(symbol, 'coingecko');
+      });
+
+    if (!toFetch.length) return;
+
+    const batchSize = 40;
+    for (let index = 0; index < toFetch.length; index += batchSize) {
+      await this.getPricesFromCoinGecko(toFetch.slice(index, index + batchSize));
+    }
   }
 
   /** Symbols permitted for settlement / TVL */
@@ -749,6 +792,8 @@ export class PriceOracleService {
     this.valuationAllowlist = next;
     this.allowlistVersion += 1;
     this.valuationCache.clear();
+    this.coinGeckoValuationCache.clear();
+    this.coinGeckoValuationUnavailable.clear();
     logger.info('[PriceOracle] Valuation allowlist reloaded', { count: next.size });
     return next.size;
   }
@@ -1176,16 +1221,26 @@ export class PriceOracleService {
       return null;
     }
 
-    try {
-      if (this.shouldApplyBackoff()) await this.waitForBackoff();
+    const cached = this.coinGeckoValuationCache.get(symbol.toUpperCase());
+    if (cached) return cached;
+    if (this.coinGeckoValuationUnavailable.has(symbol.toUpperCase())) {
+      this.note(symbol, 'coingecko', 'no fresh batch quote is available');
+      return null;
+    }
+    if (this.hasActiveFailureCooldown(symbol, 'coingecko')) {
+      this.note(symbol, 'coingecko', 'source failure cooldown is active');
+      return null;
+    }
 
-      const res = await fetch(
+    try {
+      const res = await this.requestCoinGecko(
         `${COINGECKO_API}/simple/price?ids=${id}&vs_currencies=usd&include_last_updated_at=true`,
         { signal: AbortSignal.timeout(5_000) }
       );
       if (res.status === 429) {
         this.note(symbol, 'coingecko', 'rate limited (429)');
-        this.applyBackoff();
+        this.applyBackoff(res.headers.get('Retry-After'));
+        this.markFetchFailed(symbol, 'coingecko');
         logger.warn('[PriceOracle:Valuation] CoinGecko rate limited', {
           symbol,
           retryAfter: res.headers.get('Retry-After'),
@@ -1194,6 +1249,7 @@ export class PriceOracleService {
       }
       if (!res.ok) {
         this.note(symbol, 'coingecko', `request failed with HTTP ${res.status}`);
+        this.markFetchFailed(symbol, 'coingecko');
         logger.warn('[PriceOracle:Valuation] CoinGecko request failed', {
           symbol,
           status: res.status,
@@ -1216,12 +1272,14 @@ export class PriceOracleService {
         !Number.isFinite(row?.last_updated_at)
       ) {
         this.note(symbol, 'coingecko', `no usable price or last_updated_at for id "${id}" (id wrong or renamed?)`);
+        this.markFetchFailed(symbol, 'coingecko');
         return null;
       }
 
       const asOf = row.last_updated_at * 1000;
       if (Date.now() - asOf > cfg.valuationMaxAgeMs * 4 || asOf > Date.now() + 1_000) {
         this.note(symbol, 'coingecko', `quote is ${Math.round((Date.now() - asOf) / 1000)}s old; the limit is ${Math.round((cfg.valuationMaxAgeMs * 4) / 1000)}s`);
+        this.markFetchFailed(symbol, 'coingecko');
         return null;
       }
 
@@ -1232,6 +1290,7 @@ export class PriceOracleService {
       };
     } catch (error) {
       this.note(symbol, 'coingecko', `request threw: ${getErrorMessage(error)}`);
+      this.markFetchFailed(symbol, 'coingecko');
       logger.warn('[PriceOracle:Valuation] CoinGecko request threw', {
         symbol,
         error: getErrorMessage(error),
@@ -1411,13 +1470,12 @@ export class PriceOracleService {
     coinId: string
   ): Promise<PriceData | null> {
     try {
-      if (this.shouldApplyBackoff()) await this.waitForBackoff();
-      const res = await fetch(
+      const res = await this.requestCoinGecko(
         `${COINGECKO_API}/simple/price?ids=${coinId}&vs_currencies=usd&include_market_cap=true&include_24hr_vol=true&include_24hr_change=true&include_last_updated_at=true`,
         { signal: AbortSignal.timeout(8_000) }
       );
       if (res.status === 429) {
-        this.applyBackoff();
+        this.applyBackoff(res.headers.get('Retry-After'));
         this.markFetchFailed(symbol, 'coingecko');
         logger.warn('[PriceOracle] CoinGecko rate limited', {
           symbol,
@@ -1528,13 +1586,12 @@ export class PriceOracleService {
   ): Promise<Map<string, PriceData>> {
     const prices = new Map<string, PriceData>();
     try {
-      if (this.shouldApplyBackoff()) await this.waitForBackoff();
-      const res = await fetch(
+      const res = await this.requestCoinGecko(
         `${COINGECKO_API}/simple/price?ids=${ids}&vs_currencies=usd&include_market_cap=true&include_24hr_vol=true&include_24hr_change=true&include_last_updated_at=true`,
         { signal: AbortSignal.timeout(10_000) }
       );
       if (res.status === 429) {
-        this.applyBackoff();
+        this.applyBackoff(res.headers.get('Retry-After'));
         for (const s of symbols) this.markFetchFailed(s, 'coingecko');
         logger.warn('[PriceOracle] CoinGecko batch rate limited', {
           symbols,
@@ -1555,6 +1612,9 @@ export class PriceOracleService {
         for (const [id, row] of Object.entries(data)) {
           if (!row?.usd) continue;
           const sym = idToSym.get(id) || id.toUpperCase();
+          const asOf = Number.isFinite(row.last_updated_at)
+            ? row.last_updated_at! * 1000
+            : undefined;
           const d: PriceData = {
             symbol: sym,
             name: this.getCoinName(sym),
@@ -1562,11 +1622,29 @@ export class PriceOracleService {
             priceChange24h: row.usd_24h_change ?? 0,
             marketCap: row.usd_market_cap ?? 0,
             volume24h: row.usd_24h_vol ?? 0,
-            lastUpdated: new Date((row.last_updated_at ?? Date.now() / 1000) * 1000),
+            lastUpdated: new Date(asOf ?? Date.now()),
             source: 'coingecko',
           };
           prices.set(sym, d);
           this.setCache(sym, d);
+          if (
+            asOf !== undefined &&
+            asOf <= Date.now() + 1_000 &&
+            Date.now() - asOf <= cfg.valuationMaxAgeMs * 4
+          ) {
+            const quoteTtl = Math.max(1, cfg.valuationMaxAgeMs * 4 - (Date.now() - asOf));
+            this.coinGeckoValuationCache.set(sym, {
+              source: 'coingecko',
+              priceUsd: row.usd,
+              asOf,
+            }, quoteTtl);
+            this.coinGeckoValuationUnavailable.delete(sym);
+          }
+        }
+        for (const symbol of symbols) {
+          if (!this.coinGeckoValuationCache.has(symbol)) {
+            this.coinGeckoValuationUnavailable.set(symbol, true, cfg.failureCooldownMs);
+          }
         }
       } else {
         for (const s of symbols) this.markFetchFailed(s, 'coingecko');
@@ -1586,7 +1664,7 @@ export class PriceOracleService {
     }
 
     this.coinGeckoBatchCache.set(ids, {
-      expiresAt: Date.now() + 60_000,
+      expiresAt: Date.now() + (prices.size ? 60_000 : cfg.failureCooldownMs),
       prices: new Map(prices),
     });
     return prices;
@@ -1735,12 +1813,11 @@ export class PriceOracleService {
     try {
       const found = new Map<string, string>();
       if (!this._coinGeckoListCache || Date.now() - this._coinGeckoListCacheTime > 24 * 60 * 60 * 1000) {
-        if (this.shouldApplyBackoff()) await this.waitForBackoff();
-        const res = await fetch(`${COINGECKO_API}/coins/list?include_platform=false`, {
+        const res = await this.requestCoinGecko(`${COINGECKO_API}/coins/list?include_platform=false`, {
           signal: AbortSignal.timeout(10_000),
         });
         if (res.status === 429) {
-          this.applyBackoff();
+          this.applyBackoff(res.headers.get('Retry-After'));
           this.sourceCooldownUntil.set('coingecko', Date.now() + cfg.failureCooldownMs);
           logger.warn('[PriceOracle:Discovery] CoinGecko rate limited', {
             symbols: batch,
@@ -1857,15 +1934,17 @@ export class PriceOracleService {
       return false;
     }
     if (this.rateLimitState.requestCount >= cfg.rateLimitThreshold) {
-      this.applyBackoff();
+      this.rateLimitState.nextRetryTime = this.rateLimitState.resetTime + cfg.rateLimitWindowMs;
       return true;
     }
     return false;
   }
 
-  private applyBackoff(): void {
+  private applyBackoff(retryAfter?: string | null): void {
+    const now = Date.now();
     const backoff = Math.min(1000 * this.rateLimitState.backoffMultiplier, 60_000);
-    this.rateLimitState.nextRetryTime = Date.now() + backoff;
+    const providerDelay = retryAfterMs(retryAfter ?? null, now) ?? 0;
+    this.rateLimitState.nextRetryTime = now + Math.max(backoff, providerDelay);
     this.rateLimitState.backoffMultiplier = Math.min(
       this.rateLimitState.backoffMultiplier * 2,
       cfg.maxBackoffMultiplier
@@ -1889,6 +1968,43 @@ export class PriceOracleService {
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   }
 
+  private async requestCoinGecko(url: string, init: RequestInit): Promise<Response> {
+    const previous = this.coinGeckoRequestQueue;
+    let release!: () => void;
+    this.coinGeckoRequestQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await previous;
+    try {
+      if (this.shouldApplyBackoff()) await this.waitForBackoff();
+      const intervalWait = this.nextCoinGeckoRequestAt - Date.now();
+      if (intervalWait > 0) {
+        await new Promise((resolve) => setTimeout(resolve, intervalWait));
+      }
+      this.nextCoinGeckoRequestAt = Date.now() + this.coinGeckoMinimumRequestIntervalMs;
+      const requestStartedAt = Date.now();
+      try {
+        const response = await fetch(url, init);
+        metricsCollector.reportExternalApiRequest(
+          'coingecko',
+          response.status,
+          Date.now() - requestStartedAt
+        );
+        return response;
+      } catch (error) {
+        metricsCollector.reportExternalApiRequest(
+          'coingecko',
+          undefined,
+          Date.now() - requestStartedAt,
+          true
+        );
+        throw error;
+      }
+    } finally {
+      release();
+    }
+  }
   private getCoinName(symbol: string): string {
     const uc = symbol.toUpperCase();
     if (!this._tokenRegistryCacheBuilt) {

@@ -20,7 +20,7 @@ export default function WalletSetupPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 py-8">
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white py-8 px-4">
       <WalletSetup 
         userId={userId} 
         onWalletCreated={handleWalletCreated}

@@ -12,6 +12,7 @@ import { Wallet, Plus, Upload, Eye, EyeOff, Copy, Download, CheckCircle, Shield,
 import { useToast } from './ui/use-toast';
 import SeedPhraseModal from './modals/SeedPhraseModal';
 import { createAndBackupWallet } from '../utils/walletVault';
+import { authClient } from '../utils/authClient';
 
 interface WalletSetupProps {
   userId: string;
@@ -29,7 +30,9 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
   const [loading, setLoading] = useState(false);
   const [showPrivateKey, setShowPrivateKey] = useState(false);
   const [privateKey, setPrivateKey] = useState('');
-  const [assets, setAssets] = useState<Asset[]>([]);
+  const [backupPassword, setBackupPassword] = useState('');
+  const [showBackupPassword, setShowBackupPassword] = useState(false);
+  const [assets, setAssets] = useState<Asset[]>([{ currency: 'cUSD', initialAmount: 0, monthlyGoal: 0 }]);
   const [seedPhraseModal, setSeedPhraseModal] = useState({
     isOpen: false,
     seedPhrase: '',
@@ -58,7 +61,7 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
   const createNewWallet = async () => {
     setLoading(true);
     try {
-      const password = window.prompt('Set a backup password (12+ characters, with upper/lowercase letters, a number, and a symbol):');
+      const password = backupPassword;
       if (!password || password.length < 12 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
         throw new Error('Backup password must be 12+ characters and include upper/lowercase letters, a number, and a symbol');
       }
@@ -135,46 +138,38 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
       const wallet = privateKeyToAccount(pk);
       const address = wallet.address;
 
-      // Request server challenge (nonce + message)
-      const chalResp = await fetch('/api/v1/wallets/register/challenge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ address })
-      });
-      const chalData = await chalResp.json();
-      if (!chalData.success || !chalData.data?.message) throw new Error('Failed to obtain server challenge');
-      const message = chalData.data.message;
+      // Request server challenge (nonce + message) via authClient
+      const chalResp = await authClient.post<any>('/api/v1/wallets/register/challenge', { address });
+      const challenge = chalResp?.data ?? chalResp;
+      if (!challenge?.message || !challenge?.challengeId) throw new Error('Failed to obtain server challenge');
 
       // Sign server challenge locally
-      const signature = await wallet.signMessage({ message });
+      const signature = await wallet.signMessage({ message: challenge.message });
 
       // Register only the public address and signed challenge; private key stays in this browser.
-      const response = await fetch('/api/v1/wallets/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          address,
-          currency: assets[0]?.currency || 'USDC',
-          walletType: 'personal',
-          challengeId: chalData.data.challengeId,
-          signature,
-          publicKey: wallet.publicKey,
-        })
+      const data = await authClient.post<any>('/api/v1/wallets/register', {
+        address,
+        currency: 'cUSD',
+        walletType: 'personal',
+        challengeId: challenge.challengeId,
+        signature,
+        publicKey: wallet.publicKey,
       });
 
-      const data = await response.json();
-
-      if (data.success) {
-        toast({ title: "Wallet Imported Successfully", description: `Wallet address: ${address.slice(0, 8)}...` });
-        if (assets.length > 1) {
-          await initializeAssets(address);
+      if (data?.success || data?.data?.walletId || data?.walletId) {
+        try {
+          localStorage.setItem(
+            'mtaa_wallet_session',
+            JSON.stringify({ address, isConnected: true, balance: '0', chainId: 42220, provider: 'internal' })
+          );
+        } catch {
+          // ignore storage errors
         }
+        toast({ title: "Wallet Imported Successfully", description: `Wallet address: ${address.slice(0, 8)}...` });
         onWalletCreated?.(data);
         setWalletSecurityState('AT_RISK');
       } else {
-        throw new Error(data.error || data.message);
+        throw new Error(data?.error || data?.message || 'Failed to import wallet');
       }
     } catch (error) {
       toast({
@@ -212,7 +207,7 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
   };
 
   const addAsset = () => {
-    setAssets([...assets, { currency: '', initialAmount: 0, monthlyGoal: 0 }]);
+    setAssets([...assets, { currency: 'cUSD', initialAmount: 0, monthlyGoal: 0 }]);
   };
 
   const removeAsset = (index: number) => {
@@ -228,27 +223,34 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
   };
 
   return (
-    <div className="max-w-4xl mx-auto p-6 space-y-6">
-      <div className="flex items-start justify-between">
-        <div>
-          <Wallet className="h-12 w-12 text-blue-600" />
-          <h1 className="text-3xl font-bold">Setup Your Mtaa Wallet</h1>
-          <p className="text-gray-600">Create a new wallet or import an existing one to get started</p>
+    <div className="max-w-4xl mx-auto p-4 sm:p-6 space-y-6 text-white">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center shadow-lg shadow-orange-500/20 shrink-0">
+            <Wallet className="h-6 w-6 text-white" />
+          </div>
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-white">Setup Your Mtaa Wallet</h1>
+            <p className="text-slate-400 text-sm sm:text-base">Create a new non-custodial wallet or import an existing one</p>
+          </div>
         </div>
         <div>
-          <div className={`px-3 py-1 rounded-full ${walletSecurityState === 'SECURE' ? 'bg-green-100 text-green-800' : walletSecurityState === 'UNBACKED' ? 'bg-amber-100 text-amber-800' : walletSecurityState === 'AT_RISK' ? 'bg-red-100 text-red-800' : 'bg-gray-100 text-gray-700'}`}>
+          <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border ${walletSecurityState === 'SECURE' ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : walletSecurityState === 'UNBACKED' ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : walletSecurityState === 'AT_RISK' ? 'bg-rose-500/15 border-rose-500/40 text-rose-300' : 'bg-slate-800 border-slate-700 text-slate-300'}`}>
             ● <span className="text-xs font-semibold">{walletSecurityState}</span>
           </div>
         </div>
       </div>
 
-      <Card>
+      <Card className="bg-slate-900/90 border-slate-800">
         <CardHeader>
-          <CardTitle>Non-Custodial Security</CardTitle>
-          <CardDescription>Important information about who can recover this wallet</CardDescription>
+          <CardTitle className="text-white flex items-center gap-2">
+            <Shield className="w-5 h-5 text-emerald-400" />
+            Non-Custodial Security
+          </CardTitle>
+          <CardDescription className="text-slate-400">Important information about who controls and recovers this wallet</CardDescription>
         </CardHeader>
         <CardContent>
-          <ul className="list-disc ml-4 space-y-1">
+          <ul className="list-disc ml-5 space-y-1.5 text-sm text-slate-300">
             <li>You own your recovery phrase</li>
             <li>Your keys are never stored by MtaaDAO</li>
             <li>No password reset exists</li>
@@ -260,105 +262,58 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
       </Card>
 
       <Tabs defaultValue="create" className="w-full">
-        <TabsList className="grid w-full grid-cols-2">
+        <TabsList className="grid w-full grid-cols-2 bg-slate-900 border border-slate-800">
           <TabsTrigger value="create">Create New Wallet</TabsTrigger>
           <TabsTrigger value="import">Import Existing Wallet</TabsTrigger>
         </TabsList>
         
         <TabsContent value="create" className="space-y-6">
-          <Card>
+          <Card className="bg-slate-900/90 border-slate-800">
             <CardHeader>
-              <CardTitle>Create New Wallet</CardTitle>
-              <CardDescription>
-                Generate a new wallet with multiple currency vaults
+              <CardTitle className="text-white">Create New Wallet</CardTitle>
+              <CardDescription className="text-slate-400">
+                Generate a new non-custodial wallet with multiple currency vaults
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-lg font-semibold">Asset Vaults</h3>
-                  <Button onClick={addAsset} variant="outline" size="sm">
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add Asset
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                <Label htmlFor="backup-password" className="text-slate-200">
+                  Encrypted Vault Backup Password
+                </Label>
+                <div className="relative">
+                  <Input
+                    id="backup-password"
+                    type={showBackupPassword ? 'text' : 'password'}
+                    value={backupPassword}
+                    onChange={(e) => setBackupPassword(e.target.value)}
+                    placeholder="12+ chars with uppercase, lowercase, number & symbol"
+                    className="bg-slate-900 border-slate-700 text-white pr-10"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="absolute right-0 top-0 h-full px-3 text-slate-400 hover:text-white"
+                    onClick={() => setShowBackupPassword((v) => !v)}
+                  >
+                    {showBackupPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </Button>
                 </div>
-                
-                {assets.map((asset, index) => (
-                  <Card key={index} className="p-4">
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
-                      <div>
-                        <Label htmlFor={`currency-${index}`}>Currency</Label>
-                        <select
-                          id={`currency-${index}`}
-                          className="w-full mt-1 p-2 border rounded-md"
-                          value={asset.currency}
-                          onChange={(e) => updateAsset(index, 'currency', e.target.value)}
-                          aria-label="Select currency"
-                        >
-                          {supportedCurrencies.map(curr => (
-                            <option key={curr.code} value={curr.code}>
-                              {curr.name} ({curr.code})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      
-                      <div>
-                        <Label htmlFor={`initial-${index}`}>Initial Amount</Label>
-                        <Input
-                          id={`initial-${index}`}
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={asset.initialAmount}
-                          onChange={(e) => updateAsset(index, 'initialAmount', parseFloat(e.target.value) || 0)}
-                          placeholder="0.00"
-                        />
-                      </div>
-                      
-                      <div>
-                        <Label htmlFor={`goal-${index}`}>Monthly Goal</Label>
-                        <Input
-                          id={`goal-${index}`}
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={asset.monthlyGoal}
-                          onChange={(e) => updateAsset(index, 'monthlyGoal', parseFloat(e.target.value) || 0)}
-                          placeholder="0.00"
-                        />
-                      </div>
-                      
-                      <div className="flex justify-end">
-                        {assets.length > 1 && (
-                          <Button
-                            onClick={() => removeAsset(index)}
-                            variant="outline"
-                            size="sm"
-                            className="text-red-600 hover:text-red-700"
-                          >
-                            Remove
-                          </Button>
-                        )}
-                        {index === 0 && (
-                          <Badge variant="secondary">Primary</Badge>
-                        )}
-                      </div>
-                    </div>
-                  </Card>
-                ))}
+                <p className="text-xs text-slate-400">
+                  Used locally in your browser to encrypt your recovery backup. Never sent in plaintext.
+                </p>
               </div>
-              
-              <Alert>
+
+              <Alert className="bg-slate-950/70 border-slate-800 text-slate-300">
                 <AlertDescription>
-                  Your private key will be generated securely. Make sure to back it up safely as it cannot be recovered if lost.
+                  Your private key will be generated securely in-browser. Back up your 12-word phrase right after creation.
                 </AlertDescription>
               </Alert>
               
               <Button 
                 onClick={createNewWallet} 
-                disabled={loading}
-                className="w-full"
+                disabled={loading || backupPassword.length < 12}
+                className="w-full bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white font-semibold"
                 size="lg"
               >
                 {loading ? 'Creating Wallet...' : 'Create Wallet & Initialize Vaults'}
@@ -368,11 +323,11 @@ export default function WalletSetup({ userId, onWalletCreated }: WalletSetupProp
         </TabsContent>
         
         <TabsContent value="import" className="space-y-6">
-          <Card>
+          <Card className="bg-slate-900/90 border-slate-800">
             <CardHeader>
-              <CardTitle>Import Existing Wallet</CardTitle>
-              <CardDescription>
-                Import your wallet using your private key
+              <CardTitle className="text-white">Import Existing Wallet</CardTitle>
+              <CardDescription className="text-slate-400">
+                Sign a local challenge to link your wallet without sending your private key to the server
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">

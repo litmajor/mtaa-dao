@@ -2,7 +2,7 @@ import express, { type Request, type Response } from 'express';
 import { isAuthenticated } from '../auth';
 import { db } from '../db';
 import { userFollows, users } from '../../shared/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, ilike, or, ne } from 'drizzle-orm';
 import { isFeatureEnabled } from '../utils/feature-flags';
 
 const router = express.Router();
@@ -89,9 +89,11 @@ router.get('/:userId/followers', async (req: Request, res: Response) => {
         follower: {
           columns: {
             id: true,
+            username: true,
             firstName: true,
             lastName: true,
             email: true,
+            profileImageUrl: true,
           },
         },
       },
@@ -115,9 +117,11 @@ router.get('/:userId/following', async (req: Request, res: Response) => {
         following: {
           columns: {
             id: true,
+            username: true,
             firstName: true,
             lastName: true,
             email: true,
+            profileImageUrl: true,
           },
         },
       },
@@ -127,6 +131,42 @@ router.get('/:userId/following', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Fetch following error:', error);
     res.status(500).json({ error: 'Failed to fetch following' });
+  }
+});
+
+// Discover members to follow
+router.get('/discover/members', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const currentUserId = (req.user as any)?.id;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const pattern = q ? `%${q}%` : '%';
+
+    const members = await db
+      .select({
+        id: users.id,
+        username: users.username,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        profileImageUrl: users.profileImageUrl,
+        roles: users.roles,
+      })
+      .from(users)
+      .where(
+        and(
+          ne(users.id, currentUserId),
+          or(
+            ilike(users.username, pattern),
+            ilike(users.firstName, pattern),
+            ilike(users.lastName, pattern)
+          )
+        )
+      )
+      .limit(12);
+
+    res.json({ success: true, members });
+  } catch (error) {
+    console.error('Discover members error:', error);
+    res.status(500).json({ error: 'Failed to discover members' });
   }
 });
 

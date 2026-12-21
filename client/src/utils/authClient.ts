@@ -73,6 +73,7 @@ let refreshFailureCount = 0;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 const REFRESH_BACKOFF_BASE_MS = 1000;
 const REFRESH_BACKOFF_MAX_MS = 30000;
+const REFRESH_AVAILABLE_CODE = 'SESSION_REFRESH_AVAILABLE';
 const AUTH_ENDPOINTS_WITHOUT_REFRESH = new Set([
   '/api/auth/login',
   '/api/auth/register',
@@ -127,12 +128,13 @@ async function refreshToken(): Promise<void> {
     } catch (error) {
       refreshFailureCount += 1;
       refreshBlockedCsrfToken = csrfFingerprint;
-      refreshBlockedUntil =
-        Date.now() +
-        Math.min(
-          REFRESH_BACKOFF_MAX_MS,
-          REFRESH_BACKOFF_BASE_MS * 2 ** (refreshFailureCount - 1),
-        );
+      refreshBlockedUntil = error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)
+        ? Number.POSITIVE_INFINITY
+        : Date.now() +
+          Math.min(
+            REFRESH_BACKOFF_MAX_MS,
+            REFRESH_BACKOFF_BASE_MS * 2 ** (refreshFailureCount - 1),
+          );
       console.error('[AUTH] Token refresh failed', error);
       if (error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)) {
         handleAuthFailure();
@@ -201,9 +203,21 @@ async function authFetch(
     clearTimeout(timeout);
   }
 
-  // If token expired or user is unauthorized
+  // Only refresh when the server confirms that a refresh cookie exists.
   const requestPath = new URL(fullUrl, 'http://localhost').pathname;
-  if (response.status === 401 && retry && csrfToken && !AUTH_ENDPOINTS_WITHOUT_REFRESH.has(requestPath)) {
+  const authFailurePayload = response.status === 401 || response.status === 403
+    ? await response.clone().json().catch(() => undefined) as AuthResponse | undefined
+    : undefined;
+  const canRefresh = authFailurePayload?.error
+    && typeof authFailurePayload.error !== 'string'
+    && authFailurePayload.error.code === REFRESH_AVAILABLE_CODE;
+  if (
+    (response.status === 401 || response.status === 403)
+    && retry
+    && csrfToken
+    && canRefresh
+    && !AUTH_ENDPOINTS_WITHOUT_REFRESH.has(requestPath)
+  ) {
     console.warn('[AUTH] Access token expired, attempting refresh...');
 
     try {

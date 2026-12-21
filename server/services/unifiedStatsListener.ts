@@ -15,7 +15,7 @@ import { pool } from '../db';
 import { unifiedStatsUpdater } from './unifiedStatsUpdater';
 import { VenueStatsCache, OrderStatsCache, BalanceSummaryCache } from './unifiedStatsCache';
 import { logger } from '../utils/logger';
-import * as cron from 'node-cron';
+import { scheduleMonitoredCronJob } from '../utils/monitoredCron';
 
 interface ListenerConfig {
   enabled: boolean;
@@ -194,28 +194,23 @@ export async function initializeReconciliationJob(): Promise<void> {
     
     // Run reconciliation every hour at :00 using node-cron syntax
     // Cron format: "minute hour * * * *" for hourly at top of hour
-    reconciliationJobId = cron.schedule('0 * * * *', async () => {
-      try {
-        logger.info('[RECONCILIATION] Starting hourly stats reconciliation...');
-        const startTime = Date.now();
-        
-        const result = await unifiedStatsUpdater.reconcileAllStats();
-        
-        const duration = Date.now() - startTime;
-        logger.info(`[RECONCILIATION] ✅ Completed in ${duration}ms`, {
-          processed: result.processed,
-          fixed: result.fixed,
-          duration: `${duration}ms`,
+    reconciliationJobId = scheduleMonitoredCronJob('unified-stats:reconciliation', '0 * * * *', async () => {
+      logger.info('[RECONCILIATION] Starting hourly stats reconciliation...');
+      const startTime = Date.now();
+
+      const result = await unifiedStatsUpdater.reconcileAllStats();
+
+      const duration = Date.now() - startTime;
+      logger.info(`[RECONCILIATION] ✅ Completed in ${duration}ms`, {
+        processed: result.processed,
+        fixed: result.fixed,
+        duration: `${duration}ms`,
+      });
+
+      if (result.fixed > 0) {
+        logger.warn(`[RECONCILIATION] ⚠️ Found and fixed ${result.fixed} inconsistencies`, {
+          timestamp: new Date().toISOString()
         });
-        
-        // Log any issues found
-        if (result.fixed > 0) {
-          logger.warn(`[RECONCILIATION] ⚠️ Found and fixed ${result.fixed} inconsistencies`, {
-            timestamp: new Date().toISOString()
-          });
-        }
-      } catch (error) {
-        logger.error('[RECONCILIATION] Job failed:', error);
       }
     });
     

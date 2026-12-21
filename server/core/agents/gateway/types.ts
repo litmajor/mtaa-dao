@@ -213,7 +213,6 @@ export interface CacheEntry<T = NormalizedData> {
 export interface CacheConfig {
   enabled?: boolean;
   maxItems?: number;           // Max entries (default: 10000)
-  maxMemoryMb?: number;        // Max memory in MB (default: 512)
   redisUrl?: string;
   keyPrefix?: string;
   defaultTtl?: number;         // seconds (default: 300)

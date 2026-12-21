@@ -3,6 +3,8 @@ import { logger } from '../utils/logger';
 import { ccxtService } from '../services/ccxtService';
 import { cexRiskService } from '../services/cexRiskService';
 import { unifiedStatsUpdater } from '../services/unifiedStatsUpdater';
+import { redis } from '../services/redis';
+import crypto from 'crypto';
 
 export interface YukiAlgoWorkerStats {
   scanned: number;
@@ -15,6 +17,8 @@ export class YukiAlgoWorker {
   private isProcessing = false;
   private intervalId: NodeJS.Timeout | null = null;
   private readonly pollIntervalMs = 10_000;
+  private readonly leaseKey = 'worker:lease:yuki-algo';
+  private readonly leaseOwner = crypto.randomUUID();
 
   public start(): void {
     if (this.isRunning) return;
@@ -38,12 +42,17 @@ export class YukiAlgoWorker {
   public async runOnce(limit = 25): Promise<YukiAlgoWorkerStats> {
     const stats: YukiAlgoWorkerStats = { scanned: 0, executed: 0, failed: 0 };
     if (this.isProcessing) return stats;
+    const acquired = await redis.setnx(this.leaseKey, this.leaseOwner, 60);
+    if (!acquired) return stats;
     this.isProcessing = true;
 
     try {
       const dueRes = await pool.query(
         `SELECT * FROM yuki_algo_jobs
-         WHERE status = 'scheduled' AND execute_at <= NOW()
+         WHERE (
+           (status = 'scheduled' AND execute_at <= NOW())
+           OR (status = 'running' AND updated_at < NOW() - INTERVAL '10 minutes')
+         )
          ORDER BY execute_at ASC
          LIMIT $1`,
         [limit]
@@ -62,6 +71,7 @@ export class YukiAlgoWorker {
       }
     } finally {
       this.isProcessing = false;
+      await redis.del(this.leaseKey).catch(() => undefined);
     }
 
     return stats;
@@ -82,6 +92,17 @@ export class YukiAlgoWorker {
       }
 
       let credentialId: string | undefined = meta.credentialId ? String(meta.credentialId) : undefined;
+      if (credentialId) {
+        const ownedCred = await pool.query(
+          `SELECT id FROM cex_credentials
+           WHERE id = $1 AND user_id = $2 AND is_active = true
+           LIMIT 1`,
+          [credentialId, user_id]
+        );
+        if (ownedCred.rows.length === 0) {
+          throw new Error(`Credential ${credentialId} is not owned or active for user ${user_id}`);
+        }
+      }
       if (!credentialId) {
         const credQuery = meta.exchange
           ? await pool.query(

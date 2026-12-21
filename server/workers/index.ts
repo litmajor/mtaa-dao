@@ -22,6 +22,8 @@ import { advancedOrderMonitor } from '../services/advancedOrderMonitor';
 import { yukiAlgoWorker } from './yukiAlgoWorker';
 import { yukiStrategyRunner } from './yukiStrategyRunner';
 import { logger } from '../utils/logger';
+import { redis } from '../services/redis';
+import crypto from 'crypto';
 
 /**
  * Initialize all job workers
@@ -94,10 +96,18 @@ export async function initializeWorkers(): Promise<void> {
     }
 
     // Schedule YUKI execution reconciliation worker (DEX receipts & CEX order state)
-    setInterval(() => {
-      yukiReconciliationWorker.runOnce().catch((err) =>
-        logger.error('[Workers] YUKI reconciliation failed:', err)
-      );
+    const reconciliationLeaseKey = 'worker:lease:yuki-reconciliation';
+    const reconciliationLeaseOwner = crypto.randomUUID();
+    setInterval(async () => {
+      const acquired = await redis.setnx(reconciliationLeaseKey, reconciliationLeaseOwner, 55);
+      if (!acquired) return;
+      try {
+        await yukiReconciliationWorker.runOnce();
+      } catch (err) {
+        logger.error('[Workers] YUKI reconciliation failed:', err);
+      } finally {
+        await redis.del(reconciliationLeaseKey).catch(() => undefined);
+      }
     }, 60_000).unref();
     logger.info('[Workers] YUKI reconciliation worker scheduled');
 

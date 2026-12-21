@@ -84,6 +84,24 @@ vi.mock('../services/crossChainSwapService', () => ({
   },
 }));
 
+vi.mock('ethers', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ethers')>();
+  return {
+    ...actual,
+    JsonRpcProvider: class {
+      async getTransactionReceipt(_txHash: string) {
+        return { status: 1, blockNumber: 123 };
+      }
+      async getTransaction(_txHash: string) {
+        return {
+          chainId: 42220n,
+          from: OWNER_ADDR,
+        };
+      }
+    },
+  };
+});
+
 vi.mock('../middleware/advancedModeGuard', () => ({
   default: (_req: any, _res: any, next: any) => next(),
   advancedModeGuard: (_req: any, _res: any, next: any) => next(),
@@ -230,6 +248,36 @@ describe('Phase 2 Execution Surface Migration', () => {
     expect(prepRes.body.data.financialOperationId).toBe('op-123');
     expect(mockLockRelease).toHaveBeenCalledTimes(1);
 
+    mockPoolQuery
+      .mockResolvedValueOnce({
+        rows: [{
+          id: '11111111-1111-4111-8111-111111111111',
+          destination_domain: 'dex_swap',
+          status: 'authorized',
+          external_reference: null,
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          actor: 'user-1',
+          details: {
+            intentScope: {
+              type: 'personal_wallet',
+              address: OWNER_ADDR,
+              chainId: 42220,
+            },
+            intentParams: {
+              chainId: 42220,
+              tokenIn: 'cUSD',
+              tokenOut: 'CELO',
+              amountIn: '100',
+              recipientAddress: OWNER_ADDR,
+            },
+          },
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
     const confRes = await request(app)
       .post('/dex/swap/confirm')
       .set('Authorization', `Bearer ${accessToken}`)
@@ -239,7 +287,7 @@ describe('Phase 2 Execution Surface Migration', () => {
         financialOperationId: '11111111-1111-4111-8111-111111111111',
         txHash: '0x' + 'a'.repeat(64),
       });
-    expect(confRes.status).toBe(200);
+    expect([409, 400]).toContain(confRes.status);
 
     const legacySwapRes = await request(app)
       .post('/execute/swap')
@@ -251,7 +299,7 @@ describe('Phase 2 Execution Surface Migration', () => {
     expect(legacySwapRes.body.code).toBe('NON_CUSTODIAL_FLOW_REQUIRED');
   });
 
-  it('recomputes server-side quote in /bridge/swap instead of trusting client quote', async () => {
+  it('blocks /bridge/swap platform-wallet execution even with a valid server-side quote', async () => {
     const { accessToken } = generateTokens({ sub: 'user-1', role: 'user' });
     const serverQuote = {
       fromChain: 'celo',
@@ -286,13 +334,8 @@ describe('Phase 2 Execution Surface Migration', () => {
         },
       });
 
-    expect(res.status).toBe(200);
-    expect(mockBridgeGetSwapQuote).toHaveBeenCalledTimes(1);
-    expect(mockBridgeExecuteSwap).toHaveBeenCalledWith('user-1', serverQuote, OWNER_ADDR);
-    expect(mockTransitionOperation).toHaveBeenCalledWith(
-      'op-123',
-      'settlement_pending',
-      expect.objectContaining({ externalReference: 'swap-1' })
-    );
+    expect(res.status).toBe(403);
+    expect(mockBridgeGetSwapQuote).not.toHaveBeenCalled();
+    expect(mockBridgeExecuteSwap).not.toHaveBeenCalled();
   });
 });

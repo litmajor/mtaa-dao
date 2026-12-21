@@ -1426,12 +1426,12 @@ async getBudgetPlanCount(userId: string, month: string): Promise<number> {
     } catch (err) {
       try {
         const { inspect } = await import('util');
-        const { appendFileSync, mkdirSync, existsSync } = await import('fs');
+        const { promises: fs } = await import('fs');
         const { join } = await import('path');
         console.error('[Storage] Failed to write system log to DB:', inspect(err, { depth: 5 }));
 
         const logsDir = join(process.cwd(), 'server', 'logs');
-        if (!existsSync(logsDir)) mkdirSync(logsDir, { recursive: true });
+        await fs.mkdir(logsDir, { recursive: true });
         const fallbackPath = join(logsDir, 'fallback-system-logs.jsonl');
         const payload = {
           level,
@@ -1441,7 +1441,7 @@ async getBudgetPlanCount(userId: string, month: string): Promise<number> {
           timestamp: new Date().toISOString(),
           dbError: err instanceof Error ? err.message : String(err),
         };
-        appendFileSync(fallbackPath, JSON.stringify(payload) + '\n');
+        await fs.appendFile(fallbackPath, JSON.stringify(payload) + '\n');
       } catch (fsErr) {
         console.error('[Storage] Failed to write fallback system log:', fsErr);
       }

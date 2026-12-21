@@ -10,9 +10,11 @@
  */
 
 import os from 'node:os';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { logger } from './logger';
 import { JobExecutionRegistry } from './jobExecutionGuard';
 import { getHeapUsageSummary } from './memoryUsage';
+import { metricsCollector } from '../monitoring/metricsCollector';
 
 interface SystemHealthMetrics {
   timestamp: number;
@@ -28,6 +30,7 @@ interface SystemHealthMetrics {
   };
   eventLoop: {
     lagMs: number;
+    maxLagMs: number;
     isStalled: boolean;
   };
   jobs: {
@@ -46,7 +49,9 @@ export class SystemHealthMonitor {
   private static metricsHistory: SystemHealthMetrics[] = [];
   private static readonly MAX_HISTORY = 60; // Keep 60 data points
   private static monitoringInterval: NodeJS.Timeout | null = null;
+  private static eventLoopDelayHistogram = monitorEventLoopDelay({ resolution: 20 });
   private static eventLoopLagMs = 0;
+  private static eventLoopMaxLagMs = 0;
   private static eventLoopStalled = false;
   private static consecutiveSaturatedSamples = 0;
   private static readonly EVENT_LOOP_LAG_THRESHOLD_MS = 50;
@@ -61,9 +66,11 @@ export class SystemHealthMonitor {
     }
 
     logger.info(`[MONITOR] Starting system health monitoring every ${intervalMs}ms`);
+    this.eventLoopDelayHistogram.enable();
 
     this.monitoringInterval = setInterval(() => {
       try {
+        this.captureEventLoopDelay();
         const metrics = this.captureMetrics();
         this.metricsHistory.push(metrics);
 
@@ -88,8 +95,20 @@ export class SystemHealthMonitor {
     if (this.monitoringInterval) {
       clearInterval(this.monitoringInterval);
       this.monitoringInterval = null;
+      this.eventLoopDelayHistogram.disable();
       logger.info('[MONITOR] Stopped system health monitoring');
     }
+  }
+
+  private static captureEventLoopDelay(): void {
+    const p95LagMs = Number(this.eventLoopDelayHistogram.percentile(95)) / 1e6;
+    const maxLagMs = Number(this.eventLoopDelayHistogram.max) / 1e6;
+
+    this.eventLoopLagMs = Number.isFinite(p95LagMs) ? p95LagMs : 0;
+    this.eventLoopMaxLagMs = Number.isFinite(maxLagMs) ? maxLagMs : 0;
+    this.eventLoopStalled = this.eventLoopLagMs >= this.EVENT_LOOP_LAG_THRESHOLD_MS;
+    metricsCollector.reportEventLoopDelay(this.eventLoopLagMs, this.eventLoopMaxLagMs);
+    this.eventLoopDelayHistogram.reset();
   }
 
   /**
@@ -118,14 +137,8 @@ export class SystemHealthMonitor {
     this.lastCpuCheck = process.cpuUsage();
     this.lastCheckTime = now;
 
-    // Event loop lag detection
-    const eventLoopCheckStart = Date.now();
-    setImmediate(() => {
-      const lag = Date.now() - eventLoopCheckStart;
-      this.eventLoopLagMs = Math.max(0, lag);
-      this.eventLoopStalled = lag > this.EVENT_LOOP_LAG_THRESHOLD_MS;
-    });
     const eventLoopLagMs = this.eventLoopLagMs;
+    const eventLoopMaxLagMs = this.eventLoopMaxLagMs;
     const eventLoopStalled = this.eventLoopStalled;
 
     // Job queue depth
@@ -164,6 +177,7 @@ export class SystemHealthMonitor {
       },
       eventLoop: {
         lagMs: eventLoopLagMs,
+        maxLagMs: eventLoopMaxLagMs,
         isStalled: eventLoopStalled,
       },
       jobs: {

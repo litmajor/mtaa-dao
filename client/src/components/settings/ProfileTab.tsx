@@ -7,8 +7,9 @@ import { Label } from '@/components/ui/label';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Camera, CheckCircle2, Wallet, Users } from 'lucide-react';
+import { Camera, CheckCircle2, ShieldAlert, Wallet, Users } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { authClient } from '@/utils/authClient';
 
 export function ProfileTab() {
   const { toast } = useToast();
@@ -27,15 +28,39 @@ export function ProfileTab() {
   const { data: profile, isLoading } = useQuery({
     queryKey: ['profile'],
     queryFn: async () => {
-      const res = await fetch('/api/profile');
-      if (!res.ok) throw new Error('Failed to fetch profile');
-      const data = await res.json();
+      const data = await authClient.get<any>('/api/profile');
+      const u = data?.user || data;
       setFormData({
-        firstName: data.user.firstName || '',
-        lastName: data.user.lastName || '',
-        username: data.user.username || '',
+        firstName: u?.firstName || '',
+        lastName: u?.lastName || '',
+        username: u?.username || '',
       });
       return data;
+    },
+  });
+
+  const { data: kycStatus, refetch: refetchKyc } = useQuery({
+    queryKey: ['kyc-status'],
+    queryFn: async () => {
+      try {
+        return await authClient.get<any>('/api/kyc/status');
+      } catch {
+        return { tier: 'none', status: 'unverified' };
+      }
+    },
+  });
+
+  const [kycForm, setKycForm] = useState({ fullName: '', idNumber: '', country: 'KE' });
+  const submitBasicKyc = useMutation({
+    mutationFn: async () => {
+      return authClient.post('/api/kyc/basic', kycForm);
+    },
+    onSuccess: () => {
+      toast({ title: 'Basic KYC submitted', description: 'Your verification status has been updated.' });
+      void refetchKyc();
+    },
+    onError: (err: Error) => {
+      toast({ title: 'KYC submission failed', description: err.message, variant: 'destructive' });
     },
   });
 
@@ -61,25 +86,16 @@ export function ProfileTab() {
 
   const updateProfile = useMutation({
     mutationFn: async (data: typeof formData) => {
-      // Send regular profile data
-      const res = await fetch('/api/profile/update', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firstName: data.firstName, lastName: data.lastName }),
+      const res = await authClient.put<any>('/api/profile/update', {
+        firstName: data.firstName,
+        lastName: data.lastName,
       });
-      if (!res.ok) throw new Error('Failed to update profile');
 
-      // Send username update to the dedicated endpoint
       if (data.username && data.username !== profile?.user?.username) {
-        const userRes = await fetch('/api/profile/username', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: data.username }),
-        });
-        if (!userRes.ok) throw new Error('Failed to update username');
+        await authClient.put('/api/profile/username', { username: data.username.trim() });
       }
 
-      return res.json();
+      return res;
     },
     onSuccess: () => {
       toast({ title: 'Profile updated successfully' });
@@ -115,6 +131,54 @@ export function ProfileTab() {
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      <Card className="bg-slate-900/90 border-slate-800 backdrop-blur-md">
+        <CardHeader>
+          <CardTitle className="text-xl font-bold text-white">KYC Identity Verification</CardTitle>
+          <CardDescription className="text-slate-400">
+            Current Tier: <span className="text-white font-semibold uppercase">{kycStatus?.tier || 'none'}</span>
+            {kycStatus?.dailyLimit ? ` • Daily Limit: $${Number(kycStatus.dailyLimit).toLocaleString()}` : ''}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <Label className="text-slate-300">Full Legal Name</Label>
+              <Input
+                className="bg-slate-950 border-slate-800 text-white"
+                placeholder="Jane Wanjiku"
+                value={kycForm.fullName}
+                onChange={(e) => setKycForm((f) => ({ ...f, fullName: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-slate-300">National ID / Passport</Label>
+              <Input
+                className="bg-slate-950 border-slate-800 text-white"
+                placeholder="ID / Passport number"
+                value={kycForm.idNumber}
+                onChange={(e) => setKycForm((f) => ({ ...f, idNumber: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-slate-300">Country Code</Label>
+              <Input
+                className="bg-slate-950 border-slate-800 text-white"
+                placeholder="KE"
+                value={kycForm.country}
+                onChange={(e) => setKycForm((f) => ({ ...f, country: e.target.value.toUpperCase() }))}
+              />
+            </div>
+          </div>
+          <Button
+            onClick={() => submitBasicKyc.mutate()}
+            disabled={submitBasicKyc.isPending || !kycForm.fullName || !kycForm.idNumber}
+            className="bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white"
+          >
+            {submitBasicKyc.isPending ? 'Submitting KYC…' : 'Submit Basic KYC'}
+          </Button>
+        </CardContent>
+      </Card>
+
       <Card className="bg-black/40 border-white/10 backdrop-blur-md">
         <CardHeader>
           <CardTitle className="text-xl font-bold text-white">Personal Information</CardTitle>
@@ -165,9 +229,15 @@ export function ProfileTab() {
                 </div>
               </div>
 
-              <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/20">
-                <CheckCircle2 className="w-3 h-3 mr-1 inline" /> KYC Verified
-              </Badge>
+              {kycStatus?.tier && kycStatus.tier !== 'none' ? (
+                <Badge variant="outline" className="bg-emerald-500/10 text-emerald-400 border-emerald-500/30">
+                  <CheckCircle2 className="w-3 h-3 mr-1 inline" /> KYC: {String(kycStatus.tier).toUpperCase()} ({kycStatus.status || 'active'})
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="bg-amber-500/10 text-amber-300 border-amber-500/30">
+                  <ShieldAlert className="w-3 h-3 mr-1 inline" /> KYC Unverified
+                </Badge>
+              )}
             </div>
           </div>
 
@@ -204,6 +274,54 @@ export function ProfileTab() {
             className="w-full md:w-auto bg-primary hover:bg-primary/90 text-primary-foreground"
           >
             {updateProfile.isPending ? 'Saving...' : 'Save Changes'}
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card className="bg-slate-900/90 border-slate-800 backdrop-blur-md">
+        <CardHeader>
+          <CardTitle className="text-xl font-bold text-white">KYC Identity Verification</CardTitle>
+          <CardDescription className="text-slate-400">
+            Current Tier: <span className="text-white font-semibold uppercase">{kycStatus?.tier || 'none'}</span>
+            {kycStatus?.dailyLimit ? ` • Daily Limit: $${Number(kycStatus.dailyLimit).toLocaleString()}` : ''}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <Label className="text-slate-300">Full Legal Name</Label>
+              <Input
+                className="bg-slate-950 border-slate-800 text-white"
+                placeholder="Jane Wanjiku"
+                value={kycForm.fullName}
+                onChange={(e) => setKycForm((f) => ({ ...f, fullName: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-slate-300">National ID / Passport</Label>
+              <Input
+                className="bg-slate-950 border-slate-800 text-white"
+                placeholder="ID / Passport number"
+                value={kycForm.idNumber}
+                onChange={(e) => setKycForm((f) => ({ ...f, idNumber: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-slate-300">Country Code</Label>
+              <Input
+                className="bg-slate-950 border-slate-800 text-white"
+                placeholder="KE"
+                value={kycForm.country}
+                onChange={(e) => setKycForm((f) => ({ ...f, country: e.target.value.toUpperCase() }))}
+              />
+            </div>
+          </div>
+          <Button
+            onClick={() => submitBasicKyc.mutate()}
+            disabled={submitBasicKyc.isPending || !kycForm.fullName || !kycForm.idNumber}
+            className="bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white"
+          >
+            {submitBasicKyc.isPending ? 'Submitting KYC…' : 'Submit Basic KYC'}
           </Button>
         </CardContent>
       </Card>

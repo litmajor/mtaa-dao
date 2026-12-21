@@ -6,8 +6,8 @@ import { authenticate } from "../auth";
 import { randomUUID } from 'crypto';
 import { requireAdmin } from "../auth";
 import { logger } from "../utils/logger";
-import cron from "node-cron";
 import type { ScheduledTask } from "node-cron";
+import { scheduleMonitoredCronJob } from "../utils/monitoredCron";
 import { detectReferrerAnomalies } from "../services/sybil-defense";
 
 const router = Router();
@@ -565,25 +565,21 @@ router.get("/stats", authenticate, async (req, res) => {
 // Initialize weekly distribution cron job
 function initWeeklyDistributionJob() {
   // Run every Monday at 9 AM UTC
-  weeklyDistributionJob = cron.schedule('0 9 * * 1', async () => {
-    try {
-      logger.info('Starting weekly reward distribution job...');
-      const now = new Date();
-      const weekEnding = new Date(now);
-      // Calculate last Sunday as week ending (end-of-day)
-      weekEnding.setDate(now.getDate() - now.getDay());
-      weekEnding.setHours(23, 59, 59, 999);
+  weeklyDistributionJob = scheduleMonitoredCronJob('referral-rewards:weekly-distribution', '0 9 * * 1', async () => {
+    logger.info('Starting weekly reward distribution job...');
+    const now = new Date();
+    const weekEnding = new Date(now);
+    // Calculate last Sunday as week ending (end-of-day)
+    weekEnding.setDate(now.getDate() - now.getDay());
+    weekEnding.setHours(23, 59, 59, 999);
 
-      const { alreadyDistributed, distributions } = await distributeWeekRewards(weekEnding);
-      if (alreadyDistributed) {
-        logger.info(`Rewards already distributed for week ending ${weekEnding}`);
-        return;
-      }
-
-      logger.info(`Distributed rewards for week ending ${weekEnding}. Top ${Math.min(10, distributions.length)} referrers rewarded.`);
-    } catch (error) {
-      logger.error('Error in weekly distribution job:', error);
+    const { alreadyDistributed, distributions } = await distributeWeekRewards(weekEnding);
+    if (alreadyDistributed) {
+      logger.info(`Rewards already distributed for week ending ${weekEnding}`);
+      return;
     }
+
+    logger.info(`Distributed rewards for week ending ${weekEnding}. Top ${Math.min(10, distributions.length)} referrers rewarded.`);
   });
   
   logger.info('Weekly reward distribution job initialized (runs every Monday at 9 AM UTC)');

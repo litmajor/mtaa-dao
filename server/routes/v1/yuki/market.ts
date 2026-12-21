@@ -18,6 +18,7 @@ import { logger } from '../../../utils/logger';
 import { pool } from '../../../db';
 import { ccxtService } from '../../../services/ccxtService';
 import { priceOracle } from '../../../services/priceOracle';
+import { dexService } from '../../../services/dexRoutingService';
 import { orderRouter } from '../../../services/orderRouter';
 import { unifiedStatsUpdater } from '../../../services/unifiedStatsUpdater';
 import { VenueStatsCache } from '../../../services/unifiedStatsCache';
@@ -25,6 +26,134 @@ import { redis } from '../../../services/redis';
 import { strategyDashboardService } from '../../../services/strategyDashboardService';
 
 const router = express.Router();
+
+const inMemoryTopCache = new Map<string, { data: any; expiresAt: number }>();
+let isWarmingTopMarkets = false;
+
+async function warmTopMarketsCache(): Promise<void> {
+  if (isWarmingTopMarkets) return;
+  isWarmingTopMarkets = true;
+  try {
+    const exchanges = ccxtService.getAvailableExchanges();
+    if (exchanges.length === 0) return;
+
+    const allowedQuotes = new Set(['USDT', 'USDC', 'USD', 'BUSD', 'DAI', 'TUSD', 'USTC']);
+    const agg = new Map<string, any>();
+
+    const results = await Promise.allSettled(
+      exchanges.map(async (exchange) => {
+        const tickers = await Promise.race([
+          ccxtService.getTickersFromExchange(exchange),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Warm timeout')), 5_000)),
+        ]);
+        let count = 0;
+        for (const ticker of tickers) {
+          if (ticker.symbol.includes(':')) continue;
+          const [rawBase, rawQuote] = ticker.symbol.split('/');
+          const base = (rawBase || '').toUpperCase();
+          const quote = (rawQuote || '').split(':')[0].toUpperCase();
+          if (!base || !allowedQuotes.has(quote)) continue;
+          count++;
+          const entry = agg.get(base) || {
+            symbol: base,
+            priceSum: 0,
+            samples: 0,
+            bidSum: 0,
+            bidSamples: 0,
+            askSum: 0,
+            askSamples: 0,
+            volume24h: 0,
+            changeSum: 0,
+            changeSamples: 0,
+            timestamp: 0,
+            markets: [],
+            exchanges: new Set<string>(),
+          };
+          entry.priceSum += ticker.last;
+          entry.samples += 1;
+          if (ticker.bid > 0) {
+            entry.bidSum += ticker.bid;
+            entry.bidSamples += 1;
+          }
+          if (ticker.ask > 0) {
+            entry.askSum += ticker.ask;
+            entry.askSamples += 1;
+          }
+          entry.volume24h += ticker.volume;
+          if (typeof ticker.percentage === 'number') {
+            entry.changeSum += ticker.percentage;
+            entry.changeSamples += 1;
+          }
+          entry.timestamp = Math.max(entry.timestamp, ticker.timestamp);
+          entry.markets.push({
+            exchange,
+            symbol: ticker.symbol,
+            last: ticker.last,
+            bid: ticker.bid,
+            ask: ticker.ask,
+            volume24h: ticker.volume,
+            change24h: ticker.percentage ?? null,
+            timestamp: ticker.timestamp,
+          });
+          entry.exchanges.add(exchange);
+          agg.set(base, entry);
+        }
+        return { exchange, spotTickerCount: count };
+      })
+    );
+
+    if (agg.size === 0) return;
+
+    const exchangeStatus = Object.fromEntries(
+      results.map((r, i) => [
+        exchanges[i],
+        r.status === 'fulfilled'
+          ? { ok: r.value.spotTickerCount > 0, tickerCount: r.value.spotTickerCount }
+          : { ok: false, tickerCount: 0, error: 'Warm failed' },
+      ])
+    );
+
+    const allSorted = Array.from(agg.values())
+      .map((v) => ({
+        symbol: v.symbol,
+        name: v.symbol,
+        price: v.priceSum / v.samples,
+        bid: v.bidSamples > 0 ? v.bidSum / v.bidSamples : null,
+        ask: v.askSamples > 0 ? v.askSum / v.askSamples : null,
+        change24h: v.changeSamples > 0 ? v.changeSum / v.changeSamples : 0,
+        marketCap: null,
+        circulatingSupply: null,
+        volume24h: v.volume24h,
+        timestamp: v.timestamp,
+        markets: v.markets,
+        exchanges: Array.from(v.exchanges),
+        category: 'cefi',
+      }))
+      .sort((a, b) => b.volume24h - a.volume24h);
+
+    for (const lim of [100, 500]) {
+      const assets = allSorted.slice(0, lim).map((a, idx) => ({ ...a, rank: idx + 1 }));
+      const payload = { assets, exchanges: exchangeStatus, timestamp: new Date().toISOString(), warmed: true };
+      const key = `yuki:market:top:${lim}:${[...exchanges].sort().join(',')}`;
+      inMemoryTopCache.set(key, { data: payload, expiresAt: Date.now() + 120_000 });
+      try {
+        await redis.set(key, JSON.stringify(payload), 120);
+      } catch {
+        // ignore redis write errors during warm
+      }
+    }
+    logger.info(`[MARKET] Warmed top markets cache (${allSorted.length} assets)`);
+  } catch (err) {
+    logger.debug('[MARKET] Background top-markets warm skipped', { err });
+  } finally {
+    isWarmingTopMarkets = false;
+  }
+}
+
+if (process.env.NODE_ENV !== 'test') {
+  setTimeout(() => void warmTopMarketsCache(), 3_000).unref();
+  setInterval(() => void warmTopMarketsCache(), 120_000).unref();
+}
 
 // GET /v1/yuki/market/top - Aggregated top assets across exchanges
 router.get('/top', async (req: Request, res: Response) => {
@@ -59,6 +188,10 @@ router.get('/top', async (req: Request, res: Response) => {
 
     const cacheKey = `yuki:market:top:${limit}:${[...exchanges].sort().join(',')}`;
     const staleCacheKey = `${cacheKey}:stale`;
+    const memHit = inMemoryTopCache.get(cacheKey);
+    if (memHit && memHit.expiresAt > Date.now()) {
+      return res.json({ success: true, data: memHit.data });
+    }
     let staleResponseData: unknown;
     try {
       const cached = await redis.get(cacheKey);
@@ -189,12 +322,92 @@ router.get('/top', async (req: Request, res: Response) => {
       return `${exchanges[index]}: ${result.value.spotTickerCount} spot tickers`;
     }).join('; ');
 
-    if (exchangeResults.every((result) => result.status === 'rejected')) {
+    if (exchangeResults.every((result) => result.status === 'rejected') || agg.size === 0) {
       if (staleResponseData !== undefined) {
-        logger.warn('[MARKET] Live market data unavailable; serving stale top-assets cache');
+        logger.warn('[MARKET] Live CEX market data unavailable; serving stale top-assets cache');
         res.setHeader('X-Market-Data-Stale', 'true');
         return res.json({ success: true, data: staleResponseData });
       }
+
+      // Fallback to PriceOracle (with 3s timeout) + DexScreener trending pairs so CEX/DEX discovery stays online
+      const fallbackTokens = ['BTC', 'ETH', 'SOL', 'CELO', 'AVAX', 'ARB', 'OP', 'MATIC', 'LINK', 'AAVE', 'UNI', 'USDC', 'USDT', 'cUSD'];
+      const oraclePrices = await Promise.race([
+        priceOracle.getPrices(fallbackTokens),
+        new Promise<Map<string, any>>((resolve) => setTimeout(() => resolve(new Map()), 3_000)),
+      ]).catch(() => new Map<string, any>());
+      const dexVenues = dexService.getSupportedDEXes().map((d) => `${d.name} (${d.chain})`);
+      const fallbackAssets = fallbackTokens
+        .map((sym, idx) => {
+          const p = oraclePrices.get(sym);
+          const priceUsd = Number(p?.priceUsd ?? 0);
+          if (!(priceUsd > 0)) return null;
+          const isDexPrimary = ['CELO', 'cUSD', 'ARB', 'OP', 'AAVE', 'UNI', 'USDC', 'USDT'].includes(sym);
+          return {
+            rank: idx + 1,
+            symbol: sym,
+            name: sym,
+            price: priceUsd,
+            bid: priceUsd * 0.999,
+            ask: priceUsd * 1.001,
+            change24h: Number(p?.priceChange24h ?? 0),
+            marketCap: null,
+            circulatingSupply: null,
+            volume24h: Number(p?.volume24h ?? 0),
+            timestamp: Date.now(),
+            markets: [],
+            exchanges: isDexPrimary ? dexVenues.slice(0, 4) : ['oracle', ...dexVenues.slice(0, 2)],
+            category: isDexPrimary ? 'defi' : 'cefi',
+          };
+        })
+        .filter((a): a is NonNullable<typeof a> => a !== null)
+        .slice(0, limit);
+
+      if (fallbackAssets.length === 0) {
+        try {
+          const { dexscreenerClient } = await import('../../../services/dexscreenerClient');
+          const pairs = await Promise.race([
+            dexscreenerClient.getTrendingPairsOnChain('ethereum', { minLiquidityUsd: 50000, limit: 25 }),
+            new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 3_000)),
+          ]);
+          for (const pair of pairs) {
+            const sym = pair?.baseToken?.symbol;
+            const priceUsd = Number(pair?.priceUsd || 0);
+            if (!sym || !(priceUsd > 0)) continue;
+            fallbackAssets.push({
+              rank: fallbackAssets.length + 1,
+              symbol: sym,
+              name: pair.baseToken?.name || sym,
+              price: priceUsd,
+              bid: priceUsd * 0.999,
+              ask: priceUsd * 1.001,
+              change24h: Number(pair?.priceChange?.h24 ?? 0),
+              marketCap: pair?.fdv ?? null,
+              circulatingSupply: null,
+              volume24h: Number(pair?.volume?.h24 ?? 0),
+              timestamp: Date.now(),
+              markets: [],
+              exchanges: [pair.dexId || 'uniswap'],
+              category: 'defi',
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (fallbackAssets.length > 0) {
+        res.setHeader('X-Market-Data-Fallback', 'oracle-dex');
+        return res.json({
+          success: true,
+          data: {
+            assets: fallbackAssets,
+            exchanges: exchangeStatus,
+            timestamp: new Date().toISOString(),
+            fallback: 'oracle-dex',
+          },
+        });
+      }
+
       return res.status(503).json({
         success: false,
         error: { message: `Live market data is unavailable. ${exchangeSummary}` },
@@ -202,20 +415,37 @@ router.get('/top', async (req: Request, res: Response) => {
       });
     }
 
-    if (agg.size === 0) {
-      if (staleResponseData !== undefined) {
-        logger.warn('[MARKET] No live spot markets returned; serving stale top-assets cache');
-        res.setHeader('X-Market-Data-Stale', 'true');
-        return res.json({ success: true, data: staleResponseData });
+    const dexAssets: any[] = [];
+    try {
+      const dexTokens = ['CELO', 'cUSD', 'AERO', 'UNI', 'AAVE', 'ARB', 'OP'];
+      const dexPrices = await priceOracle.getPrices(dexTokens);
+      const dexVenues = dexService.getSupportedDEXes().map((d) => `${d.name} (${d.chain})`);
+      for (const sym of dexTokens) {
+        if (agg.has(sym)) continue;
+        const p = dexPrices.get(sym);
+        const priceUsd = Number(p?.priceUsd ?? 0);
+        if (!(priceUsd > 0)) continue;
+        dexAssets.push({
+          symbol: sym,
+          name: sym,
+          price: priceUsd,
+          bid: priceUsd * 0.999,
+          ask: priceUsd * 1.001,
+          change24h: Number(p?.priceChange24h ?? 0),
+          marketCap: null,
+          circulatingSupply: null,
+          volume24h: Number(p?.volume24h ?? 0),
+          timestamp: Date.now(),
+          markets: [],
+          exchanges: dexVenues.slice(0, 4),
+          category: 'defi',
+        });
       }
-      return res.status(503).json({
-        success: false,
-        error: { message: `No live spot market data returned. ${exchangeSummary}` },
-        exchanges: exchangeStatus,
-      });
+    } catch {
+      // ignore dex enrichment failure
     }
 
-    const assets = Array.from(agg.values())
+    const assets = [...Array.from(agg.values())
       .map((v) => ({
         symbol: v.symbol,
         name: v.symbol,
@@ -230,7 +460,7 @@ router.get('/top', async (req: Request, res: Response) => {
         markets: v.markets,
         exchanges: Array.from(v.exchanges),
         category: 'cefi',
-      }))
+      })), ...dexAssets]
       .sort((a, b) => b.volume24h - a.volume24h)
       .slice(0, limit)
       .map((asset, index) => ({ ...asset, rank: index + 1 }));

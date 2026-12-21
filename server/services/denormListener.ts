@@ -13,7 +13,7 @@ import { pool } from '../db';
 import { daoMemberStatsUpdater } from './daoMemberStatsUpdater';
 import { strategyStatsUpdater } from './strategyStatsUpdater';
 import { logger } from '../utils/logger';
-import * as cron from 'node-cron';
+import { scheduleMonitoredCronJob } from '../utils/monitoredCron';
 
 interface ListenerConfig {
   enabled: boolean;
@@ -162,33 +162,25 @@ export async function initializeDenormReconciliation(): Promise<void> {
     logger.info('[DENORM RECONCILIATION] Scheduling reconciliation job...');
     
     // Run reconciliation every 5 minutes
-    reconciliationJobId = cron.schedule('*/5 * * * *', async () => {
-      try {
-        logger.info('[DENORM RECONCILIATION] Starting denormalization reconciliation...');
-        const startTime = Date.now();
-        
-        // Reconcile DAO member stats
-        const daoResult = await daoMemberStatsUpdater.reconcileAllStats();
-        
-        // Reconcile strategy stats
-        const strategyResult = await strategyStatsUpdater.reconcileAllStats();
-        
-        const duration = Date.now() - startTime;
-        logger.info(`[DENORM RECONCILIATION] ✅ Completed in ${duration}ms`, {
-          dao_members_processed: daoResult.processed,
-          dao_members_fixed: daoResult.fixed,
-          strategies_processed: strategyResult.processed,
-          strategies_fixed: strategyResult.fixed,
+    reconciliationJobId = scheduleMonitoredCronJob('denorm:reconciliation', '*/5 * * * *', async () => {
+      logger.info('[DENORM RECONCILIATION] Starting denormalization reconciliation...');
+      const startTime = Date.now();
+
+      const daoResult = await daoMemberStatsUpdater.reconcileAllStats();
+      const strategyResult = await strategyStatsUpdater.reconcileAllStats();
+
+      const duration = Date.now() - startTime;
+      logger.info(`[DENORM RECONCILIATION] ✅ Completed in ${duration}ms`, {
+        dao_members_processed: daoResult.processed,
+        dao_members_fixed: daoResult.fixed,
+        strategies_processed: strategyResult.processed,
+        strategies_fixed: strategyResult.fixed,
+      });
+
+      if (daoResult.fixed > 0 || strategyResult.fixed > 0) {
+        logger.warn(`[DENORM RECONCILIATION] ⚠️ Fixed ${daoResult.fixed} DAO members and ${strategyResult.fixed} strategies`, {
+          timestamp: new Date().toISOString()
         });
-        
-        // Log any issues found
-        if (daoResult.fixed > 0 || strategyResult.fixed > 0) {
-          logger.warn(`[DENORM RECONCILIATION] ⚠️ Fixed ${daoResult.fixed} DAO members and ${strategyResult.fixed} strategies`, {
-            timestamp: new Date().toISOString()
-          });
-        }
-      } catch (error) {
-        logger.error('[DENORM RECONCILIATION] Job failed:', error);
       }
     });
     
