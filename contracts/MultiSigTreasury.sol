@@ -6,12 +6,15 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 /**
  * @title MultiSigTreasury
- * @notice 3-of-5 multisig treasury with 48-hour timelock
+ * @notice 3-of-5 multisig treasury with a 48-hour timelock that starts at the third approval
  * @dev Addresses CRITICAL centralization issue: replaces single owner wallet
  * 
  * Key Features:
  *  - 3 of 5 signatures required for any transaction
- *  - 48-hour timelock between approval and execution (community reaction window)
+ *  - 48-hour timelock between the third approval and execution (community reaction window)
+ *  - An approved transaction expires 7 days after its timelock ends, and must be approved within 7 days of
+ *    submission, so a stale decision cannot be executed later
+ *  - Any change of signer invalidates every pending approval
  *  - All transactions permanently recorded on-chain
  *  - Signers: founder, 2 advisors, 2 community delegates (rotated annually)
  * 
@@ -31,6 +34,8 @@ contract MultiSigTreasury is ReentrancyGuard {
     uint256 public constant REQUIRED_CONFIRMATIONS = 3;
     uint256 public constant NUM_SIGNERS = 5;
     uint256 public constant TIMELOCK = 48 hours;
+    uint256 public constant APPROVAL_WINDOW = 7 days;   // from submission to the third approval
+    uint256 public constant EXPIRY_WINDOW = 7 days;     // from the end of the timelock to expiry
     uint256 public constant ROTATION_INTERVAL = 365 days;
     
     // ─────────────────────────────────────────────────────
@@ -42,6 +47,8 @@ contract MultiSigTreasury is ReentrancyGuard {
     address[NUM_SIGNERS] public signers;
     mapping(address => bool) public allowedTargets;
     uint256 public nextRotationDue;
+    /// @notice Increases whenever a signer is replaced. A transaction only counts under the signer set it was approved by.
+    uint256 public signerEpoch;
 
     struct ScheduledRotation {
         address replacement;
@@ -56,7 +63,9 @@ contract MultiSigTreasury is ReentrancyGuard {
         bytes data;             // Function call data (if any)
         uint256 confirmations;  // Number of signatures so far
         bool executed;
-        uint256 scheduledFor;   // Unix timestamp when executable
+        uint256 scheduledFor;   // Unix timestamp when executable; 0 until the third approval
+        uint256 submittedAt;
+        uint256 epoch;          // signerEpoch at submission
         
         mapping(address => bool) confirmedBy;  // Who has signed
     }
@@ -73,6 +82,7 @@ contract MultiSigTreasury is ReentrancyGuard {
     event TransactionConfirmed(uint256 indexed txnId, address confirmedBy, uint256 totalConfirmations);
     event TransactionExecuted(uint256 indexed txnId);
     event TransactionRevoked(uint256 indexed txnId, address revokedBy);
+    event TransactionScheduled(uint256 indexed txnId, uint256 executableAfter, uint256 expiresAt);
     event TargetAllowlistUpdated(address indexed target, bool allowed);
     event SignerRotationScheduled(address indexed currentSigner, address indexed replacement, uint256 effectiveAt);
     event SignerRotationExecuted(address indexed previousSigner, address indexed replacement, uint256 nextRotationDue);
@@ -150,7 +160,8 @@ contract MultiSigTreasury is ReentrancyGuard {
         txn.target = target;
         txn.value = value;
         txn.data = data;
-        txn.scheduledFor = block.timestamp + TIMELOCK;
+        txn.submittedAt = block.timestamp;
+        txn.epoch = signerEpoch;
         
         emit TransactionSubmitted(txnId, target, value);
     }
@@ -162,13 +173,21 @@ contract MultiSigTreasury is ReentrancyGuard {
         Transaction storage txn = transactions[txnId];
         
         require(!txn.executed, "Already executed");
+        require(txn.submittedAt > 0, "Transaction not found");
+        require(txn.epoch == signerEpoch, "Stale after signer change");
+        require(block.timestamp <= txn.submittedAt + APPROVAL_WINDOW, "Approval window closed");
         require(!txn.confirmedBy[msg.sender], "Already confirmed by you");
-        require(txn.scheduledFor > 0, "Transaction not found");
         
         txn.confirmedBy[msg.sender] = true;
         txn.confirmations++;
         
         emit TransactionConfirmed(txnId, msg.sender, txn.confirmations);
+
+        // The delay runs from the moment the threshold is reached, not from submission.
+        if (txn.confirmations == REQUIRED_CONFIRMATIONS) {
+            txn.scheduledFor = block.timestamp + TIMELOCK;
+            emit TransactionScheduled(txnId, txn.scheduledFor, txn.scheduledFor + EXPIRY_WINDOW);
+        }
     }
     
     /**
@@ -182,6 +201,10 @@ contract MultiSigTreasury is ReentrancyGuard {
         
         txn.confirmedBy[msg.sender] = false;
         txn.confirmations--;
+        // Dropping below the threshold cancels the schedule; reaching it again starts a fresh delay.
+        if (txn.confirmations < REQUIRED_CONFIRMATIONS) {
+            txn.scheduledFor = 0;
+        }
         
         emit TransactionRevoked(txnId, msg.sender);
     }
@@ -193,8 +216,11 @@ contract MultiSigTreasury is ReentrancyGuard {
         Transaction storage txn = transactions[txnId];
         
         require(!txn.executed, "Already executed");
-        require(txn.confirmations >= REQUIRED_CONFIRMATIONS, "Need 3+ confirmations");
+        require(txn.submittedAt > 0, "Transaction not found");
+        require(txn.epoch == signerEpoch, "Stale after signer change");
+        require(txn.confirmations >= REQUIRED_CONFIRMATIONS && txn.scheduledFor != 0, "Need 3+ confirmations");
         require(block.timestamp >= txn.scheduledFor, "Timelock not expired (48 hours required)");
+        require(block.timestamp <= txn.scheduledFor + EXPIRY_WINDOW, "Transaction expired");
         
         txn.executed = true;
 
@@ -302,6 +328,7 @@ contract MultiSigTreasury is ReentrancyGuard {
                     require(signers[existingIndex] != newSigner, "New signer already present");
                 }
                 signers[signerIndex] = newSigner;
+                signerEpoch++; // pending approvals no longer count
                 return;
             }
         }
