@@ -69,6 +69,8 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
 
     uint256 public defaultSmallTransferLimit;   // 50 whole tokens by default, in the asset's own units
     uint256 public defaultSmallTransferDelay;   // 1 hour
+    uint256 public defaultFastLaneCap;          // 150 whole tokens a day, in the asset's own units
+    uint256 public defaultFastLaneBps;          // 1000 = 10% of the balance
     uint256 public defaultLargeTransferDelay;   // 24 hours
 
     // State counters to completely eliminate the unbounded loop gas issue
@@ -135,6 +137,8 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         // 50 whole tokens in the asset's own units (the Mento dollar has 18 decimals, USDC and USDT have 6).
         defaultSmallTransferLimit = 50 * (10 ** uint256(IERC20Metadata(_stablecoin).decimals()));
         defaultSmallTransferDelay = 1 hours;
+        defaultFastLaneCap = 150 * (10 ** uint256(IERC20Metadata(_stablecoin).decimals()));
+        defaultFastLaneBps = 1000;
         defaultLargeTransferDelay = 24 hours;
 
         feeTiers[DAOType.HARAMBEE]       = FeeTier({ fee: 0,        active: true });
@@ -211,7 +215,8 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
 
         treasury = _clone(
             _chamaName, _daoId, _signers, _signerNames, _requiredSignatures,
-            defaultSmallTransferLimit, defaultSmallTransferDelay, defaultLargeTransferDelay
+            defaultSmallTransferLimit, defaultSmallTransferDelay, defaultLargeTransferDelay,
+            defaultFastLaneCap, defaultFastLaneBps
         );
 
         _registerTreasury(_chamaName, _daoId, _daoType, treasury, tier.fee);
@@ -227,7 +232,9 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         DAOType _daoType,
         uint256 _smallTransferLimit,
         uint256 _smallTransferDelay,
-        uint256 _largeTransferDelay
+        uint256 _largeTransferDelay,
+        uint256 _fastLaneCap,
+        uint256 _fastLaneBps
     ) external whenNotPaused returns (address treasury) {
         _checkDeployer();
         _validateDeployment(_chamaName, _daoId, _signers, _signerNames, _requiredSignatures);
@@ -243,7 +250,8 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
 
         treasury = _clone(
             _chamaName, _daoId, _signers, _signerNames, _requiredSignatures,
-            _smallTransferLimit, _smallTransferDelay, _largeTransferDelay
+            _smallTransferLimit, _smallTransferDelay, _largeTransferDelay,
+            _fastLaneCap, _fastLaneBps
         );
 
         _registerTreasury(_chamaName, _daoId, _daoType, treasury, tier.fee);
@@ -258,7 +266,9 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
         uint256 _requiredSignatures,
         uint256 _smallLimit,
         uint256 _smallDelay,
-        uint256 _largeDelay
+        uint256 _largeDelay,
+        uint256 _fastCap,
+        uint256 _fastBps
     ) internal returns (address clone) {
         clone = treasuryImplementation.clone();
         ChamaTreasury.InitParams memory params = ChamaTreasury.InitParams({
@@ -271,7 +281,9 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
             registry: registry,
             smallTransferLimit: _smallLimit,
             smallTransferDelay: _smallDelay,
-            largeTransferDelay: _largeDelay
+            largeTransferDelay: _largeDelay,
+            fastLaneCap: _fastCap,
+            fastLaneBps: _fastBps
         });
         try ChamaTreasury(clone).initialize(params) {
         } catch {

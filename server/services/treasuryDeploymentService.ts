@@ -58,6 +58,8 @@ export interface TreasuryConfigRead {
   smallTransferLimit?: string;
   smallTransferDelay?: number;
   largeTransferDelay?: number;
+  fastLaneCap?: string;
+  fastLaneBps?: number;
   stablecoin?: string;
   stablecoinDecimals?: number;
 }
@@ -87,6 +89,8 @@ export interface TreasuryChain {
       smallTransferLimit?: string;
       smallTransferDelay?: number;
       largeTransferDelay?: number;
+      fastLaneCap?: string;
+      fastLaneBps?: number;
     },
     onSubmitted: (txHash: string) => Promise<void>
   ): Promise<{ txHash: string }>;
@@ -99,6 +103,8 @@ export interface ReadBackExpectation {
   smallTransferLimit?: string;
   smallTransferDelay?: number;
   largeTransferDelay?: number;
+  fastLaneCap?: string;
+  fastLaneBps?: number;
   asset?: { address: string; decimals: number };
 }
 
@@ -162,6 +168,12 @@ export async function verifyTreasuryReadBack(
       mismatches.push(`asset decimals on chain ${config.stablecoinDecimals ?? 'unreadable'} do not match expected ${expected.asset.decimals}`);
     }
   }
+  if (expected.fastLaneCap !== undefined && config.fastLaneCap !== expected.fastLaneCap) {
+    mismatches.push(`fastLaneCap on chain ${config.fastLaneCap ?? 'unreadable'} does not match expected ${expected.fastLaneCap}`);
+  }
+  if (expected.fastLaneBps !== undefined && config.fastLaneBps !== expected.fastLaneBps) {
+    mismatches.push(`fastLaneBps on chain ${config.fastLaneBps ?? 'unreadable'} does not match expected ${expected.fastLaneBps}`);
+  }
   if (
     expected.smallTransferLimit !== undefined &&
     config.smallTransferLimit !== undefined &&
@@ -205,6 +217,8 @@ const TREASURY_READ_ABI = [
   'function smallTransferLimit() view returns (uint256)',
   'function smallTransferDelay() view returns (uint256)',
   'function largeTransferDelay() view returns (uint256)',
+  'function fastLaneCap() view returns (uint256)',
+  'function fastLaneBps() view returns (uint256)',
   'function stablecoin() view returns (address)',
 ];
 
@@ -226,7 +240,7 @@ export function createEthersTreasuryChain(): TreasuryChain {
     getCode: (address) => getProvider().getCode(address),
     async readConfig(address) {
       const c = new ethers.Contract(address, TREASURY_READ_ABI, getProvider());
-      const [signers, required, mode, version, smallLimit, smallDelay, largeDelay, token] = await Promise.all([
+      const [signers, required, mode, version, smallLimit, smallDelay, largeDelay, token, fastCap, fastBps] = await Promise.all([
         c.getFunction('getSigners')(),
         c.getFunction('requiredSignatures')(),
         c.getFunction('mode')(),
@@ -235,6 +249,8 @@ export function createEthersTreasuryChain(): TreasuryChain {
         c.getFunction('smallTransferDelay')().catch(() => undefined),
         c.getFunction('largeTransferDelay')().catch(() => undefined),
         c.getFunction('stablecoin')().catch(() => undefined),
+        c.getFunction('fastLaneCap')().catch(() => undefined),
+        c.getFunction('fastLaneBps')().catch(() => undefined),
       ]);
       let stablecoinDecimals: number | undefined;
       if (token) {
@@ -251,6 +267,8 @@ export function createEthersTreasuryChain(): TreasuryChain {
         smallTransferLimit: smallLimit !== undefined ? BigInt(smallLimit).toString() : undefined,
         smallTransferDelay: smallDelay !== undefined ? Number(smallDelay) : undefined,
         largeTransferDelay: largeDelay !== undefined ? Number(largeDelay) : undefined,
+        fastLaneCap: fastCap !== undefined ? BigInt(fastCap).toString() : undefined,
+        fastLaneBps: fastBps !== undefined ? Number(fastBps) : undefined,
       };
     },
     factoryTreasury: (daoId) => getChamaTreasuryDeployer().getTreasuryAddress(daoId),
@@ -274,6 +292,8 @@ export function createEthersTreasuryChain(): TreasuryChain {
         smallTransferLimit: params.smallTransferLimit !== undefined ? BigInt(params.smallTransferLimit) : undefined,
         smallTransferDelay: params.smallTransferDelay,
         largeTransferDelay: params.largeTransferDelay,
+        fastLaneCap: params.fastLaneCap !== undefined ? BigInt(params.fastLaneCap) : undefined,
+        fastLaneBps: params.fastLaneBps,
         onSubmitted,
       });
       return { txHash: result.txHash };
@@ -364,6 +384,8 @@ export async function runDeployment(
         smallTransferLimit: timelockConfig.smallTransferLimitWei,
         smallTransferDelay: timelockConfig.smallTransferDelaySeconds,
         largeTransferDelay: timelockConfig.largeTransferDelaySeconds,
+        fastLaneCap: timelockConfig.fastLaneCapWei,
+        fastLaneBps: timelockConfig.fastLaneBps,
       } : {}),
     };
 
@@ -415,6 +437,8 @@ export async function runDeployment(
               smallTransferLimit: timelockConfig.smallTransferLimitWei,
               smallTransferDelay: timelockConfig.smallTransferDelaySeconds,
               largeTransferDelay: timelockConfig.largeTransferDelaySeconds,
+              fastLaneCap: timelockConfig.fastLaneCapWei,
+              fastLaneBps: timelockConfig.fastLaneBps,
             } : {}),
           },
           async (submittedHash) => {

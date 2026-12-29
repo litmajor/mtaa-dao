@@ -42,8 +42,12 @@ const FACTORY_ABI = [
     uint8 _daoType,
     uint256 _smallTransferLimit,
     uint256 _smallTransferDelay,
-    uint256 _largeTransferDelay
+    uint256 _largeTransferDelay,
+    uint256 _fastLaneCap,
+    uint256 _fastLaneBps
   ) external returns (address treasury)`,
+  `function defaultFastLaneCap() external view returns (uint256)`,
+  `function defaultFastLaneBps() external view returns (uint256)`,
 
   // Views
   `function getTreasuryByDaoId(string calldata daoId) external view returns (address)`,
@@ -104,6 +108,8 @@ export interface DeployTreasuryParams {
   smallTransferLimit?: bigint; // default: 50 cUSD (50n * 10n**18n)
   smallTransferDelay?: number; // seconds, default: 3600 (1 hour)
   largeTransferDelay?: number; // seconds, default: 86400 (24 hours)
+  fastLaneCap?: bigint;        // rolling daily short-delay budget, default: the factory's
+  fastLaneBps?: number;        // share of the balance, default: the factory's
 
   /** Called with the transaction hash as soon as it is submitted, before waiting for it. */
   onSubmitted?: (txHash: string) => Promise<void> | void;
@@ -206,6 +212,8 @@ export class ChamaTreasuryDeployer {
       smallTransferLimit,
       smallTransferDelay,
       largeTransferDelay,
+      fastLaneCap,
+      fastLaneBps,
       onSubmitted,
     } = params;
 
@@ -250,7 +258,9 @@ export class ChamaTreasuryDeployer {
 
     const useCustom = smallTransferLimit !== undefined ||
                       smallTransferDelay !== undefined ||
-                      largeTransferDelay !== undefined;
+                      largeTransferDelay !== undefined ||
+                      fastLaneCap !== undefined ||
+                      fastLaneBps !== undefined;
 
     if (useCustom) {
       const limit  = smallTransferLimit ?? 50n * 10n ** 18n;
@@ -267,6 +277,8 @@ export class ChamaTreasuryDeployer {
         limit,
         sDelay,
         lDelay,
+        fastLaneCap ?? await this.factory.defaultFastLaneCap(),
+        BigInt(fastLaneBps ?? await this.factory.defaultFastLaneBps()),
       );
     } else {
       tx = await this.factory.deployTreasury(

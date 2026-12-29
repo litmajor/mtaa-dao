@@ -96,7 +96,8 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         ACTIVATE_LIVE,      // one way switch to LIVE_VAULT
         SET_PAUSE,          // a = pause duration in seconds (0 = unpause)
         SET_APPROVED_MODULE,// target = module, a = 1 approve / 0 revoke
-        SET_SUBSCRIPTION    // target = manager (0 disables), a = cap per pull
+        SET_SUBSCRIPTION,   // target = manager (0 disables), a = cap per pull
+        SET_FAST_LANE       // a = daily fast-lane cap, b = share of the balance in basis points
     }
 
     // =========================================================================
@@ -122,6 +123,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         uint256 expiresAt;
         uint256 epoch;              // signer epoch at creation
         uint256 cancelVotes;
+        uint256 fastCharge;         // amount drawn from the fast-lane budget at creation (0 = slow lane)
         mapping(address => bool) confirmedBy;
         mapping(address => bool) cancelVotedBy;
     }
@@ -162,6 +164,8 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         uint256 smallTransferLimit;
         uint256 smallTransferDelay;
         uint256 largeTransferDelay;
+        uint256 fastLaneCap;        // most that may take the short delay in any rolling day
+        uint256 fastLaneBps;        // ...and never more than this share of the balance
     }
 
     // =========================================================================
@@ -180,6 +184,11 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     uint256 public constant PAUSE_COOLDOWN = 24 hours; // gap after an emergency pause ends
     uint256 public constant MAX_QUORUM_PAUSE = 30 days;
     uint256 public constant SUBSCRIPTION_INTERVAL = 28 days;
+    /** Loosening the delays or the fast-lane budget always waits at least this long, so a
+     *  compromised quorum cannot shorten its own detection window and drain inside it. */
+    uint256 public constant SECURITY_DELAY = 3 days;
+    uint256 public constant FAST_LANE_WINDOW = 1 days;
+    uint256 public constant MAX_FAST_LANE_BPS = 5000;
 
     // =========================================================================
     // STATE
@@ -202,6 +211,14 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     uint256 public smallTransferLimit;
     uint256 public smallTransferDelay;
     uint256 public largeTransferDelay;
+
+    /** Rolling fast-lane budget (live mode). Withdrawals within it use smallTransferDelay; the rest wait largeTransferDelay. */
+    uint256 public fastLaneCap;
+    uint256 public fastLaneBps;
+    /** Packed into one slot on purpose: every update is a single write, so the gas of a proposal or
+     *  a cancel does not depend on which second the block lands in (a wallet's estimate stays valid). */
+    uint128 public fastLaneUsed;
+    uint64 public fastLaneUsedAt;
 
     uint256 public proposalCount;
     mapping(uint256 => Proposal) private proposals;
@@ -253,6 +270,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     event MemberAdded(address indexed member);
     event ModeActivated(TreasuryMode newMode, uint256 timestamp);
     event TimelockUpdated(uint256 smallLimit, uint256 smallDelay, uint256 largeDelay);
+    event FastLaneUpdated(uint256 cap, uint256 bps);
     event PausedUntil(uint256 until, address indexed by);
     event ApprovedProposerUpdated(address indexed proposer, bool approved);
     event SubscriptionConfigured(address indexed manager, uint256 capPerPull);
@@ -335,6 +353,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         if (p.stablecoin == address(0) || p.registry == address(0)) revert ZeroAddress();
         if (p.signerNames.length != n) revert NamesLengthMismatch();
         _checkDelays(p.smallTransferDelay, p.largeTransferDelay);
+        if (p.fastLaneBps > MAX_FAST_LANE_BPS) revert InvalidAdminAction();
 
         chamaName = p.chamaName;
         daoId = p.daoId;
@@ -344,6 +363,8 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         smallTransferLimit = p.smallTransferLimit;
         smallTransferDelay = p.smallTransferDelay;
         largeTransferDelay = p.largeTransferDelay;
+        fastLaneCap = p.fastLaneCap;
+        fastLaneBps = p.fastLaneBps;
 
         for (uint256 i = 0; i < n; i++) {
             address s = p.signers[i];
@@ -494,7 +515,20 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
             if (!IStrategyRegistry(sr).isStrategyActive(strategyId)) revert StrategyNotActive();
         }
 
-        uint256 delay = amount <= smallTransferLimit ? smallTransferDelay : largeTransferDelay;
+        uint256 delay = largeTransferDelay;
+        uint256 charge;
+        if (mode == TreasuryMode.LIVE_VAULT) {
+            // One lane for everything: a pile of small proposals cannot add up to a fast drain.
+            (, uint256 available, uint256 used) = _fastLane();
+            if (amount <= smallTransferLimit && amount <= available && used + amount <= type(uint128).max) {
+                charge = amount;
+                delay = smallTransferDelay;
+                fastLaneUsed = uint128(used + amount);
+                fastLaneUsedAt = uint64(block.timestamp);
+            }
+        } else if (amount <= smallTransferLimit) {
+            delay = smallTransferDelay;
+        }
 
         proposalId = proposalCount++;
         Proposal storage p = proposals[proposalId];
@@ -513,6 +547,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         p.executableAfter = block.timestamp + delay;
         p.expiresAt = p.executableAfter + EXPIRY_WINDOW;
         p.epoch = signerEpoch;
+        p.fastCharge = charge;
 
         if (proposalType == ProposalType.LOAN) {
             address calc = _apyCalculator();
@@ -550,7 +585,11 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         p.status = ProposalStatus.PENDING;
         p.required = requiredSignatures;
         p.createdAt = block.timestamp;
-        p.executableAfter = block.timestamp + largeTransferDelay;
+        uint256 adminDelay = largeTransferDelay;
+        if ((action == AdminAction.SET_TIMELOCKS || action == AdminAction.SET_FAST_LANE) && adminDelay < SECURITY_DELAY) {
+            adminDelay = SECURITY_DELAY;
+        }
+        p.executableAfter = block.timestamp + adminDelay;
         p.expiresAt = p.executableAfter + EXPIRY_WINDOW;
         p.epoch = signerEpoch;
         p.confirmedBy[msg.sender] = true;
@@ -592,6 +631,8 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
             if (a > 1) revert InvalidAdminAction();
         } else if (action == AdminAction.SET_SUBSCRIPTION) {
             if (target != address(0) && a == 0) revert InvalidAdminAction();
+        } else if (action == AdminAction.SET_FAST_LANE) {
+            if (b > MAX_FAST_LANE_BPS) revert InvalidAdminAction();
         } else {
             revert InvalidAdminAction();
         }
@@ -637,6 +678,14 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
             subscriptionManager = x.target;
             subscriptionCap = x.target == address(0) ? 0 : x.a;
             emit SubscriptionConfigured(x.target, subscriptionCap);
+        } else if (x.action == AdminAction.SET_FAST_LANE) {
+            // Settle what has drained so far under the old budget, then switch.
+            (, , uint256 used) = _fastLane();
+            fastLaneUsed = uint128(used);
+            fastLaneUsedAt = uint64(block.timestamp);
+            fastLaneCap = x.a;
+            fastLaneBps = x.b;
+            emit FastLaneUpdated(x.a, x.b);
         }
     }
 
@@ -723,6 +772,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
         bool dead = p.epoch != signerEpoch || block.timestamp > p.expiresAt;
         if (dead || msg.sender == p.proposedBy) {
             p.status = ProposalStatus.CANCELLED;
+            _refundFastLane(p);
             emit ProposalCancelled(proposalId, msg.sender);
             return;
         }
@@ -734,6 +784,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
 
         if (p.cancelVotes >= p.required) {
             p.status = ProposalStatus.CANCELLED;
+            _refundFastLane(p);
             emit ProposalCancelled(proposalId, msg.sender);
         }
     }
@@ -767,6 +818,37 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     // =========================================================================
     // INTERNALS
     // =========================================================================
+
+    /**
+     * @dev Token bucket. The budget is the smaller of the daily cap and a share of the current
+     *      balance; what has been used drains linearly over FAST_LANE_WINDOW. Returns the budget,
+     *      what is left, and the used amount after drain.
+     */
+    function _fastLane() internal view returns (uint256 budget, uint256 available, uint256 used) {
+        budget = (stablecoin.balanceOf(address(this)) * fastLaneBps) / 10000;
+        if (budget > fastLaneCap) budget = fastLaneCap;
+        // A clock that reads earlier than the last record drains nothing; it must never revert a cancel or execute.
+        uint256 elapsed = block.timestamp > fastLaneUsedAt ? block.timestamp - fastLaneUsedAt : 0;
+        uint256 drained = (budget * elapsed) / FAST_LANE_WINDOW;
+        used = fastLaneUsed > drained ? fastLaneUsed - drained : 0;
+        available = budget > used ? budget - used : 0;
+    }
+
+    /** A proposal that never executes gives its budget back. */
+    function _refundFastLane(Proposal storage p) internal {
+        uint256 charge = p.fastCharge;
+        if (charge == 0) return;
+        p.fastCharge = 0;
+        // Subtract from the stored figure and leave its timestamp alone: the drain since then still
+        // applies, the result is never below the true remaining use, and the write costs the same
+        // whatever the clock says.
+        uint256 stored = fastLaneUsed;
+        fastLaneUsed = uint128(stored > charge ? stored - charge : 0);
+    }
+
+    function fastLaneStatus() external view returns (uint256 budget, uint256 available) {
+        (budget, available, ) = _fastLane();
+    }
 
     function _checkDelays(uint256 smallDelay, uint256 largeDelay) internal pure {
         if (smallDelay < MIN_DELAY || largeDelay < smallDelay || largeDelay > MAX_DELAY) revert InvalidDelay();

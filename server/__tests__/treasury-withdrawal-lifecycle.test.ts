@@ -384,7 +384,9 @@ describe.skipIf(!solc || !ganache)('live mode, real contract on a local chain', 
   /** What a signer's wallet does: take the unsigned tx from MtaaDAO, send it, hand back the hash. */
   async function signerSends(daoId: string, userId: string, account: number, action: string, params: Record<string, any>) {
     const prepared = await prepareSignerTx({ daoId, userId, action, params }, signerChain());
-    const tx = await accounts[account].sendTransaction({ to: prepared.to, data: prepared.data });
+    // ganache's estimate leaves too little headroom behind a minimal proxy; real nodes search for the limit
+    const gas = await accounts[account].estimateGas({ to: prepared.to, data: prepared.data });
+    const tx = await accounts[account].sendTransaction({ to: prepared.to, data: prepared.data, gasLimit: (gas * 13n) / 10n });
     await tx.wait();
     return tx.hash;
   }
