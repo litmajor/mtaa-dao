@@ -155,23 +155,39 @@ contract TreasuryTest is Test {
     // D. Stale proposals and signer rotation
     // ------------------------------------------------------------------
  
-    /// @notice CONFIRMED DESIGN RISK: an approved transaction never expires. A
-    ///         payment authorised under one set of conditions stays executable
-    ///         indefinitely, and its calldata is frozen — so an amount that made
-    ///         sense at approval time is still paid a year later.
-    function test_ApprovedTransactionNeverExpires() public {
+    /// @notice FIXED: an approved transaction expires EXPIRY_WINDOW after its
+    ///         timelock ends, so a payment authorised under old conditions cannot be
+    ///         executed a year later.
+    function test_ApprovedTransactionExpires() public {
         uint256 txnId = _submitPayment(PAYMENT);
         _confirm(txnId, signer1);
         _confirm(txnId, signer2);
         _confirm(txnId, signer3);
- 
-        skip(365 days);
- 
+
+        skip(48 hours + 7 days + 1);
+
         vm.prank(outsider);
+        vm.expectRevert(bytes("Transaction expired"));
         treasury.executeTransaction(txnId);
-        assertEq(mtaa.balanceOf(payee), PAYMENT, "a year-old approval still pays out");
+        assertEq(mtaa.balanceOf(payee), 0, "an expired approval pays nothing");
     }
- 
+
+    /// @notice FIXED: the 48 hours run from the third approval, not from submission.
+    function test_DelayStartsAtTheThirdApproval() public {
+        uint256 txnId = _submitPayment(PAYMENT);
+        skip(6 days);
+        _confirm(txnId, signer1);
+        _confirm(txnId, signer2);
+        _confirm(txnId, signer3);
+
+        vm.expectRevert(bytes("Timelock not expired (48 hours required)"));
+        treasury.executeTransaction(txnId);
+
+        skip(48 hours);
+        treasury.executeTransaction(txnId);
+        assertEq(mtaa.balanceOf(payee), PAYMENT);
+    }
+
     /// @notice The mitigation exists and works: any confirming signer can revoke
     ///         before execution, dropping the count below the threshold.
     function test_RevocationBeforeExecutionBlocksAStaleTransaction() public {
@@ -188,17 +204,16 @@ contract TreasuryTest is Test {
         treasury.executeTransaction(txnId);
     }
  
-    /// @notice CONFIRMED DESIGN RISK: signer rotation does not purge outstanding
-    ///         approvals. A key that is rotated out — the standard response to a
-    ///         suspected compromise — keeps its confirmation on every pending
-    ///         transaction, and can no longer revoke it because `revokeConfirmation`
-    ///         is `onlySigner`. The removed key's approval is therefore permanent.
-    function test_RotatedOutSignerKeepsItsPendingApprovals() public {
+    /// @notice FIXED: replacing a signer invalidates every pending approval. A key
+    ///         rotated out after a suspected compromise can no longer carry a pending
+    ///         transaction over the threshold; the remaining signers must approve
+    ///         again under the new signer set.
+    function test_RotatedOutSignerApprovalsAreInvalidated() public {
         uint256 txnId = _submitPayment(PAYMENT);
         _confirm(txnId, signer1);
         _confirm(txnId, signer2);
         _confirm(txnId, signer3);
- 
+
         // Rotate signer3 out through the multisig itself.
         uint256 rotationId = treasury.transactionCount();
         vm.prank(signer1);
@@ -212,28 +227,22 @@ contract TreasuryTest is Test {
         _confirm(rotationId, signer4);
         skip(48 hours);
         treasury.executeTransaction(rotationId);
- 
+
         address[5] memory current = treasury.getSigners();
         assertEq(current[2], replacement, "signer3 has been rotated out");
- 
-        // Its approval still counts.
-        assertTrue(treasury.hasConfirmed(txnId, signer3), "stale approval survives rotation");
- 
-        // And it can no longer be withdrawn by anyone.
-        vm.prank(signer3);
-        vm.expectRevert(bytes("Only signer can call"));
-        treasury.revokeConfirmation(txnId);
- 
-        vm.prank(replacement);
-        vm.expectRevert(bytes("Not confirmed by you"));
-        treasury.revokeConfirmation(txnId);
- 
-        // The pending payment executes on the strength of the removed key.
+        assertEq(treasury.signerEpoch(), 1, "the signer set changed");
+
+        // The pending payment no longer executes, and cannot be approved further.
         vm.prank(outsider);
+        vm.expectRevert(bytes("Stale after signer change"));
         treasury.executeTransaction(txnId);
-        assertEq(mtaa.balanceOf(payee), PAYMENT, "executed with a rotated-out signer's approval");
+
+        vm.prank(signer4);
+        vm.expectRevert(bytes("Stale after signer change"));
+        treasury.confirmTransaction(txnId);
+        assertEq(mtaa.balanceOf(payee), 0, "nothing was paid on the strength of the removed key");
     }
- 
+
     /// @notice The remaining signers are not powerless — they can revoke their own
     ///         approvals to bring the count back below three. Recorded so the risk
     ///         above is scored as a design weakness, not an unstoppable path.
