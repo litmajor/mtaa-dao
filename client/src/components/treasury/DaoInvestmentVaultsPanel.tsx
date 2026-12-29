@@ -484,11 +484,12 @@ export function DaoInvestmentVaultsPanel({
                     )}
 
                     {vault.deploymentVerified && (
-                      <Button asChild size="sm" variant="outline">
-                        <Link to={`/vaults/${vault.id}`}>
-                          Open vault <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
-                        </Link>
-                      </Button>
+                      <Link
+                        to={`/vaults/${vault.id}`}
+                        className="inline-flex h-[var(--size-btn-sm)] items-center rounded-md border border-[var(--semantic-border)] px-3 text-sm text-[var(--semantic-foreground)] hover:bg-[var(--semantic-muted)]"
+                      >
+                        Open vault <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
+                      </Link>
                     )}
                   </div>
                 </div>

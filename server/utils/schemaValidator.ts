@@ -30,17 +30,6 @@ function normalizeDbResult<T>(result: unknown): T[] {
   return [];
 }
 
-function parseExistsResult(result: unknown): boolean {
-  const rows = normalizeDbResult<Record<string, unknown>>(result);
-  if (!rows.length) return false;
-  const firstRow = rows[0] || {};
-  const keys = Object.keys(firstRow);
-  if (!keys.length) return false;
-  const key = keys.find(k => k.toLowerCase() === 'exists');
-  const value = key ? firstRow[key] : undefined;
-  return value === true || value === 't' || value === 'true' || value === 1 || value === '1';
-}
-
 /**
  * Validate that required tables exist with correct structure
  */
@@ -72,23 +61,25 @@ export async function validateDatabaseSchema(): Promise<boolean> {
     const existingTables: string[] = [];
     const missingTables: string[] = [];
 
-    // Check each required table
-    for (const tableName of requiredTables) {
-      try {
-        const result = await db.execute(sql.raw(
-          `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = '${tableName}') AS exists`
-        ));
+    const tableNamesSql = requiredTables.map(tableName => `'${tableName}'`).join(', ');
+    const result = await db.execute(sql.raw(`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_name IN (${tableNamesSql})
+    `));
+    const existingTableNames = new Set(
+      normalizeDbResult<{ table_name: string }>(result)
+        .map(row => row.table_name)
+        .filter((tableName): tableName is string => typeof tableName === 'string')
+    );
 
-        if (parseExistsResult(result)) {
-          existingTables.push(tableName);
-          logger.info(`[SCHEMA] ✅ Table exists: ${tableName}`);
-        } else {
-          missingTables.push(tableName);
-          logger.warn(`[SCHEMA] ❌ Table missing: ${tableName}`);
-        }
-      } catch (error) {
-        logger.error(`[SCHEMA] Error checking table ${tableName}:`, (error as Error).message);
+    for (const tableName of requiredTables) {
+      if (existingTableNames.has(tableName)) {
+        existingTables.push(tableName);
+        logger.info(`[SCHEMA] ✅ Table exists: ${tableName}`);
+      } else {
         missingTables.push(tableName);
+        logger.warn(`[SCHEMA] ❌ Table missing: ${tableName}`);
       }
     }
 

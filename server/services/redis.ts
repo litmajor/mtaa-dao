@@ -51,6 +51,7 @@ import {
 } from '../config/redisConnectionManager';
 import type { RedisClientType } from 'redis';
 import { logger } from '../utils/logger';
+import { safeJsonStringify } from '../utils/serializationHelpers';
 import { singletonRegistry } from '../utils/singletonRegistry';
 import { circuitBreakerRegistry } from '../core/consolidation/CircuitBreakerConsolidation';
 import type { CircuitBreakerState } from '../core/consolidation/CircuitBreakerConsolidation';
@@ -378,10 +379,20 @@ export class UnifiedRedisService {
   }
 
   async set<T = any>(key: string, value: T, ttlSeconds?: number, _source?: string): Promise<void> {
+    let serialized: string;
+    try {
+      serialized = safeJsonStringify(value);
+    } catch (error) {
+      logger.warn(`[UnifiedRedis] SET serialization failed for ${key}; using fallback`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.failClosedOr(key, () => this.setInMemory(key, value, ttlSeconds ?? 300))();
+      return;
+    }
+
     return this.run<void>(
       'SET',
       async (client) => {
-        const serialized = JSON.stringify(value);
         if (ttlSeconds) {
           await client.set(key, serialized, { EX: ttlSeconds });
         } else {

@@ -15,43 +15,39 @@
  * - Market Insights (Auto-calculated analytics)
  */
 
-import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
-import { Filter, Settings, TrendingUp, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Filter, AlertCircle } from 'lucide-react';
 import { Helmet } from 'react-helmet-async';
 import { authClient } from '@/utils/authClient';
 
-// Import tab components from YukiDashboard
-const YukiDashboardLazy = lazy(() => import('@/components/trading/YukiDashboard'));
-import { PageLoading } from '@/components/ui/page-loading';
 import Shell from '../components/ui/shell';
-import { Grid } from '../components/ui/grid';
 
 // Custom hooks
 import { useTradingFilters } from '@/hooks/useTradingFilters';
-import { useMarketStream } from '@/hooks/useMarketStream';
 import { useUrlState, deserializePageState, type ViewMode } from '@/hooks/useUrlState';
 
 // Components
 import { AlertBanner, detectMarketSignals, type MarketSignal } from '@/components/trading/MarketSignals';
-import { NetworkView } from '@/components/trading/NetworkView';
-import { FocusMode } from '@/components/trading/FocusMode';
-import { TreasuryMode } from '@/components/trading/TreasuryMode';
 import { PresetsManager } from '@/components/trading/PresetsManager';
 
-// View mode types
-type ViewModeLocal = ViewMode | 'trader' | 'analyst' | 'treasury' | 'research' | 'ranking' | 'heatmap' | 'comparison' | 'sparklines' | 'insights' | 'network' | 'focus' | 'treasury';
+const DATA_VIEWS = ['ranking', 'heatmap', 'comparison', 'sparklines', 'insights'] as const;
+type ViewModeLocal = (typeof DATA_VIEWS)[number];
+
+function isDataView(value: unknown): value is ViewModeLocal {
+  return typeof value === 'string' && (DATA_VIEWS as readonly string[]).includes(value);
+}
 
 export interface ExchangeData {
   name: string;
   symbol: string;
   price: number;
   volume24h: number;
-  liquidity: number;
+  liquidity?: number;
   spread: number;
-  fees: { maker: number; taker: number };
-  uptime: number; // percentage
+  fees?: { maker: number; taker: number };
+  uptime?: number; // percentage
   region: string;
-  rating: number; // 1-5 stars
+  rating?: number; // 1-5 stars
 }
 
 // FilterState is now in useTradingFilters hook
@@ -63,6 +59,7 @@ const AVAILABLE_REGIONS = [
   'Middle East',
   'Africa',
   'South America',
+  'Global',
 ];
 
 export default function TradingPage() {
@@ -70,172 +67,123 @@ export default function TradingPage() {
   const urlState = useMemo(() => deserializePageState(window.location.search), []);
   
   // State
-  const [viewMode, setViewMode] = useState<ViewModeLocal>((urlState.viewMode as ViewModeLocal) || 'ranking');
+  const [viewMode, setViewMode] = useState<ViewModeLocal>(isDataView(urlState.viewMode) ? urlState.viewMode : 'ranking');
   const [tokenPair, setTokenPair] = useState(urlState.tokenPair || 'ETH/USDT');
   const { filters, updateFilters, setDensityMode, presets, savePreset, loadPreset, deletePreset } = useTradingFilters(
-    (urlState.densityMode as any) || 'analyst'
+    urlState.densityMode
   );
   const [showFilters, setShowFilters] = useState(false);
   const [exchanges, setExchanges] = useState<ExchangeData[]>([]);
   const [loading, setLoading] = useState(true);
-  const [usingFallbackData, setUsingFallbackData] = useState(false);
+  const [marketDataError, setMarketDataError] = useState<string | null>(null);
   const [dismissedSignals, setDismissedSignals] = useState<number[]>([]);
+  const [timeframe, setTimeframe] = useState('1h');
 
   // Sync state to URL
   useUrlState(
     { viewMode: viewMode as ViewMode, densityMode: filters.densityMode, tokenPair },
     (newState) => {
-      if (newState.viewMode) setViewMode(newState.viewMode as ViewModeLocal);
+      if (isDataView(newState.viewMode)) setViewMode(newState.viewMode);
       if (newState.densityMode) setDensityMode(newState.densityMode);
       if (newState.tokenPair) setTokenPair(newState.tokenPair);
     }
   );
 
-  // Real-time market data streaming
-  const { updates: streamUpdates, connected: wsConnected, connectionStatus } = useMarketStream(
-    exchanges,
-    { enabled: filters.densityMode !== 'focus' } // Disable streaming in focus mode for performance
-  );
-
-  // Fetch exchange data
+  // Read live ticker data from the authenticated CCXT-backed API.
   useEffect(() => {
+    let active = true;
+    let firstRequest = true;
+    let inFlight = false;
+
     const fetchExchanges = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        setLoading(true);
-        
-        // Fetch from real API with caching
-        const params = new URLSearchParams({
-          pair: tokenPair,
-          sortBy: filters.sortBy,
-          limit: '30',
-        });
-        
-        if (filters.regions.length > 0) {
-          params.append('regions', filters.regions.join(','));
-        }
+        const response = await authClient.get<{
+          prices: Record<string, {
+            symbol: string;
+            exchange: string;
+            bid: number;
+            ask: number;
+            last: number;
+            volume: number;
+          } | null>;
+        }>(`/api/exchanges/prices?symbol=${encodeURIComponent(tokenPair)}`);
 
-        const response = await authClient.get<{ exchanges: Array<{
-          exchange: string;
-          symbol: string;
-          price: number;
-          volume24h: number;
-          liquidity: number;
-          spread: number;
-          fees: { maker: number; taker: number };
-          uptime: number;
-          region: string;
-          rating: number;
-        }> }>(`/api/yuki/exchanges?${params.toString()}`);
-        
-        // Transform API response to component format
-        // FIXED: Typed API response properly instead of 'any'
-        const transformedData: ExchangeData[] = response.exchanges.map((ex) => ({
-          name: ex.exchange,
-          symbol: ex.symbol,
-          price: ex.price,
-          volume24h: ex.volume24h,
-          liquidity: ex.liquidity,
-          spread: ex.spread,
-          fees: ex.fees,
-          uptime: ex.uptime,
-          region: ex.region,
-          rating: ex.rating,
-        }));
-
+        if (!active) return;
+        const regions: Record<string, string> = {
+          binance: 'Asia-Pacific',
+          bybit: 'Asia-Pacific',
+          okx: 'Asia-Pacific',
+          kucoin: 'Asia-Pacific',
+          coinbase: 'North America',
+          kraken: 'Europe',
+        };
+        const labels: Record<string, string> = {
+          binance: 'Binance',
+          bybit: 'Bybit',
+          okx: 'OKX',
+          kucoin: 'KuCoin',
+          coinbase: 'Coinbase',
+          kraken: 'Kraken',
+          gateio: 'Gate.io',
+        };
+        const transformedData = Object.values(response.prices)
+          .filter((ticker): ticker is NonNullable<typeof ticker> => !!ticker && ticker.last > 0)
+          .map((ticker): ExchangeData => {
+            const bid = Number(ticker.bid) || 0;
+            const ask = Number(ticker.ask) || 0;
+            const exchangeId = ticker.exchange.toLowerCase();
+            return {
+              name: labels[exchangeId] || ticker.exchange,
+              symbol: ticker.symbol || tokenPair,
+              price: ticker.last,
+              volume24h: ticker.volume || 0,
+              spread: bid > 0 && ask > 0 ? ((ask - bid) / bid) * 100 : 0,
+              region: regions[exchangeId] || 'Global',
+            };
+          });
         setExchanges(transformedData);
-        setUsingFallbackData(false);
+        setMarketDataError(transformedData.length === 0 ? `No live prices are available for ${tokenPair}.` : null);
       } catch (error) {
-        console.error('Error fetching exchanges:', error);
-        
-        // Fallback to real 6-exchange demo data
-        const fallbackData: ExchangeData[] = [
-          {
-            name: 'Binance',
-            symbol: tokenPair,
-            price: 2450.25,
-            volume24h: 8200000000,
-            liquidity: 2300000,
-            spread: 0.0,
-            fees: { maker: 0.001, taker: 0.001 },
-            uptime: 99.9,
-            region: 'Asia-Pacific',
-            rating: 5,
-          },
-          {
-            name: 'Coinbase',
-            symbol: tokenPair,
-            price: 2455.50,
-            volume24h: 3100000000,
-            liquidity: 1500000,
-            spread: 0.2,
-            fees: { maker: 0.004, taker: 0.006 },
-            uptime: 99.95,
-            region: 'North America',
-            rating: 5,
-          },
-          {
-            name: 'Kraken',
-            symbol: tokenPair,
-            price: 2449.75,
-            volume24h: 1800000000,
-            liquidity: 900000,
-            spread: -0.04,
-            fees: { maker: 0.002, taker: 0.0026 },
-            uptime: 99.97,
-            region: 'Europe',
-            rating: 5,
-          },
-          {
-            name: 'Bybit',
-            symbol: tokenPair,
-            price: 2451.00,
-            volume24h: 2500000000,
-            liquidity: 800000,
-            spread: 0.1,
-            fees: { maker: 0.0001, taker: 0.0001 },
-            uptime: 99.85,
-            region: 'Asia-Pacific',
-            rating: 4,
-          },
-          {
-            name: 'OKX',
-            symbol: tokenPair,
-            price: 2453.25,
-            volume24h: 1200000000,
-            liquidity: 700000,
-            spread: 0.15,
-            fees: { maker: 0.0008, taker: 0.001 },
-            uptime: 99.88,
-            region: 'Asia-Pacific',
-            rating: 4,
-          },
-          {
-            name: 'Huobi',
-            symbol: tokenPair,
-            price: 2454.50,
-            volume24h: 950000000,
-            liquidity: 600000,
-            spread: 0.25,
-            fees: { maker: 0.002, taker: 0.002 },
-            uptime: 99.80,
-            region: 'Asia-Pacific',
-            rating: 4,
-          },
-        ];
-        
-        setExchanges(fallbackData);
-        setUsingFallbackData(true);
+        if (!active) return;
+        const message = error instanceof Error ? error.message : 'Unable to load live exchange prices.';
+        setMarketDataError(message);
+        setExchanges([]);
       } finally {
-        setLoading(false);
+        inFlight = false;
+        if (active && firstRequest) {
+          setLoading(false);
+          firstRequest = false;
+        }
       }
     };
 
-    fetchExchanges();
-  }, [tokenPair, filters]);
+    setLoading(true);
+    setExchanges([]);
+    setMarketDataError(null);
+    void fetchExchanges();
+    const interval = setInterval(() => void fetchExchanges(), 15_000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [tokenPair]);
 
   // Filter and sort exchanges
   const filteredExchanges = useMemo(() => {
     let result = [...exchanges];
+
+    if (result.length > 0) {
+      const average = result.reduce((sum, exchange) => sum + exchange.price, 0) / result.length;
+      const priceDelta = average * (filters.priceRange / 100);
+      result = result.filter((exchange) => Math.abs(exchange.price - average) <= priceDelta);
+    }
+
+    if (filters.regions.length > 0) {
+      result = result.filter((exchange) => filters.regions.includes(exchange.region));
+    }
 
     // Search filter
     if (filters.searchQuery) {
@@ -245,12 +193,14 @@ export default function TradingPage() {
     }
 
     // Quality filter
-    if (filters.quality === 'premium') {
-      result = result.filter((e) => e.rating === 5 && e.volume24h > 1000000000);
-    } else if (filters.quality === 'established') {
-      result = result.filter((e) => e.rating >= 4);
-    } else if (filters.quality === 'growing') {
-      result = result.filter((e) => e.rating >= 3);
+    if (result.some((exchange) => exchange.rating !== undefined)) {
+      if (filters.quality === 'premium') {
+        result = result.filter((e) => e.rating === 5 && e.volume24h > 1000000000);
+      } else if (filters.quality === 'established') {
+        result = result.filter((e) => (e.rating ?? 0) >= 4);
+      } else if (filters.quality === 'growing') {
+        result = result.filter((e) => (e.rating ?? 0) >= 3);
+      }
     }
 
     // Sort
@@ -262,16 +212,16 @@ export default function TradingPage() {
         result.sort((a, b) => b.volume24h - a.volume24h);
         break;
       case 'liquidity':
-        result.sort((a, b) => b.liquidity - a.liquidity);
+        result.sort((a, b) => (b.liquidity ?? 0) - (a.liquidity ?? 0));
         break;
       case 'fees':
-        result.sort((a, b) => a.fees.maker - b.fees.maker);
+        result.sort((a, b) => (a.fees?.maker ?? Number.POSITIVE_INFINITY) - (b.fees?.maker ?? Number.POSITIVE_INFINITY));
         break;
       case 'spread':
         result.sort((a, b) => Math.abs(a.spread) - Math.abs(b.spread));
         break;
       case 'uptime':
-        result.sort((a, b) => b.uptime - a.uptime);
+        result.sort((a, b) => (b.uptime ?? 0) - (a.uptime ?? 0));
         break;
     }
 
@@ -283,21 +233,24 @@ export default function TradingPage() {
     if (!filteredExchanges.length) {
       return {
         bestPrice: 0,
+        bestExchange: '',
         worstPrice: 0,
+        worstExchange: '',
         avgPrice: 0,
         spread: 0,
       };
     }
 
-    const prices = filteredExchanges.map((e) => e.price);
-    const best = Math.min(...prices);
-    const worst = Math.max(...prices);
-    const avg = prices.reduce((sum, p) => sum + p, 0) / prices.length;
-    const spreadPercent = ((worst - best) / best) * 100;
+    const best = filteredExchanges.reduce((current, exchange) => exchange.price < current.price ? exchange : current);
+    const worst = filteredExchanges.reduce((current, exchange) => exchange.price > current.price ? exchange : current);
+    const avg = filteredExchanges.reduce((sum, exchange) => sum + exchange.price, 0) / filteredExchanges.length;
+    const spreadPercent = best.price > 0 ? ((worst.price - best.price) / best.price) * 100 : 0;
 
     return {
-      bestPrice: best,
-      worstPrice: worst,
+      bestPrice: best.price,
+      bestExchange: best.name,
+      worstPrice: worst.price,
+      worstExchange: worst.name,
       avgPrice: avg,
       spread: spreadPercent,
     };
@@ -316,161 +269,96 @@ export default function TradingPage() {
     ).filter((_, idx) => !dismissedSignals.includes(idx));
   }, [filteredExchanges, stats.avgPrice, dismissedSignals]);
 
-  // Apply real-time stream updates into the exchanges state when available
-  useEffect(() => {
-    if (!streamUpdates || streamUpdates.size === 0) return;
-    setExchanges((prev) => {
-      const map = new Map(prev.map((e) => [e.name, { ...e }]));
-
-      for (const [key, u] of streamUpdates.entries()) {
-        if (!u) continue;
-        const exchangeName = u.exchange || key;
-        const existing = map.get(exchangeName);
-
-        const updatePartial: Partial<ExchangeData> = {
-          name: exchangeName,
-          price: u.price,
-          volume24h: u.volume24h,
-          liquidity: u.liquidity,
-        };
-
-        if (existing) {
-          map.set(exchangeName, { ...existing, ...updatePartial });
-        } else {
-          map.set(exchangeName, {
-            name: exchangeName,
-            symbol: tokenPair,
-            price: u.price,
-            volume24h: u.volume24h,
-            liquidity: u.liquidity,
-            spread: 0,
-            fees: { maker: 0, taker: 0 },
-            uptime: 100,
-            region: 'Unknown',
-            rating: 3,
-          });
-        }
-      }
-
-      return Array.from(map.values());
-    });
-  }, [streamUpdates]);
+  const activeSurface = SurfaceRegistry[viewMode];
+  const ActiveSurface = activeSurface.component;
 
   return (
-    <Shell brand={<h1 className="text-4xl font-bold flex items-center gap-2">📈 Trading Hub</h1>}>
+    <Shell brand={<h1 className="text-2xl font-bold text-foreground">Trading Hub</h1>}>
       <Helmet>
         <title>Trading Hub | MTAA DAO</title>
         <meta name="description" content="Unified trading hub with 100+ exchanges" />
       </Helmet>
 
-      <div className="min-h-screen bg-slate-900 text-white">
+      <div data-environment="yuki" className="min-h-screen bg-background text-foreground">
         {/* Header */}
-        <div className="border-b border-slate-700 bg-slate-900/50 backdrop-blur-sm lg:sticky lg:top-16 z-30">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h1 className="text-4xl font-bold flex items-center gap-2">
-                  📈 Trading Hub
-                </h1>
-                <p className="text-slate-400 text-sm mt-2">
-                  Explore 6-100+ exchanges • Compare prices • Spot arbitrage • Automate trading
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <button className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-sm font-semibold transition-colors">
-                  � Presets
-                </button>
-                <button className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-sm font-semibold transition-colors">
-                  <Settings className="inline mr-2 h-4 w-4" />
-                  Settings
-                </button>
-              </div>
+        <div className="border-b border-border bg-background/80 backdrop-blur-sm lg:sticky lg:top-16 z-30">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground mb-3">
+              <p>Live CEX prices · refreshed every 15 seconds</p>
+              <span className="inline-flex items-center gap-2" role="status">
+                <span className={`h-2 w-2 rounded-full ${marketDataError ? 'bg-warning' : loading ? 'bg-warning animate-pulse' : 'bg-success'}`} />
+                {marketDataError ? 'Live data unavailable' : loading ? 'Loading live prices' : 'Market feed active'}
+              </span>
             </div>
 
-            {/* Connection Status */}
-            <div className="text-xs flex items-center gap-2 text-slate-400 mb-6">
-              {wsConnected ? (
-                <>
-                  <div className="h-2 w-2 rounded-full bg-green-400" />
-                  <span>Live streaming</span>
-                </>
-              ) : connectionStatus === 'connecting' ? (
-                <>
-                  <div className="h-2 w-2 rounded-full bg-yellow-400 animate-pulse" />
-                  <span>Connecting...</span>
-                </>
-              ) : (
-                <>
-                  <div className="h-2 w-2 rounded-full bg-slate-500" />
-                  <span>Polling</span>
-                </>
-              )}
-            </div>
-
-            {/* Token Pair & Timeframe */}
-            <div className="flex gap-4 items-center mb-6">
+            {/* Pair, timeframe, and density controls share one toolbar. */}
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={tokenPair}
                 onChange={(e) => setTokenPair(e.target.value)}
                 placeholder="ETH/USDT"
-                className="px-4 py-2 rounded bg-slate-800 border border-slate-700 text-white w-48"
+                aria-label="Trading pair"
+                className="h-9 w-40 rounded-md border border-input bg-card px-3 text-sm text-foreground"
               />
-              <div className="flex gap-2">
-                {['1m', '5m', '15m', '1h', '4h', '1d', '1w'].map((tf) => (
+              <div className="flex flex-wrap gap-1" aria-label="Chart timeframe">
+                {['1m', '5m', '15m', '1h', '4h', '1d'].map((tf) => (
                   <button
                     key={tf}
-                    className="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs transition-colors"
+                    type="button"
+                    aria-pressed={timeframe === tf}
+                    onClick={() => setTimeframe(tf)}
+                    className={`rounded-md px-2.5 py-1.5 text-xs transition-colors ${
+                      timeframe === tf
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted text-muted-foreground hover:text-foreground'
+                    }`}
                   >
                     {tf}
                   </button>
                 ))}
               </div>
-            </div>
-
-            {/* Density Mode Selector */}
-            <div className="flex gap-2 mb-6 border-b border-slate-700 pb-4">
-              <span className="text-xs text-slate-400 font-semibold py-2">Density Mode:</span>
+              <span className="ml-1 text-xs font-semibold text-muted-foreground">Density</span>
               {[
                 { id: 'focus' as const, label: '⚡ Focus', desc: 'Minimal execution UI' },
                 { id: 'analyst' as const, label: '📊 Analyst', desc: 'Deep metrics' },
-                { id: 'network' as const, label: '🌐 Network', desc: 'System topology' },
-                { id: 'treasuryMode' as const, label: '💰 Treasury', desc: 'DAO operations' },
+                { id: 'network' as const, label: '🌐 Network', desc: 'Full-width venue view' },
+                { id: 'treasuryMode' as const, label: '💰 Treasury', desc: 'Expanded financial summary' },
               ].map((mode) => (
                 <button
                   key={mode.id}
                   onClick={() => setDensityMode(mode.id)}
                   className={`px-3 py-2 rounded text-xs transition-all ${
                     filters.densityMode === mode.id
-                      ? 'bg-blue-600 text-white shadow-lg'
-                      : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'bg-muted text-muted-foreground hover:text-foreground'
                   }`}
                   title={mode.desc}
+                  aria-pressed={filters.densityMode === mode.id}
                 >
                   {mode.label}
                 </button>
               ))}
             </div>
 
-            {/* View Mode Selector */}
-            <div className="flex gap-2 overflow-x-auto pb-2">
+            <div className="mt-3 flex gap-1 overflow-x-auto border-t border-border pt-2" role="tablist" aria-label="Market data views">
               {[
-                { id: 'ranking' as ViewModeLocal, label: '📊 Smart Ranking' },
-                { id: 'heatmap' as ViewModeLocal, label: '🔥 Heatmap' },
-                { id: 'comparison' as ViewModeLocal, label: '⚙️ Comparison' },
-                { id: 'sparklines' as ViewModeLocal, label: '📈 Sparklines' },
-                { id: 'insights' as ViewModeLocal, label: '💡 Insights' },
-                { id: 'network' as ViewModeLocal, label: '🌐 Network' },
-                { id: 'focus' as ViewModeLocal, label: '⚡ Focus' },
-                { id: 'treasury' as ViewModeLocal, label: '💰 Treasury' },
+                { id: 'ranking' as const, label: 'Smart Ranking' },
+                { id: 'heatmap' as const, label: 'Heatmap' },
+                { id: 'comparison' as const, label: 'Comparison' },
+                { id: 'sparklines' as const, label: 'Sparklines' },
+                { id: 'insights' as const, label: 'Insights' },
               ].map((mode) => (
                 <button
                   key={mode.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === mode.id}
                   onClick={() => setViewMode(mode.id)}
-                  className={`px-4 py-2 rounded transition-colors whitespace-nowrap text-sm font-semibold ${
+                  className={`px-3 py-2 rounded-t-md border-b-2 transition-colors whitespace-nowrap text-sm font-semibold ${
                     viewMode === mode.id
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {mode.label}
@@ -482,10 +370,10 @@ export default function TradingPage() {
 
         {/* Filters & Content */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+          <div className={`grid grid-cols-1 gap-6 ${filters.densityMode === 'network' ? 'lg:grid-cols-1' : 'lg:grid-cols-4'}`}>
             {/* Filter Panel */}
-            <div className="lg:col-span-1">
-              <div className="bg-slate-800 rounded-lg p-6 border border-slate-700 sticky top-32">
+            <div className={`${filters.densityMode === 'network' ? 'hidden' : 'lg:col-span-1'}`}>
+              <div className="bg-card text-card-foreground rounded-lg p-6 border border-border sticky top-32">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="font-semibold flex items-center gap-2">
                     <Filter className="h-4 w-4" />
@@ -493,7 +381,7 @@ export default function TradingPage() {
                   </h3>
                   <button
                     onClick={() => setShowFilters(!showFilters)}
-                    className="lg:hidden text-blue-400 text-sm"
+                    className="lg:hidden text-primary text-sm"
                   >
                     {showFilters ? 'Hide' : 'Show'}
                   </button>
@@ -502,57 +390,61 @@ export default function TradingPage() {
                 <div className={`space-y-4 ${showFilters ? 'block' : 'hidden lg:block'}`}>
                   {/* Search */}
                   <div>
-                    <label className="text-xs text-slate-400 block mb-2">Search</label>
+                    <label className="text-xs text-muted-foreground block mb-2">Search</label>
                     <input
                       type="text"
                       placeholder="Binance, Coinbase..."
                       value={filters.searchQuery}
                       onChange={(e) => updateFilters({ searchQuery: e.target.value })}
-                      className="w-full px-3 py-2 rounded bg-slate-700 border border-slate-600 text-sm text-white"
+                      className="w-full px-3 py-2 rounded-md bg-muted border border-input text-sm text-foreground"
                     />
                   </div>
 
                   {/* Quality Filter */}
                   <div>
-                    <label htmlFor="quality-filter" className="text-xs text-slate-400 block mb-2">Exchange Quality</label>
+                    <label htmlFor="quality-filter" className="text-xs text-muted-foreground block mb-2">Exchange Quality</label>
                     <select
                       id="quality-filter"
                       value={filters.quality}
                       onChange={(e) => updateFilters({ quality: e.target.value as any })}
-                      className="w-full px-3 py-2 rounded bg-slate-700 border border-slate-600 text-sm text-white"
+                      className="w-full px-3 py-2 rounded-md bg-muted border border-input text-sm text-foreground disabled:opacity-60"
                       aria-label="Filter by exchange quality"
                       title="Select exchange quality level"
+                      disabled={!exchanges.some((exchange) => exchange.rating !== undefined)}
                     >
                       <option value="all">All Exchanges</option>
                       <option value="premium">⭐⭐⭐⭐⭐ Premium</option>
                       <option value="established">⭐⭐⭐⭐ Established</option>
                       <option value="growing">⭐⭐⭐ Growing</option>
                     </select>
+                    {!exchanges.some((exchange) => exchange.rating !== undefined) && (
+                      <p className="mt-1 text-xs text-muted-foreground">Ratings are not provided by the live ticker feed.</p>
+                    )}
                   </div>
 
                   {/* Sort By */}
                   <div>
-                    <label htmlFor="sort-by-filter" className="text-xs text-slate-400 block mb-2">Sort By</label>
+                    <label htmlFor="sort-by-filter" className="text-xs text-muted-foreground block mb-2">Sort By</label>
                     <select
                       id="sort-by-filter"
                       value={filters.sortBy}
                       onChange={(e) => updateFilters({ sortBy: e.target.value as any })}
-                      className="w-full px-3 py-2 rounded bg-slate-700 border border-slate-600 text-sm text-white"
+                      className="w-full px-3 py-2 rounded-md bg-muted border border-input text-sm text-foreground"
                       aria-label="Sort by criteria"
                       title="Select sort criteria"
                     >
                       <option value="price">Price (Best First)</option>
                       <option value="volume">Volume (Highest)</option>
-                      <option value="liquidity">Liquidity (Deepest)</option>
-                      <option value="fees">Fees (Lowest)</option>
+                      <option value="liquidity" disabled={!exchanges.some((exchange) => exchange.liquidity !== undefined)}>Liquidity (Deepest)</option>
+                      <option value="fees" disabled={!exchanges.some((exchange) => exchange.fees !== undefined)}>Fees (Lowest)</option>
                       <option value="spread">Spread (Tightest)</option>
-                      <option value="uptime">Uptime (Best)</option>
+                      <option value="uptime" disabled={!exchanges.some((exchange) => exchange.uptime !== undefined)}>Uptime (Best)</option>
                     </select>
                   </div>
 
                   {/* Region Filter */}
                   <div>
-                    <label className="text-xs text-slate-400 block mb-2">Region</label>
+                    <label className="text-xs text-muted-foreground block mb-2">Region</label>
                     <div className="space-y-2">
                       {AVAILABLE_REGIONS.map((region) => (
                         <label key={region} className="flex items-center gap-2 cursor-pointer">
@@ -568,7 +460,7 @@ export default function TradingPage() {
                             }}
                             className="rounded"
                           />
-                          <span className="text-sm text-slate-300">{region}</span>
+                          <span className="text-sm text-foreground">{region}</span>
                         </label>
                       ))}
                     </div>
@@ -576,7 +468,7 @@ export default function TradingPage() {
 
                   {/* Price Range */}
                   <div>
-                    <label className="text-xs text-slate-400 block mb-2">Price Range</label>
+                    <label className="text-xs text-muted-foreground block mb-2">Price Range</label>
                     <div className="flex gap-2">
                       {[5, 10, 15, 20].map((pct) => (
                         <button
@@ -584,8 +476,8 @@ export default function TradingPage() {
                           onClick={() => updateFilters({ priceRange: pct })}
                           className={`flex-1 px-2 py-1 rounded text-xs transition-colors ${
                             filters.priceRange === pct
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-700 hover:bg-slate-600'
+                              ? 'bg-primary text-primary-foreground'
+                              : 'bg-muted text-muted-foreground hover:text-foreground'
                           }`}
                         >
                           ±{pct}%
@@ -595,7 +487,7 @@ export default function TradingPage() {
                   </div>
 
                   {/* Presets Manager */}
-                  <div className="border-t border-slate-700 pt-4 mt-4">
+                  <div className="border-t border-border pt-4 mt-4">
                     <PresetsManager
                       presets={presets}
                       onLoadPreset={loadPreset}
@@ -608,7 +500,14 @@ export default function TradingPage() {
             </div>
 
             {/* Main Content */}
-            <div className="lg:col-span-3">              {/* Market Signals */}
+            <div className={filters.densityMode === 'network' ? 'lg:col-span-1' : 'lg:col-span-3'}>
+              {marketDataError && (
+                <div className="mb-4 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" role="alert">
+                  {marketDataError}
+                </div>
+              )}
+
+              {/* Market Signals */}
               {filters.densityMode !== 'focus' && (
                 <AlertBanner
                   signals={marketSignals}
@@ -618,78 +517,53 @@ export default function TradingPage() {
 
               {/* Loading indicator */}
               {loading && (
-                <div className="mb-4 text-sm text-slate-300">Loading exchange data…</div>
-              )}
-              {!loading && usingFallbackData && (
-                <div className="mb-4 rounded-lg border border-amber-500/50 bg-amber-900/20 p-3 text-sm text-amber-200" data-testid="text-fallback-data">
-                  Live exchange data is unavailable. Showing reference prices, which may be out of date.
-                </div>
+                <div className="mb-4 text-sm text-muted-foreground">Loading exchange data…</div>
               )}
 
               {/* Stats - Hide in focus mode */}
-              {viewMode !== 'focus' && (
+              {filters.densityMode !== 'focus' && (
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-                <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-                  <p className="text-slate-400 text-sm">Best Price</p>
-                  <p className="text-2xl font-bold text-green-400 mt-2">${stats.bestPrice.toFixed(2)}</p>
+                <div className="bg-card text-card-foreground rounded-lg p-4 border border-border">
+                  <p className="text-muted-foreground text-sm">Best Price</p>
+                  <p className="text-2xl font-bold text-success mt-2 tabular-nums">{stats.bestPrice ? `$${stats.bestPrice.toFixed(2)}` : '—'}</p>
+                  <p className="text-xs text-muted-foreground mt-1">{stats.bestExchange || 'No venue data'}</p>
                 </div>
-                <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-                  <p className="text-slate-400 text-sm">Average Price</p>
-                  <p className="text-2xl font-bold text-blue-400 mt-2">${stats.avgPrice.toFixed(2)}</p>
+                <div className="bg-card text-card-foreground rounded-lg p-4 border border-border">
+                  <p className="text-muted-foreground text-sm">Average Price</p>
+                  <p className="text-2xl font-bold text-info mt-2 tabular-nums">{stats.avgPrice ? `$${stats.avgPrice.toFixed(2)}` : '—'}</p>
+                  <p className="text-xs text-muted-foreground mt-1">{filteredExchanges.length} live venue{filteredExchanges.length === 1 ? '' : 's'}</p>
                 </div>
-                <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-                  <p className="text-slate-400 text-sm">Worst Price</p>
-                  <p className="text-2xl font-bold text-orange-400 mt-2">${stats.worstPrice.toFixed(2)}</p>
+                <div className="bg-card text-card-foreground rounded-lg p-4 border border-border">
+                  <p className="text-muted-foreground text-sm">Worst Price</p>
+                  <p className="text-2xl font-bold text-warning mt-2 tabular-nums">{stats.worstPrice ? `$${stats.worstPrice.toFixed(2)}` : '—'}</p>
+                  <p className="text-xs text-muted-foreground mt-1">{stats.worstExchange || 'No venue data'}</p>
                 </div>
-                <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-                  <p className="text-slate-400 text-sm">Spread</p>
-                  <p className="text-2xl font-bold text-yellow-400 mt-2">
+                <div className="bg-card text-card-foreground rounded-lg p-4 border border-border">
+                  <p className="text-muted-foreground text-sm">Spread</p>
+                  <p className="text-2xl font-bold text-warning mt-2 tabular-nums">
                     {stats.spread.toFixed(2)}%
                   </p>
+                  <p className="text-xs text-muted-foreground mt-1">Gross arb window, before fees/slippage</p>
                 </div>
               </div>
               )}
 
-              {/* View Content */}
-              {/* Workspace presets selector */}
-              <div className="flex items-center justify-between mb-4">
-                <div />
-                <div className="flex items-center gap-2">
-                  <label className="text-sm text-slate-400">Workspace:</label>
-                  <select
-                    aria-label="Workspace selector"
-                    value={viewMode}
-                    onChange={(e) => setViewMode(e.target.value as any)}
-                    className="px-2 py-1 rounded bg-slate-700 text-sm text-white"
-                  >
-                    <option value="trader">Trader</option>
-                    <option value="analyst">Analyst</option>
-                    <option value="treasury">Treasury</option>
-                    <option value="research">Research</option>
-                  </select>
-                </div>
+              <div className={`rounded-lg border border-border bg-card text-card-foreground ${
+                filters.densityMode === 'focus' ? 'p-3' : filters.densityMode === 'treasuryMode' ? 'p-6' : 'p-4'
+              }`}>
+                <div className="mb-3 text-sm font-semibold text-muted-foreground">{activeSurface.title}</div>
+                {filteredExchanges.length === 0 && !loading ? (
+                  <p className="py-8 text-center text-sm text-muted-foreground">
+                    {marketDataError ? 'Market data could not be loaded.' : 'No venues match the current filters.'}
+                  </p>
+                ) : (
+                  <ActiveSurface
+                    exchanges={filteredExchanges}
+                    bestPrice={stats.bestPrice}
+                    avgPrice={stats.avgPrice}
+                  />
+                )}
               </div>
-
-              {/* If analyst workspace, show YukiDashboard preview */}
-              {viewMode === 'analyst' && (
-                <div className="mb-4">
-                  <Suspense fallback={<PageLoading />}>
-                    <YukiDashboardLazy />
-                  </Suspense>
-                </div>
-              )}
-
-              {/* Workspace: map presets to surface layouts */}
-              {(() => {
-                const workspaceLayouts: Record<string, string[]> = {
-                  trader: ['ranking', 'heatmap', 'insights', 'focus'],
-                  analyst: ['heatmap', 'insights', 'comparison', 'sparklines'],
-                  treasury: ['treasury', 'ranking', 'insights', 'comparison'],
-                  research: ['insights', 'heatmap', 'comparison', 'sparklines'],
-                };
-                const layout = workspaceLayouts[viewMode as string] || [viewMode];
-                return <Workspace layout={layout} surfaces={SurfaceRegistry} exchanges={filteredExchanges} stats={stats} />;
-              })()}
             </div>
           </div>
         </div>
@@ -709,9 +583,9 @@ interface ViewComponentProps {
 
 function SmartRankingView({ exchanges, bestPrice }: ViewComponentProps) {
   return (
-    <div className="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden">
+    <div className="overflow-x-auto">
       <table className="w-full text-sm">
-        <thead className="bg-slate-700">
+        <thead className="bg-muted text-muted-foreground">
           <tr>
             <th className="px-6 py-4 text-left font-semibold">Rank</th>
             <th className="px-6 py-4 text-left font-semibold">Exchange</th>
@@ -724,22 +598,25 @@ function SmartRankingView({ exchanges, bestPrice }: ViewComponentProps) {
         </thead>
         <tbody>
           {exchanges.map((ex: ExchangeData, idx: number) => (
-            <tr key={ex.name} className="border-t border-slate-700 hover:bg-slate-700/50 transition-colors">
-              <td className="px-6 py-4 font-bold text-blue-400">{idx + 1}</td>
-              <td className="px-6 py-4 font-semibold">{ex.name}</td>
-              <td className="px-6 py-4 text-right">
-                <span className={ex.price === bestPrice ? 'text-green-400 font-bold' : 'text-slate-300'}>
+            <tr key={ex.name} className="border-t border-border hover:bg-muted/50 transition-colors">
+              <td className="px-4 py-3 font-bold text-primary tabular-nums">{idx + 1}</td>
+              <td className="px-4 py-3 font-semibold">
+                <div>{ex.name}</div>
+                <div className="mt-0.5 text-xs font-normal text-muted-foreground">{ex.region}</div>
+              </td>
+              <td className="px-4 py-3 text-right tabular-nums">
+                <span className={ex.price === bestPrice ? 'text-success font-bold' : 'text-foreground'}>
                   ${ex.price.toFixed(2)}
                 </span>
               </td>
-              <td className="px-6 py-4 text-right">
-                <span className={ex.spread === 0 ? 'text-green-400' : ex.spread < 0 ? 'text-green-400' : 'text-orange-400'}>
+              <td className="px-4 py-3 text-right tabular-nums">
+                <span className={ex.spread <= 0 ? 'text-success' : 'text-warning'}>
                   {ex.spread >= 0 ? '+' : ''}{ex.spread.toFixed(2)}%
                 </span>
               </td>
-              <td className="px-6 py-4 text-right text-slate-400">${(ex.volume24h / 1000000000).toFixed(1)}B</td>
-              <td className="px-6 py-4 text-right text-slate-400">${(ex.liquidity / 1000000).toFixed(1)}M</td>
-              <td className="px-6 py-4 text-center">{'⭐'.repeat(ex.rating)}</td>
+              <td className="px-4 py-3 text-right text-muted-foreground tabular-nums">${(ex.volume24h / 1000000000).toFixed(1)}B</td>
+              <td className="px-4 py-3 text-right text-muted-foreground tabular-nums">{ex.liquidity === undefined ? '—' : `$${(ex.liquidity / 1000000).toFixed(1)}M`}</td>
+              <td className="px-4 py-3 text-center">{ex.rating === undefined ? '—' : '⭐'.repeat(ex.rating)}</td>
             </tr>
           ))}
         </tbody>
@@ -755,16 +632,18 @@ function HeatmapView({ exchanges, bestPrice = 0 }: ViewComponentProps) {
         const pricePercent = (ex.price - bestPrice) / (bestPrice || 1) * 100;
         const colorIntensity = Math.min(Math.abs(pricePercent) / 2, 100);
         const isGreen = pricePercent === 0;
-        const color = isGreen ? 'bg-green-600' : pricePercent < 0 ? 'bg-green-500' : 'bg-orange-500';
+        const color = isGreen ? 'bg-success' : pricePercent < 0 ? 'bg-success' : 'bg-warning';
 
         return (
             <div key={ex.name} className="flex items-center gap-4">
-            <div className="w-32 font-semibold">{ex.name}</div>
-            { }
+            <div className="w-32 min-w-32">
+              <div className="font-semibold">{ex.name}</div>
+              <div className="text-xs text-muted-foreground">{ex.region}</div>
+            </div>
             <div className={`flex-1 h-10 rounded transition-colors ${color}`} style={{opacity: 0.3 + (colorIntensity / 200)}} role="img" aria-label={`Price change visualization: ${pricePercent.toFixed(2)}%`} />
-            <div className="w-24 text-right">
+            <div className="w-28 text-right tabular-nums">
               <span className="font-semibold">${ex.price.toFixed(2)}</span>
-              <span className={`text-sm ml-2 ${isGreen ? 'text-green-400' : pricePercent < 0 ? 'text-green-400' : 'text-orange-400'}`}>
+              <span className={`text-sm ml-2 ${isGreen ? 'text-success' : pricePercent < 0 ? 'text-success' : 'text-warning'}`}>
                 {isGreen ? 'Best' : pricePercent < 0 ? pricePercent.toFixed(2) : '+' + pricePercent.toFixed(2)}%
               </span>
             </div>
@@ -777,15 +656,15 @@ function HeatmapView({ exchanges, bestPrice = 0 }: ViewComponentProps) {
 
 function ComparisonView({ exchanges }: ViewComponentProps) {
   return (
-    <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
-      <p className="text-slate-400 text-sm mb-4">Select exchanges to compare side-by-side</p>
+    <div>
+      <p className="text-muted-foreground text-sm mb-4">Select exchanges to compare side-by-side</p>
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
         {exchanges.slice(0, 6).map((ex: ExchangeData) => (
-          <div key={ex.name} className="bg-slate-700 rounded-lg p-4 cursor-pointer hover:bg-slate-600 transition-colors">
+          <div key={ex.name} className="bg-muted rounded-lg p-4 cursor-pointer hover:bg-muted/70 transition-colors">
             <input type="checkbox" className="float-right" aria-label={`Select ${ex.name} for comparison`} title={`Compare ${ex.name}`} />
             <p className="font-semibold">{ex.name}</p>
-            <p className="text-2xl font-bold text-blue-400 mt-2">${ex.price.toFixed(2)}</p>
-            <p className="text-xs text-slate-400 mt-2">Vol: ${(ex.volume24h / 1000000000).toFixed(1)}B</p>
+            <p className="text-2xl font-bold text-primary mt-2 tabular-nums">${ex.price.toFixed(2)}</p>
+            <p className="text-xs text-muted-foreground mt-2">{ex.region} · Vol: ${(ex.volume24h / 1000000000).toFixed(1)}B</p>
           </div>
         ))}
       </div>
@@ -797,11 +676,11 @@ function SparklinesView({ exchanges }: ViewComponentProps) {
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
       {exchanges.map((ex: ExchangeData) => (
-        <div key={ex.name} className="bg-slate-800 rounded-lg p-4 border border-slate-700 hover:border-blue-500 transition-colors cursor-pointer">
+        <div key={ex.name} className="bg-muted/50 rounded-lg p-4 border border-border">
           <p className="font-semibold text-sm">{ex.name}</p>
-          <p className="text-xl font-bold text-blue-400 mt-2">${ex.price.toFixed(2)}</p>
-          <div className="h-8 bg-slate-700 rounded mt-2" />
-          <p className="text-xs text-slate-400 mt-2">{'⭐'.repeat(ex.rating)}</p>
+          <p className="text-xl font-bold text-primary mt-2 tabular-nums">${ex.price.toFixed(2)}</p>
+          <p className="text-xs text-muted-foreground mt-2">{ex.region} · 24h vol ${(ex.volume24h / 1000000000).toFixed(1)}B</p>
+          <p className="text-xs text-muted-foreground mt-2">Historical sparkline unavailable from ticker feed</p>
         </div>
       ))}
     </div>
@@ -809,60 +688,41 @@ function SparklinesView({ exchanges }: ViewComponentProps) {
 }
 
 function InsightsView({ exchanges, avgPrice = 0 }: ViewComponentProps) {
+  const prices = exchanges.map((exchange) => exchange.price);
+  const minPrice = prices.length ? Math.min(...prices) : 0;
+  const maxPrice = prices.length ? Math.max(...prices) : 0;
+  const totalVolume = exchanges.reduce((sum, exchange) => sum + exchange.volume24h, 0);
+  const regions = new Set(exchanges.map((exchange) => exchange.region)).size;
+
   return (
     <div className="space-y-6">
-      <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
+      <div className="rounded-lg border border-border bg-muted/30 p-6">
         <h3 className="font-bold mb-4 flex items-center gap-2">
-          <AlertCircle className="h-5 w-5 text-blue-400" />
+          <AlertCircle className="h-5 w-5 text-info" />
           Market Intelligence
         </h3>
         <div className="space-y-3 text-sm">
-          <p>📊 <span className="text-slate-400">Price concentrated:</span> <span className="text-white font-semibold">{exchanges.length > 5 ? 'Top 5 control 65%' : 'Distributed'}</span></p>
-          <p>💧 <span className="text-slate-400">Liquidity depth:</span> <span className="text-white font-semibold">{exchanges.filter((e: ExchangeData) => e.liquidity > 1000000).length}M+ on major exchanges</span></p>
-          <p>📈 <span className="text-slate-400">Volume trend:</span> <span className="text-green-400 font-semibold">+12% vs 24h avg</span></p>
-          <p>🎯 <span className="text-slate-400">Best execution:</span> <span className="text-white font-semibold">{exchanges[0]?.name} + {exchanges[exchanges.length - 1]?.name}</span></p>
-          <p>ℹ️ <span className="text-slate-400">Average price:</span> <span className="text-white font-semibold">${avgPrice.toFixed(2)}</span></p>
+          <p><span className="text-muted-foreground">Live venues:</span> <span className="font-semibold">{exchanges.length}</span></p>
+          <p><span className="text-muted-foreground">Gross price range:</span> <span className="font-semibold tabular-nums">{prices.length ? `$${minPrice.toFixed(2)} – $${maxPrice.toFixed(2)}` : '—'}</span></p>
+          <p><span className="text-muted-foreground">Reported 24h quote volume:</span> <span className="font-semibold tabular-nums">${(totalVolume / 1000000000).toFixed(2)}B</span></p>
+          <p><span className="text-muted-foreground">Regions represented:</span> <span className="font-semibold">{regions}</span></p>
+          <p><span className="text-muted-foreground">Average price:</span> <span className="font-semibold tabular-nums">{avgPrice > 0 ? `$${avgPrice.toFixed(2)}` : '—'}</span></p>
         </div>
       </div>
     </div>
   );
 }
 
-// Trading surface registry and workspace
+// Trading surface registry
 export interface TradingSurface {
-  id: string;
   title: string;
-  icon?: React.ReactNode;
-  component: React.ComponentType<any>;
-  supportedModes?: string[];
-  defaultSize?: { w: number; h: number };
+  component: React.ComponentType<ViewComponentProps>;
 }
 
-const SurfaceRegistry: Record<string, TradingSurface> = {
-  ranking: { id: 'ranking', title: 'Ranking', component: SmartRankingView, supportedModes: ['trader', 'analyst'], defaultSize: { w: 2, h: 2 } },
-  heatmap: { id: 'heatmap', title: 'Heatmap', component: HeatmapView, supportedModes: ['trader', 'analyst'], defaultSize: { w: 2, h: 2 } },
-  comparison: { id: 'comparison', title: 'Comparison', component: ComparisonView, supportedModes: ['analyst'], defaultSize: { w: 2, h: 1 } },
-  sparklines: { id: 'sparklines', title: 'Sparklines', component: SparklinesView, supportedModes: ['analyst'], defaultSize: { w: 2, h: 1 } },
-  insights: { id: 'insights', title: 'Insights', component: InsightsView, supportedModes: ['analyst', 'research'], defaultSize: { w: 2, h: 1 } },
-  network: { id: 'network', title: 'Network', component: NetworkView as any, supportedModes: ['network'], defaultSize: { w: 2, h: 2 } },
-  focus: { id: 'focus', title: 'Focus Trade', component: FocusMode as any, supportedModes: ['trader'], defaultSize: { w: 2, h: 2 } },
-  treasury: { id: 'treasury', title: 'Treasury', component: TreasuryMode as any, supportedModes: ['treasury'], defaultSize: { w: 2, h: 2 } },
+const SurfaceRegistry: Record<ViewModeLocal, TradingSurface> = {
+  ranking: { title: 'Ranking', component: SmartRankingView },
+  heatmap: { title: 'Heatmap', component: HeatmapView },
+  comparison: { title: 'Comparison', component: ComparisonView },
+  sparklines: { title: 'Sparklines', component: SparklinesView },
+  insights: { title: 'Insights', component: InsightsView },
 };
-
-function Workspace({ layout, surfaces, exchanges, stats }: { layout: string[]; surfaces: Record<string, TradingSurface>; exchanges: ExchangeData[]; stats: any }) {
-  return (
-    <div className="grid grid-cols-2 gap-4">
-      {layout.map((id) => {
-        const s = surfaces[id];
-        if (!s) return <div key={id} className="bg-slate-800 p-4 rounded">Unknown surface: {id}</div>;
-        const C = s.component;
-        return (
-          <div key={id} className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-            <div className="mb-2 text-sm text-slate-300 font-semibold">{s.title}</div>
-            <C exchanges={exchanges} bestPrice={stats.bestPrice} avgPrice={stats.avgPrice} />
-          </div>
-        );
-      })}
-    </div>
-  );
-}

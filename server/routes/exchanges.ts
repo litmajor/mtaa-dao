@@ -341,13 +341,16 @@ router.get(
  * Query params:
  * - exchange: Exchange name (default: binance)
  * - symbol: Filter by base symbol (optional)
- * - limit: Maximum number of markets to return (default: 100)
+ * - search: Search symbol, base, and quote (optional)
+ * - page: 1-based page number (default: 1)
+ * - pageSize: Markets per page, capped at 500 (default: 100)
+ * - limit: Legacy alias for pageSize
  * 
- * @example GET /api/exchanges/markets?exchange=binance&symbol=CELO&limit=50
- * @returns Array of market information with current price and volume
+ * @example GET /api/exchanges/markets?exchange=binance&page=2&pageSize=50
+ * @returns Paginated market information with current ticker data
  */
 router.get('/markets', asyncHandler(async (req: Request, res: Response) => {
-  const { exchange = 'binance', symbol, limit = '100' } = req.query;
+  const { exchange = 'binance', symbol, search } = req.query;
 
   // Validate exchange
   const validExchanges = ccxtService.getAvailableExchanges();
@@ -358,8 +361,12 @@ router.get('/markets', asyncHandler(async (req: Request, res: Response) => {
     });
   }
 
-  // Validate limit
-  const limitNum = Math.min(parseInt(limit as string) || 100, 500);
+  const parsePositiveInteger = (value: unknown, fallback: number): number => {
+    const parsed = Number.parseInt(String(value ?? ''), 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  };
+  const page = parsePositiveInteger(req.query.page, 1);
+  const pageSize = Math.min(parsePositiveInteger(req.query.pageSize ?? req.query.limit, 100), 500);
 
   try {
     let markets = await ccxtService.getMarkets(exchange as string);
@@ -371,8 +378,17 @@ router.get('/markets', asyncHandler(async (req: Request, res: Response) => {
       );
     }
 
-    // Limit results
-    markets = markets.slice(0, limitNum);
+    if (typeof search === 'string' && search.trim()) {
+      const query = search.trim().toUpperCase();
+      markets = markets.filter((market) =>
+        market.symbol.toUpperCase().includes(query) ||
+        market.base.toUpperCase().includes(query) ||
+        market.quote.toUpperCase().includes(query)
+      );
+    }
+
+    const total = markets.length;
+    markets = markets.slice((page - 1) * pageSize, page * pageSize);
 
     // Fetch ticker data for each market in parallel
     const marketsWithPrices = await Promise.all(
@@ -393,7 +409,8 @@ router.get('/markets', asyncHandler(async (req: Request, res: Response) => {
             ask: ticker?.ask || 0,
             price: ticker?.last || 0,
             volume: ticker?.volume || 0,
-            quoteVolume: ticker?.volume || 0,
+            quoteVolume: ticker?.quoteVolume || 0,
+            percentage: ticker?.percentage ?? null,
             timestamp: ticker?.timestamp || Date.now()
           };
         } catch (error) {
@@ -412,6 +429,7 @@ router.get('/markets', asyncHandler(async (req: Request, res: Response) => {
             price: 0,
             volume: 0,
             quoteVolume: 0,
+            percentage: null,
             timestamp: Date.now()
           };
         }
@@ -421,6 +439,9 @@ router.get('/markets', asyncHandler(async (req: Request, res: Response) => {
     res.json({
       exchange,
       count: marketsWithPrices.length,
+      total,
+      page,
+      pageSize,
       timestamp: Date.now(),
       markets: marketsWithPrices
     });

@@ -85,6 +85,17 @@ describe('logger infrastructure safeguards', () => {
     expect(winstonLogMock).toHaveBeenCalledTimes(3);
   });
 
+  it('skips DB writes until startup state is explicitly complete', async () => {
+    delete (globalThis as typeof globalThis & { isServerStarting?: boolean }).isServerStarting;
+    const { Logger } = await import('../utils/logger');
+    const instance = new Logger('service-boot');
+
+    instance.info('module import log');
+    await Promise.resolve();
+
+    expect(createSystemLogMock).not.toHaveBeenCalled();
+  });
+
   it('opens the circuit and writes a fallback log on a critical DB failure', async () => {
     createSystemLogMock.mockRejectedValue(new Error('connection terminated'));
 
@@ -123,13 +134,13 @@ describe('logger infrastructure safeguards', () => {
     });
     const instance = new Logger('service-queue');
 
-    for (let i = 0; i < 102; i++) {
+    for (let i = 0; i < 502; i++) {
       instance.info(`queued-${i}`);
     }
 
     expect(createSystemLogMock).toHaveBeenCalledOnce();
     expect(Logger.getDbLogQueueStats()).toEqual({
-      pending: 100,
+      pending: 500,
       active: 1,
       dropped: 1,
       rateLimited: 0,
@@ -146,7 +157,7 @@ describe('logger infrastructure safeguards', () => {
       pending: 0,
       active: 0,
       dropped: 1,
-      rateLimited: 81,
+      rateLimited: 481,
       persisted: 20,
       failed: 0,
     });

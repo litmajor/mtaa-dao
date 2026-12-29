@@ -118,9 +118,10 @@ import { migrateContributionIdempotency } from './079-contribution-idempotency';
 import { migrateDaoSpawnIdempotency } from './080-dao-spawn-idempotency';
 import { migrateRetireLegacyKeyTables } from './081-retire-legacy-key-tables';
 import { migrateEnsureReferralsTable } from './082-ensure-referrals-table';
+import { migrateVaultTransactionEventIndexing } from './083-vault-transaction-event-indexing';
 
 // Bump this when adding or changing migrations in this runner.
-const CURRENT_MIGRATION_REVISION = '081';
+const CURRENT_MIGRATION_REVISION = '083';
 
 export interface MigrationResult {
   success: boolean;
@@ -609,6 +610,13 @@ export async function runAllMigrations(): Promise<MigrationResult> {
       await migrateEnsureReferralsTable();
     } catch (err: any) {
       errors.push(`Ensure referrals table migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateVaultTransactionEventIndexing();
+    } catch (err: any) {
+      errors.push(`Vault transaction event indexing migration failed: ${err.message}`);
       throw err;
     }
 

@@ -48,14 +48,29 @@ systemLogPool.on('error', (err: unknown) => {
 });
 
 registerDbLogSink(async (level, message, service, metadata) => {
-  await systemLogPool.query(
+  const query = systemLogPool.query(
     `INSERT INTO system_logs (id, level, message, service, metadata, timestamp)
      VALUES ($1, $2, $3, $4, $5, $6)`,
     [randomUUID(), level, message, service, metadata, new Date()]
   );
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      query,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('Database system-log write timed out')),
+          Math.min(DEFAULT_CONN_TIMEOUT, 3000)
+        );
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
 });
 
 let redisMetricsInFlight = false;
+let lastRedisMemoryWarningAt = 0;
 
 async function collectRedisMemoryMetrics(): Promise<void> {
   if (redisMetricsInFlight) return;
@@ -92,10 +107,14 @@ async function collectRedisMemoryMetrics(): Promise<void> {
     }
   } catch (error) {
     metricsCollector.reportRedisMemory(isRedisConnected(), null, null);
-    console.warn(
-      '[DB Metrics] Failed to collect Redis memory metrics:',
-      error instanceof Error ? error.message : String(error)
-    );
+    const now = Date.now();
+    if (now - lastRedisMemoryWarningAt >= 60_000) {
+      lastRedisMemoryWarningAt = now;
+      console.warn(
+        '[DB Metrics] Failed to collect Redis memory metrics:',
+        error instanceof Error ? error.message : String(error)
+      );
+    }
   } finally {
     redisMetricsInFlight = false;
   }
@@ -113,6 +132,17 @@ export async function waitForDatabase(options?: { retries?: number; initialDelay
       const client = await pool.connect();
       console.log('PostgreSQL connected successfully');
       client.release();
+
+      try {
+        const logClient = await systemLogPool.connect();
+        logClient.release();
+        console.log('PostgreSQL system log pool pre-warmed successfully');
+      } catch (logPoolError) {
+        console.warn(
+          '[DBLog] System log pool prewarm failed; database logging will retry asynchronously',
+          logPoolError instanceof Error ? logPoolError.message : String(logPoolError)
+        );
+      }
       return;
     } catch (err: unknown) {
       const attempt = i + 1;

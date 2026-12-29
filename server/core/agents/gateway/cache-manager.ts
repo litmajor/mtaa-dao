@@ -6,6 +6,7 @@
 import type { RedisClientType } from 'redis';
 import { getRedisInstanceAsync } from '../../../config/redisConnectionManager';
 import { formatErrorDetails } from '../../../utils/errorDetails';
+import { safeJsonStringify } from '../../../utils/serializationHelpers';
 import { type NormalizedData, type CacheEntry, type CacheConfig } from "./types";
 
 export interface CacheStats {
@@ -155,7 +156,7 @@ export class CacheManager {
       await this.client.setEx(
         fullKey,
         ttl,
-        JSON.stringify(cacheEntry)
+        safeJsonStringify(cacheEntry)
       );
 
       this.stats.itemsStored++;

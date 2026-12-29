@@ -92,8 +92,7 @@ export function rateLimiter(options: RateLimitOptions) {
     try {
       count = await redis.incrWithExpiry(key, windowSeconds);
       hasLoggedLocalFallback = false;
-    } catch (error) {
-      console.error('Rate limiter error:', error);
+    } catch {
       if (localFallback) {
         if (!hasLoggedLocalFallback) {
           console.warn('Redis unavailable; using bounded per-process rate limiting for this endpoint.');

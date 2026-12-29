@@ -114,21 +114,56 @@ interface EnhancedAsset extends Asset {
   exchanges: string[];
 }
 
+interface ExchangeMarket {
+  id: string;
+  symbol: string;
+  base: string;
+  quote: string;
+  active?: boolean;
+  last?: number;
+  price?: number;
+  bid?: number;
+  ask?: number;
+  quoteVolume?: number;
+  volume?: number;
+  percentage?: number | null;
+  change24h?: number;
+  change?: number;
+  [key: string]: unknown;
+}
+
+interface ExchangeMarketsResponse {
+  markets: ExchangeMarket[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
 /**
  * Fetch available assets for an exchange
  */
-const useExchangeAssets = (exchangeName: string | null) => {
+const useExchangeAssets = (
+  exchangeName: string | null,
+  page: number,
+  pageSize: number,
+  search: string
+) => {
   return useQuery({
-    queryKey: ['exchange-assets', exchangeName],
+    queryKey: ['exchange-assets', exchangeName, page, pageSize, search],
     queryFn: async () => {
-      if (!exchangeName) return [];
-      const data = await authClient.get<any>(`/api/v1/yuki/exchanges/markets?exchange=${exchangeName}`);
-      return data.markets || data || [];
+      if (!exchangeName) return { markets: [], total: 0, page, pageSize };
+      const params = new URLSearchParams({
+        exchange: exchangeName,
+        page: String(page),
+        pageSize: String(pageSize),
+      });
+      if (search.trim()) params.set('search', search.trim());
+      return authClient.get<ExchangeMarketsResponse>(`/api/exchanges/markets?${params.toString()}`);
     },
-    staleTime: 3600000, // 1 hour
+    staleTime: 30000,
     retry: 1,
     enabled: !!exchangeName,
-  } as any);
+  });
 };
 
 /**
@@ -275,7 +310,15 @@ const ExchangeMarkets: React.FC = () => {
   const [exchangeAssetsPageSize, setExchangeAssetsPageSize] = useState(100);
   const [exchangeAssetsSearchTerm, setExchangeAssetsSearchTerm] = useState('');
 
-  const { data: assets, isLoading: assetsLoading } = useExchangeAssets(selectedExchange);
+  const { data: assets, isLoading: assetsLoading } = useExchangeAssets(
+    selectedExchange,
+    exchangeAssetsPage,
+    exchangeAssetsPageSize,
+    exchangeAssetsSearchTerm
+  );
+  useEffect(() => {
+    setExchangeAssetsPage(1);
+  }, [selectedExchange]);
   const { data: prices, isLoading: pricesLoading } = usePrices(selectedAsset, selectedExchanges) as { data: any; isLoading: boolean };
   const { data: bestPrice, isLoading: bestPriceLoading } = useBestPrice(selectedAsset, selectedExchanges) as { data: any; isLoading: boolean };
   
@@ -376,25 +419,9 @@ const ExchangeMarkets: React.FC = () => {
   }, [filteredAssets, topAssetsPage, topAssetsPageSize]);
 
   // Pagination for Exchange Assets tab
-  const filteredExchangeAssets = useMemo(() => {
-    if (!assets) return [];
-    return ((assets as any) || []).filter((asset: any) => {
-      const assetSymbol = asset.symbol || asset.id || '';
-      const matchesSearch = assetSymbol.toLowerCase().includes(exchangeAssetsSearchTerm.toLowerCase()) ||
-                           (asset.base && asset.base.toLowerCase().includes(exchangeAssetsSearchTerm.toLowerCase()));
-      return matchesSearch;
-    });
-  }, [assets, exchangeAssetsSearchTerm]);
-
-  const exchangeAssetsTotalPages = useMemo(() => {
-    return Math.ceil(filteredExchangeAssets.length / exchangeAssetsPageSize);
-  }, [filteredExchangeAssets.length, exchangeAssetsPageSize]);
-
-  const paginatedExchangeAssets = useMemo(() => {
-    const startIndex = (exchangeAssetsPage - 1) * exchangeAssetsPageSize;
-    const endIndex = startIndex + exchangeAssetsPageSize;
-    return filteredExchangeAssets.slice(startIndex, endIndex);
-  }, [filteredExchangeAssets, exchangeAssetsPage, exchangeAssetsPageSize]);
+  const paginatedExchangeAssets = assets?.markets ?? [];
+  const totalExchangeAssets = assets?.total ?? 0;
+  const exchangeAssetsTotalPages = Math.ceil(totalExchangeAssets / exchangeAssetsPageSize);
 
   return (
     <Suspense fallback={<PageLoading />}>
@@ -895,7 +922,7 @@ const ExchangeMarkets: React.FC = () => {
                 <CardHeader>
                   <CardTitle>Assets on {selectedExchange.toUpperCase()}</CardTitle>
                   <CardDescription>
-                    {assetsLoading ? 'Loading assets...' : `${filteredExchangeAssets.length} of ${((assets as any)?.length || 0)} assets`}
+                    {assetsLoading ? 'Loading assets...' : `${paginatedExchangeAssets.length} shown of ${totalExchangeAssets} markets`}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -904,7 +931,7 @@ const ExchangeMarkets: React.FC = () => {
                       <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto mb-4"></div>
                       <p className="text-gray-500 dark:text-gray-400">Loading assets from {selectedExchange}...</p>
                     </div>
-                  ) : !assets || ((assets as any)?.length === 0) ? (
+                  ) : (!assets || assets.markets.length === 0) && !exchangeAssetsSearchTerm ? (
                     <div className="p-8 text-center">
                       <p className="text-gray-500 dark:text-gray-400">No assets found for this exchange</p>
                     </div>
@@ -957,8 +984,13 @@ const ExchangeMarkets: React.FC = () => {
                       </div>
                       
                       <div className="text-sm text-gray-500 dark:text-gray-400">
-                        Showing {(exchangeAssetsPage - 1) * exchangeAssetsPageSize + 1} to {Math.min(exchangeAssetsPage * exchangeAssetsPageSize, filteredExchangeAssets.length)} of {filteredExchangeAssets.length} assets
+                        Showing {totalExchangeAssets === 0 ? 0 : (exchangeAssetsPage - 1) * exchangeAssetsPageSize + 1} to {Math.min(exchangeAssetsPage * exchangeAssetsPageSize, totalExchangeAssets)} of {totalExchangeAssets} markets
                       </div>
+                      {paginatedExchangeAssets.length === 0 && exchangeAssetsSearchTerm && (
+                        <p className="py-4 text-center text-sm text-gray-500 dark:text-gray-400">
+                          No markets match {exchangeAssetsSearchTerm}.
+                        </p>
+                      )}
                       
                       <div className="overflow-x-auto">
                       <table className="w-full">
@@ -988,20 +1020,24 @@ const ExchangeMarkets: React.FC = () => {
                           </tr>
                         </thead>
                         <tbody>
-                          {paginatedExchangeAssets.map((asset: any, idx: number) => {
+                          {paginatedExchangeAssets.map((asset, idx) => {
                             const assetSymbol = asset.symbol || asset.id || '';
                             const price = asset.last || asset.price || asset.ask || 0;
-                            const bid = asset.bid || price * 0.99;
-                            const ask = asset.ask || price * 1.01;
-                            const spread = ask > 0 && bid > 0 ? ((ask - bid) / bid * 100) : 0;
+                            const bid = asset.bid || 0;
+                            const ask = asset.ask || 0;
+                            const hasSpread = ask > 0 && bid > 0;
+                            const spread = hasSpread ? ((ask - bid) / bid * 100) : 0;
                             const volume = asset.quoteVolume || asset.volume || 0;
-                            const change24h = asset.percentage || asset.change24h || asset.change || 0;
-                            const isPositive = change24h >= 0;
+                            const change24h = asset.percentage ?? asset.change24h ?? asset.change;
+                            const changeValue = typeof change24h === 'number' && Number.isFinite(change24h)
+                              ? change24h
+                              : null;
+                            const isPositive = changeValue !== null && changeValue >= 0;
                             
                             // Ensure we have data
                             const hasPrice = price > 0;
                             const hasVolume = volume > 0;
-                            const spreadColor = spread < 0.5 ? 'text-green-600 dark:text-green-400' : spread < 1 ? 'text-yellow-600 dark:text-yellow-400' : 'text-red-600 dark:text-red-400';
+                            const spreadColor = !hasSpread ? 'text-gray-400' : spread < 0.5 ? 'text-green-600 dark:text-green-400' : spread < 1 ? 'text-yellow-600 dark:text-yellow-400' : 'text-red-600 dark:text-red-400';
                             
                             return (
                               <tr 
@@ -1028,18 +1064,22 @@ const ExchangeMarkets: React.FC = () => {
                                 </td>
                                 <td className="px-4 py-4 text-right">
                                   <div className="text-xs space-y-0.5">
-                                    <div className="text-green-600 dark:text-green-400">B: ${bid > 0.01 ? bid.toFixed(2) : bid.toExponential(2)}</div>
-                                    <div className="text-red-600 dark:text-red-400">A: ${ask > 0.01 ? ask.toFixed(2) : ask.toExponential(2)}</div>
+                                    <div className={bid > 0 ? 'text-green-600 dark:text-green-400' : 'text-gray-400'}>
+                                      B: {bid > 0 ? `$${bid > 0.01 ? bid.toFixed(2) : bid.toExponential(2)}` : 'N/A'}
+                                    </div>
+                                    <div className={ask > 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-400'}>
+                                      A: {ask > 0 ? `$${ask > 0.01 ? ask.toFixed(2) : ask.toExponential(2)}` : 'N/A'}
+                                    </div>
                                   </div>
                                 </td>
                                 <td className="px-4 py-4 text-right">
                                   <span className={`text-sm font-semibold ${spreadColor}`}>
-                                    {spread.toFixed(3)}%
+                                    {hasSpread ? `${spread.toFixed(3)}%` : 'N/A'}
                                   </span>
                                 </td>
                                 <td className="px-4 py-4 text-right">
                                   <span className={`text-sm font-bold ${isPositive ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                                    {isPositive ? '+' : ''}{change24h.toFixed(2)}%
+                                    {changeValue !== null ? `${isPositive ? '+' : ''}${changeValue.toFixed(2)}%` : 'N/A'}
                                   </span>
                                 </td>
                                 <td className="px-4 py-4 text-right">

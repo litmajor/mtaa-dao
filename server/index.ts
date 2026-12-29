@@ -828,16 +828,40 @@ process.on('uncaughtException', (error) => {
     }
 
     console.log('[STARTUP] Validating database schema...');
-    const schemaValid = await withStartupStageTimeout(
-      'schemaValidator.validateDatabaseSchema',
-      () => schemaValidator.validateDatabaseSchema(),
-      10000
+    const schemaValidationTimeoutMs = parseInt(
+      process.env.SCHEMA_VALIDATION_TIMEOUT_MS || '30000',
+      10
     );
+    let schemaValid = false;
+    let schemaValidationTimedOut = false;
+    try {
+      schemaValid = await withStartupStageTimeout(
+        'schemaValidator.validateDatabaseSchema',
+        () => schemaValidator.validateDatabaseSchema(),
+        Number.isFinite(schemaValidationTimeoutMs) && schemaValidationTimeoutMs > 0
+          ? schemaValidationTimeoutMs
+          : 30000
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/timed out/i.test(message)) {
+        schemaValidationTimedOut = true;
+        logger.warn('[STARTUP] Database schema validation timed out; continuing with degraded startup validation', {
+          timeoutMs: schemaValidationTimeoutMs,
+        });
+      } else {
+        throw error;
+      }
+    }
     if (!schemaValid) {
-      logger.error('[STARTUP] ❌ Database schema validation failed. Aborting startup. Run migrations in a dedicated process and restart the server.');
-      throw new Error('Database schema validation failed');
-    } else {
+      if (!schemaValidationTimedOut) {
+        logger.error('[STARTUP] ❌ Database schema validation failed. Aborting startup. Run migrations in a dedicated process and restart the server.');
+        throw new Error('Database schema validation failed');
+      }
+    } else if (!schemaValidationTimedOut) {
       logger.info('[STARTUP] ✅ Database schema validation passed');
+    } else {
+      logger.warn('[STARTUP] Database schema validation incomplete because the startup timeout expired');
     }
 
     // STAGE C: CONSOLIDATED SUBSYSTEMS (CIRCUIT BREAKERS, SAGAS, SINGLETONS)

@@ -17,8 +17,8 @@ function envInt(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-export const REDIS_CONNECT_TIMEOUT_MS = envInt('REDIS_CONNECT_TIMEOUT_MS', 1000);
-export const REDIS_COMMAND_TIMEOUT_MS = envInt('REDIS_COMMAND_TIMEOUT_MS', 750);
+export const REDIS_CONNECT_TIMEOUT_MS = envInt('REDIS_CONNECT_TIMEOUT_MS', 2000);
+export const REDIS_COMMAND_TIMEOUT_MS = envInt('REDIS_COMMAND_TIMEOUT_MS', 1500);
 const REDIS_MAX_RECONNECT_DELAY_MS = envInt('REDIS_MAX_RECONNECT_DELAY_MS', 10000);
 // A client that has been not-ready this long is reset in place (see resetStalledConnection).
 const REDIS_STALL_RESET_MS = envInt('REDIS_STALL_RESET_MS', 10000);

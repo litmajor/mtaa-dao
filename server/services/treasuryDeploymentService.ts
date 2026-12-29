@@ -47,6 +47,8 @@ export interface PostDeployConfig {
     largeTransferDelaySeconds: number;
     pctOfTarget?: number | null;
     targetCusd?: number | null;
+    fastLaneCapWei?: string;
+    fastLaneBps?: number;
   } | null;
 }
 

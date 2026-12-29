@@ -147,11 +147,13 @@ function withCommandTimeouts<T extends object>(client: T): T {
   });
 }
 
-class UnifiedCacheService {
+export class UnifiedCacheService {
   private redis: any = null;
   private fallbackMemory: Map<string, { data: any; expiry: number }> = new Map();
   private isConnected = false;
   private hasLoggedConnection = false; // Track if we've already logged initial connection
+  private redisRetryAfter = 0;
+  private lastRedisUnavailableLogAt = 0;
 
   // Cache configuration
   private readonly TTL = {
@@ -200,14 +202,41 @@ class UnifiedCacheService {
     }
   }
 
+  private markRedisUnavailable(operation: string, error: unknown): void {
+    this.isConnected = false;
+    this.redisRetryAfter = Date.now() + Math.max(5_000, REDIS_COMMAND_TIMEOUT_MS * 4);
+
+    const now = Date.now();
+    if (now - this.lastRedisUnavailableLogAt >= 60_000) {
+      this.lastRedisUnavailableLogAt = now;
+      logger.warn(`[Cache] Redis unavailable during ${operation}; using memory fallback`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   /**
    * Redis is only used when the client is actually ready. While Redis is down
    * every call goes straight to the in-memory fallback (fail fast).
    */
   private canUseRedis(): boolean {
+    if (Date.now() < this.redisRetryAfter) {
+      this.isConnected = false;
+      return false;
+    }
     if (!this.redis?.isReady) this.tryRecoverConnection();
     this.isConnected = this.redis?.isReady === true;
     return this.isConnected;
+  }
+
+  private getMemoryCache<T>(key: string): T | null {
+    const cached = this.fallbackMemory.get(key);
+    if (!cached) return null;
+    if (cached.expiry <= Date.now()) {
+      this.fallbackMemory.delete(key);
+      return null;
+    }
+    return cached.data as T;
   }
 
   /**
@@ -236,27 +265,38 @@ class UnifiedCacheService {
           }
         } catch (redisError: any) {
           if (isRedisUnavailableError(redisError)) {
-            logger.debug(`[Cache] Redis unavailable, falling back to memory cache for ${key}`);
-            this.isConnected = false;
-            this.tryRecoverConnection();
+            this.markRedisUnavailable('price read', redisError);
           } else {
             throw redisError;
           }
         }
       }
 
+      const memoryFresh = this.getMemoryCache<CachedPrice>(key);
+      if (memoryFresh) {
+        return {
+          data: { ...memoryFresh, stale: false },
+          source: 'cache',
+          quality: 'fresh',
+          timestamp: Date.now(),
+        };
+      }
+
       // 2. Check stale cache
       let staleData: CachedPrice | null = null;
       if (this.canUseRedis()) {
-        const stale = await this.redis.get(staleKey);
-        if (stale) {
-          staleData = JSON.parse(stale);
+        try {
+          const stale = await this.redis.get(staleKey);
+          if (stale) {
+            staleData = JSON.parse(stale);
+          }
+        } catch (redisError: unknown) {
+          if (!isRedisUnavailableError(redisError)) throw redisError;
+          this.markRedisUnavailable('stale price read', redisError);
         }
-      } else {
-        const memStale = this.fallbackMemory.get(staleKey);
-        if (memStale && memStale.expiry > Date.now()) {
-          staleData = memStale.data;
-        }
+      }
+      if (!this.canUseRedis()) {
+        staleData = this.getMemoryCache<CachedPrice>(staleKey);
       }
 
       // 3. If stale exists, return it immediately and schedule a lazy background refresh
@@ -317,9 +357,7 @@ class UnifiedCacheService {
         return;
       } catch (redisError: any) {
         if (isRedisUnavailableError(redisError)) {
-          logger.debug(`[Cache] Redis unavailable on setPrice, falling back to memory for ${key}`);
-          this.isConnected = false;
-          this.tryRecoverConnection();
+          this.markRedisUnavailable('price write', redisError);
         } else {
           throw redisError;
         }
@@ -365,14 +403,22 @@ class UnifiedCacheService {
         } catch (redisError: any) {
           // If Redis is closed/unreachable, fall back to memory cache
           if (isRedisUnavailableError(redisError)) {
-            logger.debug(`[Cache] Redis unavailable, falling back to memory cache for ${key}`);
-            this.isConnected = false; // Mark Redis as disconnected
-            this.tryRecoverConnection();
+            this.markRedisUnavailable('OHLCV read', redisError);
           } else {
             // Log other Redis errors but continue
             logger.debug(`[Cache] Redis get error for ${key}: ${redisError?.message}`);
           }
         }
+      }
+
+      const memoryFresh = this.getMemoryCache<OHLCVCandle[]>(key);
+      if (memoryFresh) {
+        return {
+          data: memoryFresh,
+          source: 'cache',
+          quality: 'fresh',
+          timestamp: Date.now(),
+        };
       }
 
       // 2. Determine fresh TTL based on candle recency
@@ -381,15 +427,19 @@ class UnifiedCacheService {
       // 3. Check stale cache
       let staleData: OHLCVCandle[] | null = null;
       if (this.canUseRedis()) {
-        const stale = await this.redis.get(staleKey);
-        if (stale) {
-          staleData = JSON.parse(stale);
+        try {
+          const stale = await this.redis.get(staleKey);
+          if (stale) {
+            staleData = JSON.parse(stale);
+          }
+        } catch (redisError: unknown) {
+          if (!isRedisUnavailableError(redisError)) throw redisError;
+          this.markRedisUnavailable('stale OHLCV read', redisError);
         }
-      } else {
-        const memStale = this.fallbackMemory.get(staleKey);
-        if (memStale && memStale.expiry > Date.now()) {
-          staleData = memStale.data;
-        }
+      }
+
+      if (!this.canUseRedis()) {
+        staleData = this.getMemoryCache<ExchangeMarket[]>(staleKey);
       }
 
       // If stale available, schedule lazy background refresh and return stale immediately
@@ -474,9 +524,7 @@ class UnifiedCacheService {
         return;
       } catch (redisError: any) {
         if (isRedisUnavailableError(redisError)) {
-          logger.debug(`[Cache] Redis unavailable on setCandles, falling back to memory for ${key}`);
-          this.isConnected = false;
-          this.tryRecoverConnection();
+          this.markRedisUnavailable('OHLCV write', redisError);
         } else {
           throw redisError;
         }
@@ -520,13 +568,21 @@ class UnifiedCacheService {
           }
         } catch (redisError: any) {
           if (isRedisUnavailableError(redisError)) {
-            logger.debug(`[Cache] Redis unavailable, falling back to memory cache for ${key}`);
-            this.isConnected = false;
-            this.tryRecoverConnection();
+            this.markRedisUnavailable('market read', redisError);
           } else {
             throw redisError;
           }
         }
+      }
+
+      const memoryFresh = this.getMemoryCache<ExchangeMarket[]>(key);
+      if (memoryFresh) {
+        return {
+          data: memoryFresh,
+          source: 'cache',
+          quality: 'fresh',
+          timestamp: Date.now(),
+        };
       }
 
       // 2. Check stale cache
@@ -541,16 +597,12 @@ class UnifiedCacheService {
           if (!isRedisUnavailableError(redisError)) {
             throw redisError;
           }
-          logger.debug(`[Cache] Redis unavailable while reading stale markets for ${key}; using memory cache`);
-          this.isConnected = false;
+          this.markRedisUnavailable('stale market read', redisError);
         }
       }
 
       if (!this.canUseRedis()) {
-        const memStale = this.fallbackMemory.get(staleKey);
-        if (memStale && memStale.expiry > Date.now()) {
-          staleData = memStale.data;
-        }
+        staleData = this.getMemoryCache<ExchangeMarket[]>(staleKey);
       }
 
       // 3. Load fresh
@@ -578,9 +630,7 @@ class UnifiedCacheService {
           ]);
         } catch (redisError: any) {
           if (isRedisUnavailableError(redisError)) {
-            logger.debug(`[Cache] Redis unavailable on getOrLoadMarkets write, falling back to memory for ${key}`);
-            this.isConnected = false;
-            this.tryRecoverConnection();
+            this.markRedisUnavailable('market write', redisError);
             this.fallbackMemory.set(key, {
               data: fresh,
               expiry: Date.now() + this.TTL.MARKETS * 1000,
@@ -627,22 +677,16 @@ class UnifiedCacheService {
         if (cached) {
           return JSON.parse(cached);
         }
-      } else {
-        const mem = this.fallbackMemory.get(key);
-        if (mem && mem.expiry > Date.now()) {
-          return mem.data;
-        }
       }
+      return this.getMemoryCache<ExchangeMarket[]>(key);
     } catch (redisError: any) {
       if (isRedisUnavailableError(redisError)) {
-        logger.debug(`[Cache] Redis unavailable, falling back to memory cache for ${key}`);
-        this.isConnected = false;
-        this.tryRecoverConnection();
+        this.markRedisUnavailable('cached market read', redisError);
       } else {
         logger.debug(`[Cache] Redis getCachedMarkets error for ${key}: ${redisError?.message}`);
       }
     }
-    return null;
+    return this.getMemoryCache<ExchangeMarket[]>(key);
   }
 
   /**
@@ -665,9 +709,7 @@ class UnifiedCacheService {
         return;
       } catch (redisError: any) {
         if (isRedisUnavailableError(redisError)) {
-          logger.debug(`[Cache] Redis unavailable on setMarkets, falling back to memory for ${key}`);
-          this.isConnected = false;
-          this.tryRecoverConnection();
+          this.markRedisUnavailable('market write', redisError);
         } else {
           throw redisError;
         }
@@ -708,9 +750,7 @@ class UnifiedCacheService {
           return deletedCount;
         } catch (redisError: any) {
           if (isRedisUnavailableError(redisError)) {
-            logger.debug('[Cache] Redis unavailable on invalidatePattern, falling back to memory');
-            this.isConnected = false;
-            this.tryRecoverConnection();
+            this.markRedisUnavailable('cache invalidation', redisError);
           } else {
             throw redisError;
           }

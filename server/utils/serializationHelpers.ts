@@ -121,9 +121,16 @@ export function serializeNumeric(value: any): string {
  * Safe JSON stringify with BigInt support
  */
 export function safeJsonStringify(obj: any): string {
+  const seen = new WeakSet<object>();
   return JSON.stringify(obj, (key, value) => {
     if (typeof value === 'bigint') {
       return value.toString();
+    }
+    if (typeof value === 'object' && value !== null) {
+      if (seen.has(value)) {
+        return '[Circular]';
+      }
+      seen.add(value);
     }
     return value;
   });

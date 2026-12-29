@@ -30,13 +30,13 @@ export const AlertBanner: React.FC<AlertBannerProps> = ({ signals, onDismiss }) 
         >
           <div className="flex-shrink-0 mt-0.5">
             {signal.type === 'opportunity' && (
-              <TrendingUp className="h-5 w-5 text-green-500" />
+              <TrendingUp className="h-5 w-5 text-success" />
             )}
             {signal.type === 'warning' && (
-              <AlertCircle className="h-5 w-5 text-yellow-500" />
+              <AlertCircle className="h-5 w-5 text-warning" />
             )}
             {signal.type === 'info' && (
-              <AlertCircle className="h-5 w-5 text-blue-500" />
+              <AlertCircle className="h-5 w-5 text-info" />
             )}
           </div>
 
@@ -72,15 +72,15 @@ export const AlertBanner: React.FC<AlertBannerProps> = ({ signals, onDismiss }) 
 };
 
 function getSignalStyles(type: MarketSignal['type']): string {
-  const baseStyles = 'bg-slate-800/50 border-slate-700';
+  const baseStyles = 'bg-card text-card-foreground border-border';
   
   switch (type) {
     case 'opportunity':
-      return `${baseStyles} bg-green-900/20 border-green-700/50`;
+      return `${baseStyles} bg-success/10 border-success/40`;
     case 'warning':
-      return `${baseStyles} bg-yellow-900/20 border-yellow-700/50`;
+      return `${baseStyles} bg-warning/10 border-warning/40`;
     case 'info':
-      return `${baseStyles} bg-blue-900/20 border-blue-700/50`;
+      return `${baseStyles} bg-info/10 border-info/40`;
     default:
       return baseStyles;
   }
@@ -90,7 +90,7 @@ function getSignalStyles(type: MarketSignal['type']): string {
  * Detect market signals from exchange data
  */
 export function detectMarketSignals(
-  exchanges: Array<{ name: string; price: number; uptime: number; volume24h: number }>,
+  exchanges: Array<{ name: string; price: number; uptime?: number; volume24h: number }>,
   avgPrice: number
 ): MarketSignal[] {
   const signals: MarketSignal[] = [];
@@ -106,16 +106,15 @@ export function detectMarketSignals(
   if (spread > 0.5) {
     signals.push({
       type: 'opportunity',
-      title: '💰 Arbitrage Opportunity',
-      description: `Buy ${cheapest.name} @ $${cheapest.price.toFixed(2)}, sell ${expensive.name} @ $${expensive.price.toFixed(2)}`,
+      title: 'Gross venue price gap',
+      description: `${cheapest.name} is lowest and ${expensive.name} is highest. This spread excludes fees, slippage, and execution constraints.`,
       metric: `+${spread.toFixed(2)}%`,
-      action: 'Execute',
       priority: spread > 1 ? 'high' : 'medium',
     });
   }
 
   // Uptime Warning
-  const downExchange = exchanges.find((e) => e.uptime < 99.5);
+  const downExchange = exchanges.find((e) => e.uptime !== undefined && e.uptime < 99.5);
   if (downExchange) {
     signals.push({
       type: 'warning',

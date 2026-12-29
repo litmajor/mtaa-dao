@@ -9,6 +9,7 @@ export type ResolvedEnvironmentRoute =
   | { kind: 'invalid'; rawEnvironment: string };
 
 const YUKI_ROUTE_PREFIXES = [
+  '/yuki-dashboard',
   '/trading',
   '/exchange-markets',
   '/defi-dex',
@@ -29,7 +30,7 @@ export function buildEnvironmentUrl(destination: MtaaDestination): string {
     case 'amara':
       return '/dashboard?environment=amara';
     case 'yuki':
-      return '/trading';
+      return '/yuki-dashboard';
   }
 }
 

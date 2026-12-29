@@ -116,8 +116,7 @@ export class RedisCacheService {
         return;
       }
 
-      const serialized = JSON.stringify(value);
-      await redisService.set(key, serialized, ttl);
+      await redisService.set(key, value, ttl);
       this.stats.sets++;
     } catch (error: any) {
       logger.warn(`[RedisCache] SET error for ${key}:`, error.message);

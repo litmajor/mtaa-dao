@@ -146,7 +146,7 @@ export class Logger {
   private static dbLoggingDisabledUntil = 0;
   private static fallbackDirEnsured = false;
   private static dbSinkUnavailableWarned = false;
-  private static readonly MAX_DB_LOG_QUEUE = 100;
+  private static readonly MAX_DB_LOG_QUEUE = 500;
   private static dbLogQueue: PendingDbLog[] = [];
   private static dbLogQueueRunning = false;
   private static dbLogDropped = 0;
@@ -337,8 +337,8 @@ export class Logger {
     message: string,
     metadata: Record<string, unknown>
   ): void {
-    const isStartup = (globalThis as typeof globalThis & { isServerStarting?: boolean }).isServerStarting === true;
-    if (isStartup) return;
+    const startupState = (globalThis as typeof globalThis & { isServerStarting?: boolean }).isServerStarting;
+    if (startupState !== false) return;
 
     if (Logger.dbLogQueue.length >= Logger.MAX_DB_LOG_QUEUE) {
       Logger.dbLogDropped++;

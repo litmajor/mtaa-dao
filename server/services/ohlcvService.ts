@@ -1026,7 +1026,7 @@ class OHLCVService {
 
   private recordExchangeFailure(exchange: string): void {
     const health = this.exchangeHealth.get(exchange);
-    if (!health) return;
+    if (!health || health.circuitBreakerOpen) return;
 
     health.lastFailure = Date.now();
     health.consecutiveFailures++;

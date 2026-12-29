@@ -38,6 +38,7 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ChartJS from '@/components/charts/ChartJSSetup';
 import { Chart } from 'react-chartjs-2';
+import { authClient } from '@/utils/authClient';
 // Note: Some icons may not exist in lucide-react, using available alternatives
 // import { TrendingUp, RefreshCcw, Lightbulb, AlertTriangle } from 'lucide-react';
 import { TrendingUp, RotateCw } from 'lucide-react';
@@ -103,21 +104,18 @@ const useMarketsScanner = ({
     queryKey: ['markets-scan', exchange, page, pageSize, search],
     queryFn: async () => {
       try {
-        const url = new URL(`/api/v1/yuki/exchanges/markets?exchange=${exchange}`);
+        const url = new URL(`/api/exchanges/markets?exchange=${exchange}`, window.location.origin);
         url.searchParams.append('page', page.toString());
         url.searchParams.append('pageSize', pageSize.toString());
         if (search) url.searchParams.append('search', search);
 
-        const response = await fetch(url.toString());
-        if (!response.ok) {
-          throw new Error(`Failed to fetch markets for ${exchange}`);
-        }
-
-        const data = await response.json();
-        
+        const data = await authClient.get<{
+          markets: Market[];
+          total: number;
+        }>(url.toString());
         return {
-          markets: Array.isArray(data) ? data : data.markets || [],
-          total: data.total || (Array.isArray(data) ? data.length : 0),
+          markets: data.markets,
+          total: data.total,
           page,
           pageSize,
           exchange

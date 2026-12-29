@@ -6,7 +6,6 @@
 import { type Pool } from 'pg';
 import { CEXPriceCollector } from './cexPriceCollector';
 import type { CollectionResult } from './cexPriceCollector';
-import ccxtService from './ccxtService';
 import { executeGuardedJob } from '../utils/jobExecutionGuard';
 
 export interface JobConfig {
@@ -86,28 +85,7 @@ export class CEXPriceBackgroundJob {
     const execTimeout = Math.max(85000, (this.config.collectionIntervalSeconds - 1) * 1000);
     await executeGuardedJob(
       'cex-price-collection',
-      async () => {
-        return await Promise.race([
-          this.runCollection(),
-          new Promise<void>((_, reject) =>
-            setTimeout(() => {
-              try {
-                this.collector.clearAllActiveCollections();
-              } catch (e) {
-                console.error('[CEXPriceBackgroundJob] onTimeout clear active collections failed', e);
-              }
-              try {
-                if (typeof (ccxtService as any).clearMarketsLoadingLocks === 'function') {
-                  (ccxtService as any).clearMarketsLoadingLocks();
-                }
-              } catch (e) {
-                console.error('[CEXPriceBackgroundJob] onTimeout clear CCXT locks failed', e);
-              }
-              reject(new Error(`Job timeout after ${execTimeout}ms`));
-            }, execTimeout)
-          ),
-        ]);
-      },
+      () => this.runCollectionWithTimeout(execTimeout),
       { skipIfRunning: true }
     );
 
@@ -131,33 +109,29 @@ export class CEXPriceBackgroundJob {
 
       await executeGuardedJob(
         'cex-price-collection',
-        async () => {
-          return await Promise.race([
-            this.runCollection(),
-            new Promise<void>((_, reject) =>
-              setTimeout(() => {
-                try {
-                  this.collector.clearAllActiveCollections();
-                } catch (e) {
-                  console.error('[CEXPriceBackgroundJob] onTimeout clear active collections failed', e);
-                }
-                try {
-                  if (typeof (ccxtService as any).clearMarketsLoadingLocks === 'function') {
-                    (ccxtService as any).clearMarketsLoadingLocks();
-                  }
-                } catch (e) {
-                  console.error('[CEXPriceBackgroundJob] onTimeout clear CCXT locks failed', e);
-                }
-                reject(new Error(`Job timeout after ${execTimeout}ms`));
-              }, execTimeout)
-            ),
-          ]);
-        },
+        () => this.runCollectionWithTimeout(execTimeout),
         { skipIfRunning: true }
       );
 
       this.scheduleNextCollection();
     }, actualDelayMs);
+  }
+
+  private async runCollectionWithTimeout(timeoutMs: number): Promise<void> {
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.runCollection(),
+        new Promise<void>((_, reject) => {
+          timeoutHandle = setTimeout(
+            () => reject(new Error(`Job timeout after ${timeoutMs}ms`)),
+            timeoutMs
+          );
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
   }
 
   async stop(): Promise<void> {

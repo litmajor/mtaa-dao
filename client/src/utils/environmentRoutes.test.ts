@@ -9,7 +9,7 @@ describe('environmentRoutes', () => {
     expect(buildEnvironmentUrl('home')).toBe('/dashboard');
     expect(buildEnvironmentUrl('okedi')).toBe('/dashboard?environment=okedi');
     expect(buildEnvironmentUrl('amara')).toBe('/dashboard?environment=amara');
-    expect(buildEnvironmentUrl('yuki')).toBe('/trading');
+    expect(buildEnvironmentUrl('yuki')).toBe('/yuki-dashboard');
   });
 
   it('resolves /dashboard without environment query as Home', () => {
@@ -33,6 +33,10 @@ describe('environmentRoutes', () => {
   });
 
   it('resolves Yuki routes regardless of query', () => {
+    expect(resolveEnvironmentRoute('/yuki-dashboard', '')).toEqual({
+      kind: 'environment',
+      environment: 'yuki',
+    });
     expect(resolveEnvironmentRoute('/trading', '')).toEqual({
       kind: 'environment',
       environment: 'yuki',

@@ -77,8 +77,6 @@ export class CEXPriceCollector {
   private db: Pool;
   private cache: any;
   private activeCollections: Set<string> = new Set();
-  // Track per-exchange safety-valve timeout handles so they can be cancelled
-  private activeTimeouts: Map<string, NodeJS.Timeout> = new Map();
   private lastCollectionTime: Map<string, number> = new Map();
   private collectionErrors: Map<string, number> = new Map();
   private perExchangeLatency: Map<string, number[]> = new Map();
@@ -137,18 +135,6 @@ export class CEXPriceCollector {
 
     this.activeCollections.add(exchange);
     this.failureLog.set(exchange as string, []);
-
-    // Safety valve: clear stuck collections (register handle so caller can cancel on global abort)
-    let timeoutHandle: NodeJS.Timeout | null = null;
-    timeoutHandle = setTimeout(() => {
-      if (this.activeCollections.has(exchange)) {
-        logger.warn(`[CEXPriceCollector] Force-clearing stuck collection for ${exchange}`);
-        this.activeCollections.delete(exchange);
-      }
-      // remove fired timeout handle
-      this.activeTimeouts.delete(exchange as string);
-    }, this.COLLECTION_TIMEOUT * 2);
-    this.activeTimeouts.set(exchange as string, timeoutHandle);
 
     try {
       let processedCount = 0;
@@ -218,12 +204,6 @@ export class CEXPriceCollector {
         error: error instanceof Error ? error.message : 'Unknown error',
       };
     } finally {
-      if (timeoutHandle) {
-        try {
-          clearTimeout(timeoutHandle);
-        } catch (e) {}
-        this.activeTimeouts.delete(exchange as string);
-      }
       this.activeCollections.delete(exchange);
       this.recordExchangeLatency(exchange as string, Date.now() - startTime);
     }
@@ -718,28 +698,6 @@ export class CEXPriceCollector {
       };
     }
     return result;
-  }
-
-  /**
-   * Force-clear any active collection locks. This is used by callers (eg. background
-   * schedulers) to release stuck in-progress flags when an external timeout occurs.
-   */
-  clearAllActiveCollections(): void {
-    const count = this.activeCollections.size;
-    if (count > 0) {
-      logger.warn(`[CEXPriceCollector] Clearing ${count} active collection lock(s)`);
-    }
-    // Clear active collection flags
-    this.activeCollections.clear();
-    // Clear and cancel any registered safety-valve timeouts so they don't fire later
-    for (const [ex, handle] of this.activeTimeouts.entries()) {
-      try {
-        clearTimeout(handle);
-      } catch (e) {}
-    }
-    this.activeTimeouts.clear();
-    // also clear failure logs to avoid reporting stale failures
-    this.failureLog.clear();
   }
 
   private delay(ms: number): Promise<void> {

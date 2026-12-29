@@ -67,6 +67,31 @@ describe("CacheManager error reporting", () => {
     errorLog.mockRestore();
   });
 
+  it("serializes BigInt cache values as strings", async () => {
+    const manager = new CacheManager({ enabled: false });
+    const setEx = vi.fn().mockResolvedValue("OK");
+    Object.defineProperty(manager, "client", {
+      value: { setEx },
+    });
+    const data: NormalizedData = {
+      id: "test-balance",
+      source: "test",
+      timestamp: new Date().toISOString(),
+      dataType: "balance",
+      asset: { symbol: "CELO", chain: "celo", address: "0x0" },
+      value: "1",
+      metadata: { rawAmount: 12345678901234567890n },
+    };
+
+    await expect(manager.set("balance:CELO", data)).resolves.toBe(true);
+
+    expect(setEx).toHaveBeenCalledWith(
+      "gateway:balance:CELO",
+      120,
+      expect.stringContaining('"rawAmount":"12345678901234567890"')
+    );
+  });
+
   it("does not mutate global Redis memory settings during cache initialization", async () => {
     const redisClient = { configSet: vi.fn() };
     getRedisInstanceAsync.mockResolvedValue(redisClient);
