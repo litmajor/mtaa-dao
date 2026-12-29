@@ -295,17 +295,19 @@ describe.skipIf(!solc || !ganache)('treasury threat model', () => {
       await revertsWith(sc(t, C()).executeProposal(evil), 'NotSigner');
     });
 
-    test('KNOWN LIMIT: a compromised quorum can shrink the detection window to the admin delay plus one hour, and no lower', async () => {
+    test('KNOWN LIMIT: a compromised quorum can shrink the detection window to the 6 hour floor, after 3 public days, and no lower', async () => {
       const t = await liveTreasury(1000n * E18);
       const big = (10n ** 30n);
-      await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_TIMELOCKS, Z, Z, big, HOUR - 1, HOUR, ''), 'InvalidDelay');
-      await passAdmin(t, [A(), B()], AdminAction.SET_TIMELOCKS, Z, Z, big, BigInt(HOUR), BigInt(HOUR));
+      const SIX = 6 * HOUR;
+      await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_TIMELOCKS, Z, Z, big, HOUR - 1, SIX, ''), 'InvalidDelay');
+      await revertsWith(sc(t, A()).proposeAdmin(AdminAction.SET_TIMELOCKS, Z, Z, big, HOUR, SIX - 1, ''), 'InvalidDelay'); // the floor
+      await passAdmin(t, [A(), B()], AdminAction.SET_TIMELOCKS, Z, Z, big, BigInt(HOUR), BigInt(SIX));
       const id = await propose(t, A(), 900n * E18, ATTACKER);
       const p = await t.getProposal(id);
       const mined = (await provider.getBlock('latest'))!.timestamp; // the proposal's own block
-      expect(Number(p.executableAfter) - mined).toBe(HOUR); // nothing slower than one hour remains
-      // ...but getting there was public for at least the security delay, not one hour.
-      const loosen = await adminProposal(t, A(), AdminAction.SET_TIMELOCKS, Z, Z, big, BigInt(HOUR), BigInt(HOUR));
+      expect(Number(p.executableAfter) - mined).toBe(SIX); // nothing faster than six hours remains for a large withdrawal
+      // ...and getting there was public for at least the security delay.
+      const loosen = await adminProposal(t, A(), AdminAction.SET_TIMELOCKS, Z, Z, big, BigInt(HOUR), BigInt(SIX));
       const lp = await t.getProposal(loosen);
       const lmined = (await provider.getBlock('latest'))!.timestamp;
       expect(Number(lp.executableAfter) - lmined).toBeGreaterThanOrEqual(3 * DAY);

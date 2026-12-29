@@ -178,6 +178,9 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     /** The treasury never charges more than this, whatever the registry says. */
     uint256 public constant MAX_FEE_BPS = 100;
     uint256 public constant MIN_DELAY = 1 hours;
+    /** The long delay can never be set below this, so a compromised quorum cannot shrink the window
+     *  in which honest signers and members can notice a large withdrawal. */
+    uint256 public constant MIN_LARGE_DELAY = 6 hours;
     uint256 public constant MAX_DELAY = 30 days;
     uint256 public constant EXPIRY_WINDOW = 7 days;
     uint256 public constant PAUSE_MAX = 24 hours;      // single signer emergency pause
@@ -851,7 +854,7 @@ contract ChamaTreasury is ReentrancyGuard, Initializable {
     }
 
     function _checkDelays(uint256 smallDelay, uint256 largeDelay) internal pure {
-        if (smallDelay < MIN_DELAY || largeDelay < smallDelay || largeDelay > MAX_DELAY) revert InvalidDelay();
+        if (smallDelay < MIN_DELAY || largeDelay < smallDelay || largeDelay < MIN_LARGE_DELAY || largeDelay > MAX_DELAY) revert InvalidDelay();
     }
 
     function _bumpEpoch() internal {

@@ -238,7 +238,7 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
     ) external whenNotPaused returns (address treasury) {
         _checkDeployer();
         _validateDeployment(_chamaName, _daoId, _signers, _signerNames, _requiredSignatures);
-        if (_smallTransferDelay < 1 hours || _largeTransferDelay < _smallTransferDelay || _largeTransferDelay > 30 days) revert InvalidTimelockConfig();
+        if (_smallTransferDelay < 1 hours || _largeTransferDelay < _smallTransferDelay || _largeTransferDelay < 6 hours || _largeTransferDelay > 30 days) revert InvalidTimelockConfig();
 
         FeeTier memory tier = feeTiers[_daoType];
         if (!tier.active) revert FeeTierNotActive();
@@ -351,7 +351,7 @@ contract ChamaTreasuryFactory is Ownable, Pausable {
     }
 
     function setDefaultTimelocks(uint256 _smallLimit, uint256 _smallDelay, uint256 _largeDelay) external onlyOwner {
-        if (_smallDelay < 1 hours || _largeDelay < _smallDelay || _largeDelay > 30 days) revert InvalidTimelockConfig();
+        if (_smallDelay < 1 hours || _largeDelay < _smallDelay || _largeDelay < 6 hours || _largeDelay > 30 days) revert InvalidTimelockConfig();
         defaultSmallTransferLimit = _smallLimit;
         defaultSmallTransferDelay = _smallDelay;
         defaultLargeTransferDelay = _largeDelay;
