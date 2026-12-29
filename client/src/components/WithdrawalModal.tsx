@@ -1,320 +1,262 @@
-// components/WithdrawModal.tsx – Withdrawal with 2FA/PIN Security
+import React, { useEffect, useState } from 'react';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import { authClient, AuthApiError } from '@/utils/authClient';
 
-import React, { useState } from "react";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertCircle } from "lucide-react";
-import { toast } from "sonner";
-import { TwoFAVerificationModal } from "./wallet/TwoFAVerificationModal";
-import { PINVerificationModal } from "./wallet/PINVerificationModal";
+type WithdrawalStep = 'form' | 'pending_2fa' | 'pending_pin' | 'processing';
 
-const WITHDRAW_PROVIDERS = [
-  { id: 'mpesa', name: 'M-Pesa' },
-  { id: 'crypto', name: 'Crypto' },
-  { id: 'stripe', name: 'Stripe' },
-  { id: 'paystack', name: 'Paystack' },
-  { id: 'flutterwave', name: 'Flutterwave' },
-  { id: 'coinbase', name: 'Coinbase Commerce' },
-  { id: 'transak', name: 'Transak' },
-  { id: 'ramp', name: 'Ramp' },
-  { id: 'kotanipay', name: 'Kotani Pay' },
-  { id: 'bank', name: 'Bank Transfer' },
-];
+interface WithdrawalModalProps {
+  open: boolean;
+  onClose: () => void;
+  userVaultId: string;
+  address: string;
+  vaults?: Array<{ id: string; name?: string; currency?: string; type?: string; address?: string }>;
+}
 
-// Enhanced: Accepts vaults array and allows selection if multiple personal vaults
-export function WithdrawModal({ open, onClose, userVaultId, address, vaults }: { open: boolean; onClose: () => void; userVaultId: string; address: string; vaults?: any[] }) {
-  const [amount, setAmount] = useState("");
-  const [provider, setProvider] = useState("mpesa");
-  const [currency, setCurrency] = useState("KES");
-  const [description, setDescription] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+export function WithdrawModal({
+  open,
+  onClose,
+  userVaultId,
+  address,
+  vaults,
+}: WithdrawalModalProps) {
+  const [step, setStep] = useState<WithdrawalStep>('form');
   const [selectedVaultId, setSelectedVaultId] = useState(userVaultId);
-  const [selectedAddress, setSelectedAddress] = useState(address);
+  const [destination, setDestination] = useState(address);
+  const [amount, setAmount] = useState('');
+  const [currency, setCurrency] = useState('KES');
+  const [provider, setProvider] = useState('mpesa');
+  const [withdrawalId, setWithdrawalId] = useState('');
+  const [otpId, setOtpId] = useState('');
+  const [otp, setOtp] = useState('');
+  const [pin, setPin] = useState('');
+  const [status, setStatus] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  // 2FA/PIN Verification States
-  const [withdrawalStep, setWithdrawalStep] = useState<'form' | '2fa' | 'pin'>('form');
-  const [otpId, setOtpId] = useState<string>('');
-  const [show2FAModal, setShow2FAModal] = useState(false);
-  const [showPINModal, setShowPINModal] = useState(false);
-  const [requires2FA, setRequires2FA] = useState(false);
-  const [requiresPIN, setRequiresPIN] = useState(false);
-
-  // Update selected vault if userVaultId/address props change
-  React.useEffect(() => {
+  useEffect(() => {
     setSelectedVaultId(userVaultId);
-    setSelectedAddress(address);
-  }, [userVaultId, address]);
+    setDestination(address);
+  }, [address, userVaultId]);
 
-  // Generate OTP for 2FA
-  const generateOTP = async () => {
-    try {
-      const res = await fetch("/api/v1/wallets/security/2fa/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error);
-      
-      setOtpId(data.otpId);
-      setShow2FAModal(true);
-      setWithdrawalStep('2fa');
-    } catch (err: any) {
-      setError(err.message || "Failed to generate OTP");
-      toast.error("Failed to generate OTP");
+  useEffect(() => {
+    if (!open) {
+      setStep('form');
+      setAmount('');
+      setOtp('');
+      setPin('');
+      setError('');
+      setStatus('');
     }
-  };
+  }, [open]);
 
-  // Handle 2FA verification
-  const handle2FAVerified = (verificationToken: string) => {
-    setShow2FAModal(false);
-    
-    // Check if PIN is required next
-    if (requiresPIN) {
-      setShowPINModal(true);
-      setWithdrawalStep('pin');
-    } else {
-      // Skip to final withdrawal
-      completeWithdrawal(verificationToken);
+  const initiate = async () => {
+    const parsedAmount = Number(amount);
+    if (!selectedVaultId || !destination || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setError('Enter a valid vault/account, destination and amount greater than zero.');
+      return;
     }
-  };
-
-  // Handle PIN verification
-  const handlePINVerified = (verificationToken: string) => {
-    setShowPINModal(false);
-    completeWithdrawal(verificationToken);
-  };
-
-  // Execute the actual withdrawal
-  const completeWithdrawal = async (verificationToken?: string) => {
     setLoading(true);
-    setError("");
+    setError('');
     try {
-      // Use the new withdrawal endpoint with 2FA/PIN verification
-      const res = await fetch("/api/v1/wallets/withdrawals/verify-2fa", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          accountId: selectedVaultId,
-          toAddress: selectedAddress,
-          amount,
-          currency,
-          otpId: otpId || undefined,
-          // Note: PIN and OTP codes are handled by the modals
-        }),
+      const result = await authClient.post<{
+        withdrawalId: string;
+        otpId: string;
+        message?: string;
+      }>('/api/v1/wallets/withdrawals/initiate', {
+        fromAccountId: selectedVaultId,
+        provider,
+        amount,
+        currency,
+        destination,
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Withdrawal failed");
-
-      toast.success("Withdrawal initiated successfully!");
-      onClose();
-      setWithdrawalStep('form');
-      setAmount("");
-    } catch (err: any) {
-      setError(err.message || "Withdrawal failed");
-      toast.error("Withdrawal failed");
+      setWithdrawalId(result.withdrawalId);
+      setOtpId(result.otpId);
+      setStatus(result.message || '2FA verification required');
+      setStep('pending_2fa');
+    } catch (err) {
+      setError(err instanceof AuthApiError ? err.message : err instanceof Error ? err.message : 'Could not initiate withdrawal.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleWithdrawClick = async () => {
-    setError("");
-    
-    if (!amount || parseFloat(amount) <= 0) {
-      setError("Please enter a valid amount");
+  const verifyTwoFA = async () => {
+    if (!otp.trim()) {
+      setError('Enter the 2FA code.');
       return;
     }
-
-    if (!selectedAddress) {
-      setError("Please select a destination address");
-      return;
-    }
-
-    // Check 2FA/PIN requirements
+    setLoading(true);
+    setError('');
     try {
-      const configRes = await fetch("/api/v1/wallets/security/2fa/config", {
-        method: "GET",
-        headers: { "Content-Type": "application/json" },
-      });
-      
-      const config = await configRes.json();
-      if (config.success) {
-        setRequires2FA(config.config?.twoFA?.enabled || false);
-        setRequiresPIN(config.config?.pin?.required || false);
-      }
+      await authClient.post<{ withdrawalId: string; status: string }>(
+        '/api/v1/wallets/withdrawals/verify-2fa',
+        { withdrawalId, otpId, code: otp },
+      );
+      setOtp('');
+      setStatus('2FA verified. PIN verification is required.');
+      setStep('pending_pin');
+    } catch (err) {
+      setError(err instanceof AuthApiError ? err.message : err instanceof Error ? err.message : 'Could not verify 2FA.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
-      // Start verification flow
-      if (requires2FA) {
-        await generateOTP();
-      } else if (requiresPIN) {
-        setShowPINModal(true);
-        setWithdrawalStep('pin');
-      } else {
-        completeWithdrawal();
+  const completeWithdrawal = async () => {
+    if (!/^\d{4,8}$/.test(pin)) {
+      setError('Enter the configured numeric PIN.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const result = await authClient.post<{ withdrawalId: string; status: string }>(
+        '/api/v1/wallets/withdrawals/complete',
+        { withdrawalId, pin },
+      );
+      setStatus(result.status === 'processing' ? 'Processing. Completion is not confirmed yet.' : 'Processing');
+      setStep('processing');
+      setPin('');
+    } catch (err) {
+      setError(err instanceof AuthApiError ? err.message : err instanceof Error ? err.message : 'Could not complete withdrawal.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const refreshStatus = async () => {
+    if (!withdrawalId) return;
+    setLoading(true);
+    setError('');
+    try {
+      const result = await authClient.get<{ status: string; completedAt?: string | null }>(
+        `/api/v1/wallets/withdrawals/status/${withdrawalId}`,
+      );
+      setStatus(
+        result.status === 'completed'
+          ? 'Completed by the withdrawal provider.'
+          : `Current withdrawal status: ${result.status || 'Unknown'}`,
+      );
+      if (result.status === 'completed' || result.status === 'failed' || result.status === 'cancelled' || result.status === 'expired') {
+        setStep('processing');
       }
-    } catch (err: any) {
-      setError("Failed to check security settings");
-      toast.error("Security check failed");
+    } catch (err) {
+      setError(err instanceof AuthApiError ? err.message : err instanceof Error ? err.message : 'Could not refresh withdrawal status.');
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <>
-      <Dialog open={open} onOpenChange={onClose}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Withdraw Funds</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            {/* Vault Selection */}
+    <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Secure Withdrawal</DialogTitle>
+          <DialogDescription>
+            Staged withdrawal with 2FA and PIN verification. A processing or pending state is not confirmed completion.
+          </DialogDescription>
+        </DialogHeader>
+
+        {error && (
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4" />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {step === 'form' && (
+          <div className="space-y-3">
             {vaults && vaults.length > 1 && (
-              <div>
-                <label htmlFor="vault-select" className="block text-sm font-medium mb-1">Select Vault</label>
+              <label className="block text-sm">
+                Source account
                 <select
-                  id="vault-select"
-                  className="w-full p-2 rounded border"
+                  className="mt-1 w-full rounded-md border px-3 py-2"
                   value={selectedVaultId}
-                  onChange={e => {
-                    setSelectedVaultId(e.target.value);
-                    const v = vaults.find(v => v.id === e.target.value);
-                    setSelectedAddress(v?.address || "");
+                  onChange={(event) => {
+                    const vault = vaults.find((item) => item.id === event.target.value);
+                    setSelectedVaultId(event.target.value);
+                    setDestination(vault?.address || address);
                   }}
                 >
-                  {vaults.map(v => (
-                    <option key={v.id} value={v.id}>
-                      {v.name || v.currency || v.id} ({v.type})
+                  {vaults.map((vault) => (
+                    <option key={vault.id} value={vault.id}>
+                      {vault.name || vault.currency || vault.id} · {vault.type || 'account'}
                     </option>
                   ))}
                 </select>
-              </div>
+              </label>
             )}
-
-            {/* Amount */}
-            <div>
-              <label className="block text-sm font-medium mb-1">Amount</label>
-              <Input 
-                type="number" 
-                min="1" 
-                value={amount} 
-                onChange={e => setAmount(e.target.value)} 
-                placeholder="Enter amount"
-                disabled={loading}
-              />
-            </div>
-
-            {/* Currency */}
-            <div>
-              <label htmlFor="currency-select" className="block text-sm font-medium mb-1">Currency</label>
-              <select
-                id="currency-select"
-                className="w-full p-2 rounded border"
-                value={currency}
-                onChange={e => setCurrency(e.target.value)}
-                disabled={loading}
-              >
+            <label className="block text-sm">Amount
+              <Input inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" className="mt-1" />
+            </label>
+            <label className="block text-sm">Currency
+              <select className="mt-1 w-full rounded-md border px-3 py-2" value={currency} onChange={(event) => setCurrency(event.target.value)}>
                 <option value="KES">KES</option>
-                <option value="USD">USD</option>
                 <option value="cUSD">cUSD</option>
                 <option value="USDC">USDC</option>
-                <option value="ETH">ETH</option>
               </select>
-            </div>
-
-            {/* Description */}
-            <div>
-              <label className="block text-sm font-medium mb-1">Description</label>
-              <Input 
-                type="text" 
-                value={description} 
-                onChange={e => setDescription(e.target.value)} 
-                placeholder="Purpose or note (optional)"
-                disabled={loading}
-              />
-            </div>
-
-            {/* Provider */}
-            <div>
-              <label htmlFor="provider-select" className="block text-sm font-medium mb-1">Provider</label>
-              <select
-                id="provider-select"
-                className="w-full p-2 rounded border"
-                value={provider}
-                onChange={e => setProvider(e.target.value)}
-                disabled={loading}
-              >
-                {WITHDRAW_PROVIDERS.map(p => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
+            </label>
+            <label className="block text-sm">Destination
+              <Input value={destination} onChange={(event) => setDestination(event.target.value)} className="mt-1" />
+            </label>
+            <label className="block text-sm">Provider
+              <select className="mt-1 w-full rounded-md border px-3 py-2" value={provider} onChange={(event) => setProvider(event.target.value)}>
+                <option value="mpesa">M-Pesa</option>
+                <option value="bank">Bank</option>
+                <option value="wallet">Wallet</option>
+                <option value="crypto">Crypto</option>
               </select>
-            </div>
-
-            {/* Security Status */}
-            {(requires2FA || requiresPIN) && (
-              <Alert>
-                <AlertCircle className="h-4 w-4" />
-                <AlertDescription>
-                  🔒 This withdrawal requires verification
-                  {requires2FA && ' (2FA)'}
-                  {requires2FA && requiresPIN && ' & '}
-                  {requiresPIN && ' (PIN)'}
-                </AlertDescription>
-              </Alert>
-            )}
-
-            {/* Error Message */}
-            {error && (
-              <Alert variant="destructive">
-                <AlertCircle className="h-4 w-4" />
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Provider availability and delivery times are deployment-specific. Do not retry until provider status is confirmed.
+            </p>
+            <Button className="w-full" onClick={() => void initiate()} disabled={loading}>
+              {loading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Initiating...</> : 'Initiate withdrawal'}
+            </Button>
           </div>
+        )}
 
-          <DialogFooter>
-            <Button 
-              variant="outline"
-              onClick={onClose}
-              disabled={loading}
-            >
-              Cancel
+        {step === 'pending_2fa' && (
+          <div className="space-y-3" role="status" aria-live="polite">
+            <p className="text-sm">{status}</p>
+            <label className="block text-sm">2FA code
+              <Input inputMode="numeric" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 8))} className="mt-1" />
+            </label>
+            <Button className="w-full" onClick={() => void verifyTwoFA()} disabled={loading}>
+              {loading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Verifying...</> : 'Verify 2FA'}
             </Button>
-            <Button 
-              onClick={handleWithdrawClick} 
-              disabled={loading || !amount || parseFloat(amount) <= 0}
-            >
-              {loading ? "Processing..." : "Proceed to Verification"}
+          </div>
+        )}
+
+        {step === 'pending_pin' && (
+          <div className="space-y-3" role="status" aria-live="polite">
+            <p className="text-sm">{status}</p>
+            <label className="block text-sm">PIN
+              <Input type="password" inputMode="numeric" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 8))} className="mt-1" />
+            </label>
+            <Button className="w-full" onClick={() => void completeWithdrawal()} disabled={loading}>
+              {loading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Submitting...</> : 'Complete withdrawal'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </div>
+        )}
 
-      {/* 2FA Verification Modal */}
-      <TwoFAVerificationModal
-        open={show2FAModal}
-        onClose={() => {
-          setShow2FAModal(false);
-          setWithdrawalStep('form');
-        }}
-        onVerified={handle2FAVerified}
-        otpId={otpId}
-        method="EMAIL"
-        loading={loading}
-      />
-
-      {/* PIN Verification Modal */}
-      <PINVerificationModal
-        open={showPINModal}
-        onClose={() => {
-          setShowPINModal(false);
-          setWithdrawalStep('form');
-        }}
-        onVerified={handlePINVerified}
-        loading={loading}
-      />
-    </>
+        {step === 'processing' && (
+          <div className="space-y-3" role="status" aria-live="polite">
+            <Alert>
+              <CheckCircle2 className="h-4 w-4" />
+              <AlertDescription>{status || 'Withdrawal submitted.'}</AlertDescription>
+            </Alert>
+            <Button variant="outline" className="w-full" onClick={() => void refreshStatus()} disabled={loading || !withdrawalId}>
+              {loading ? 'Refreshing...' : 'Refresh withdrawal status'}
+            </Button>
+            <Button variant="outline" className="w-full" onClick={onClose}>Close</Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiGet, apiPost } from '@/lib/api';
+import { authClient } from '@/utils/authClient';
+import { useAuth } from '@/contexts/auth-context';
+import { useDaoContext } from '@/contexts/dao-context';
 import { useNavigate } from "react-router-dom";
-import { Plus, Users, DollarSign, TrendingUp, Settings, ArrowUpRight, Sparkles, Crown, Shield, Star, Zap, Globe, Heart, Trophy, Wallet, Eye, ChevronRight, Loader, Loader2 } from 'lucide-react';
+import { Plus, Users, DollarSign, TrendingUp, Settings, ArrowUpRight, Sparkles, Crown, Shield, Star, Zap, Globe, Heart, Trophy, Wallet, Eye, ChevronRight, Loader, Loader2, Search, X } from 'lucide-react';
+import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import ConfirmDialog from '@/components/ConfirmDialog';
 import { Button } from "@/components/ui/button";
@@ -19,6 +22,8 @@ type DaoRole = "elder" | "proposer" | "member" | null;
 interface DAO extends ClientDAO {
   id: any; // API returns number IDs on legacy routes
   isJoined: boolean;
+  category?: string;
+  membershipStatus?: 'approved' | 'pending' | 'banned' | 'revoked' | null;
   theme?: string;
   trending?: boolean;
   growthRate?: number;
@@ -41,14 +46,18 @@ export default function EnhancedDAOs() {
   const [leavingDaoId, setLeavingDaoId] = useState<number | null>(null);
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { identityTransition: { userId, isTransitionSettled } } = useAuth();
+  const { refreshDaos, selectDao, selectedDao, selectedDaoId } = useDaoContext();
 
   const [discoveryFilter, setDiscoveryFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
 
   // Fetch DAOs from API
-  const { data: daosData = [], isLoading, error } = useQuery<DAO[]>({
-    queryKey: ["/api/v1/daos"],
-    queryFn: async () => {
-      const data = await apiGet("/api/v1/daos");
+  const { data: daosData = [], isLoading, error, refetch } = useQuery<DAO[]>({
+    queryKey: ['identity', userId, 'daos', 'directory'],
+    enabled: isTransitionSettled && Boolean(userId),
+    queryFn: async ({ signal }) => {
+      const data = await authClient.get("/api/v1/daos", { signal });
       // Add UI properties to each DAO
       return Array.isArray(data) && data.length > 0
         ? data.map((dao: any) => ({
@@ -63,11 +72,13 @@ export default function EnhancedDAOs() {
 
   // Determine current view based on user's groups
   const joinedDAOs = daosData.filter(dao => dao.isJoined);
-  const availableDAOs = daosData.filter(dao => !dao.isJoined);
+  const availableDAOs = daosData.filter(
+    dao => !dao.isJoined && dao.membershipStatus !== 'banned' && dao.membershipStatus !== 'revoked'
+  );
   const hasNoGroups = joinedDAOs.length === 0;
   const currentView = activeTab || (hasNoGroups ? 'available' : 'joined');
 
-  // Compute displayed list based on currentView + discoveryFilter
+  // Compute displayed list based on currentView + discoveryFilter + searchQuery
   const displayedDaos = React.useMemo(() => {
     let list = currentView === 'joined' ? joinedDAOs : availableDAOs;
     if (currentView === 'trending') list = availableDAOs.filter(d => d.trending);
@@ -75,30 +86,42 @@ export default function EnhancedDAOs() {
     // discovery filters apply to available lists
     if (currentView !== 'joined' && discoveryFilter && discoveryFilter !== 'all') {
       switch (discoveryFilter) {
-        case 'top': return list.slice().sort((a,b) => (b.supportCount||0) - (a.supportCount||0));
-        case 'new': return list.filter(d => (d.memberCount || 0) < 50).slice();
-        case 'funeral': return list.filter(d => (d.causeTags || []).map(t => t.toLowerCase()).includes('funeral'));
-        case 'youth': return list.filter(d => (d.causeTags || []).map(t => t.toLowerCase()).includes('youth'));
-        case 'nairobi': return list.filter(d => (d.regionalTags || []).map(t => t.toLowerCase()).includes('nairobi'));
-        default: return list;
+        case 'top': list = list.slice().sort((a,b) => (b.supportCount||0) - (a.supportCount||0)); break;
+        case 'new': list = list.filter(d => (d.memberCount || 0) < 50).slice(); break;
+        case 'funeral': list = list.filter(d => (d.causeTags || []).map(t => t.toLowerCase()).includes('funeral')); break;
+        case 'youth': list = list.filter(d => (d.causeTags || []).map(t => t.toLowerCase()).includes('youth')); break;
+        case 'nairobi': list = list.filter(d => (d.regionalTags || []).map(t => t.toLowerCase()).includes('nairobi')); break;
       }
     }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((d) =>
+        (d.name || '').toLowerCase().includes(q) ||
+        (d.description || '').toLowerCase().includes(q) ||
+        (d.category || '').toLowerCase().includes(q) ||
+        (d.primaryCause || '').toLowerCase().includes(q)
+      );
+    }
     return list;
-  }, [currentView, joinedDAOs, availableDAOs, discoveryFilter]);
+  }, [currentView, joinedDAOs, availableDAOs, discoveryFilter, searchQuery]);
 
 
   // Join DAO mutation
   const joinMutation = useMutation({
     mutationFn: async (daoId: number) => {
-      const response = await apiPost(`/api/v1/daos/${daoId}/join`, {});
+      const response = await authClient.post(`/api/v1/daos/${daoId}/join`, {});
       return response;
     },
-    onSuccess: () => {
+    onSuccess: (response: any) => {
       setJoiningDaoId(null);
-      queryClient.invalidateQueries({ queryKey: ["/api/v1/daos"] });
+      queryClient.invalidateQueries({ queryKey: ['identity', userId, 'daos', 'directory'] });
+      void refreshDaos();
+      const isPending = response?.status === 'pending' || response?.data?.status === 'pending';
       toast({
-        title: "Success",
-        description: "Successfully joined the DAO!",
+        title: isPending ? "Request Submitted" : "Success",
+        description: isPending
+          ? "Join request submitted for approval."
+          : "Successfully joined the DAO!",
       });
     },
     onError: (error: Error) => {
@@ -114,11 +137,12 @@ export default function EnhancedDAOs() {
   // Leave DAO mutation
   const leaveMutation = useMutation({
     mutationFn: async (daoId: number) => {
-      const response = await apiPost(`/api/v1/daos/${daoId}/leave`, {});
+      const response = await authClient.post(`/api/v1/daos/${daoId}/leave`, {});
       return response;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/v1/daos"] });
+      queryClient.invalidateQueries({ queryKey: ['identity', userId, 'daos', 'directory'] });
+      void refreshDaos();
       setLeavingDaoId(null);
       toast({
         title: "Success",
@@ -201,15 +225,16 @@ export default function EnhancedDAOs() {
   };
 
   const handleEnterDao = (daoId: number) => {
+    selectDao?.(String(daoId));
     navigate(`/dao/${daoId}`);
   };
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center">
-        <div className="text-center">
-          <Loader2 className="w-10 h-10 text-orange-500 animate-spin mx-auto mb-3" />
-          <p className="text-sm text-slate-400">Loading DAOs &amp; Chamas…</p>
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
+        <div className="text-center" role="status" aria-live="polite">
+          <Loader2 className="w-10 h-10 text-primary animate-spin mx-auto mb-3" aria-hidden="true" />
+          <p className="text-sm text-muted-foreground">Loading communities &amp; chamas…</p>
         </div>
       </div>
     );
@@ -217,12 +242,12 @@ export default function EnhancedDAOs() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center p-6">
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
         <div className="max-w-md w-full">
           <ErrorState
-            title="Failed to load DAOs"
+            title="Failed to load communities"
             message={error instanceof Error ? error.message : 'Unable to fetch groups'}
-            onRetry={() => window.location.reload()}
+            onRetry={() => void refetch()}
           />
         </div>
       </div>
@@ -231,10 +256,9 @@ export default function EnhancedDAOs() {
 
   const DAOCard = ({ dao, index }: { dao: DAO; index: number }) => (
     <div
-      className="group relative overflow-hidden rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-orange-500/40 shadow-xl transition-all duration-300"
+      className="group relative overflow-hidden rounded-2xl bg-card text-card-foreground border border-border hover:border-primary/40 shadow-sm hover:shadow-md transition-all duration-300 motion-safe:animate-[fadeInUp_0.5s_ease-out_forwards]"
       style={{
         animationDelay: `${index * 60}ms`,
-        animation: 'fadeInUp 0.5s ease-out forwards'
       }}
     >
       <div className={`absolute inset-0 bg-gradient-to-br ${dao.gradient} opacity-5 group-hover:opacity-10 transition-opacity duration-300`} />
@@ -301,30 +325,32 @@ export default function EnhancedDAOs() {
         <div className="grid grid-cols-3 gap-4 mb-4">
           <div className="text-center group/stat">
             <div className="flex items-center justify-center gap-1 mb-1">
-              <Users className={`w-4 h-4 text-blue-500 group-hover/stat:scale-110 transition-transform duration-300`} />
-              <span className="font-bold text-gray-900 dark:text-white">{dao.memberCount}</span>
+              <Users className="w-4 h-4 text-blue-500" aria-hidden="true" />
+              <span className="font-bold text-foreground">{dao.memberCount ?? '—'}</span>
             </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Members</p>
+            <p className="text-xs text-muted-foreground">Members</p>
           </div>
 
           <div className="text-center group/stat">
             <div className="flex items-center justify-center gap-1 mb-1">
-              <Wallet className={`w-4 h-4 text-green-500 group-hover/stat:scale-110 transition-transform duration-300`} />
-              <span className="font-bold text-gray-900 dark:text-white">
+              <Wallet className="w-4 h-4 text-emerald-500" aria-hidden="true" />
+              <span className="font-bold text-foreground">
                 {dao.treasuryBalance == null
                   ? '—'
                   : `$${Number(dao.treasuryBalance).toLocaleString()}`}
               </span>
             </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Treasury</p>
+            <p className="text-xs text-muted-foreground">Treasury</p>
           </div>
 
           <div className="text-center group/stat">
             <div className="flex items-center justify-center gap-1 mb-1">
-              <TrendingUp className={`w-4 h-4 text-purple-500 group-hover/stat:scale-110 transition-transform duration-300`} />
-              <span className="font-bold text-gray-900 dark:text-white">+{dao.growthRate}%</span>
+              <TrendingUp className="w-4 h-4 text-purple-500" aria-hidden="true" />
+              <span className="font-bold text-foreground">
+                {dao.growthRate == null ? '—' : `+${dao.growthRate}%`}
+              </span>
             </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Growth</p>
+            <p className="text-xs text-muted-foreground">Growth</p>
           </div>
         </div>
 
@@ -389,6 +415,22 @@ export default function EnhancedDAOs() {
               )}
             </Button>
           </div>
+        ) : dao.membershipStatus === 'pending' ? (
+          <Button
+            disabled
+            variant="outline"
+            className="w-full bg-warning/15 text-warning border-warning/40 py-3 rounded-xl font-semibold cursor-not-allowed"
+          >
+            Approval Pending
+          </Button>
+        ) : dao.membershipStatus === 'banned' || dao.membershipStatus === 'revoked' ? (
+          <Button
+            disabled
+            variant="outline"
+            className="w-full bg-danger/15 text-danger border-danger/40 py-3 rounded-xl font-semibold cursor-not-allowed"
+          >
+            {dao.membershipStatus === 'banned' ? 'Membership Banned' : 'Membership Revoked'}
+          </Button>
         ) : (
           <Button
             onClick={() => handleJoinDao(dao.id)}
@@ -428,11 +470,11 @@ export default function EnhancedDAOs() {
 
   return (
     <Shell>
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white">
-      {joinedDAOs.length > 0 && (
+    <div className="min-h-screen bg-background text-foreground">
+      {selectedDaoId && selectedDao && (
         <DaoOnboardingTour
-          daoId={joinedDAOs[0].id.toString()}
-          userRole={joinedDAOs.length ? 'member' : 'creator'}
+          daoId={selectedDaoId}
+          userRole={selectedDao.role === 'admin' ? 'creator' : 'member'}
         />
       )}
 
@@ -440,81 +482,113 @@ export default function EnhancedDAOs() {
         {/* Header */}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-8">
           <div className="space-y-1.5 min-w-0">
-            <h1 className="text-3xl sm:text-4xl font-bold text-white">
+            <h1 className="text-3xl sm:text-4xl font-bold text-foreground">
               DAOs &amp; Chamas
             </h1>
-            <p className="text-slate-400 text-sm sm:text-base">
-              Save together, invest together, and govern shared treasuries on-chain
+            <p className="text-muted-foreground text-sm sm:text-base">
+              Save together, invest together, and manage shared community funds transparently
             </p>
-            <div className="flex items-center gap-2 text-xs text-emerald-400">
-              <Shield className="w-3.5 h-3.5" />
-              <span>Non-custodial smart contract treasuries &amp; multisig approvals</span>
+            <div className="flex items-center gap-2 text-xs text-success">
+              <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Shared community treasuries &amp; multi-member approvals</span>
             </div>
           </div>
 
           <Button
             onClick={() => navigate('/create-dao')}
-            className="bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white font-semibold px-6 py-3 rounded-xl shadow-lg shadow-orange-500/20"
+            className="bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white font-semibold px-6 py-3 rounded-xl shadow-lg shadow-orange-500/20 min-h-11"
           >
-            <Plus className="w-4 h-4 mr-2" />
+            <Plus className="w-4 h-4 mr-2" aria-hidden="true" />
             Create DAO / Chama
           </Button>
         </div>
 
-        {/* Tabs with discovery filters */}
+        {/* Tabs with search and discovery filters */}
         <div className="space-y-4 mb-8">
-          <div className="flex items-center gap-2 p-1.5 bg-slate-900 border border-slate-800 rounded-xl w-fit max-w-full overflow-x-auto">
-            {[ 
-              { key: "joined", label: `My Groups (${joinedDAOs.length})`, icon: Shield },
-              { key: "available", label: `Discover (${availableDAOs.length})`, icon: Eye },
-              { key: "trending", label: "Popular", icon: TrendingUp },
-              { key: "regional", label: "Near Me", icon: Globe }
-            ].map(({ key, label, icon: Icon }) => (
-              <button
-                key={key}
-                onClick={() => {
-                  setActiveTab(key);
-                  navigate(`${window.location.pathname}#${key}`);
-                }}
-                className={`flex flex-shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  currentView === key
-                    ? 'bg-orange-500 text-white'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {label}
-              </button>
-            ))}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div
+              role="tablist"
+              aria-label="Community views"
+              className="flex items-center gap-2 p-1.5 bg-card border border-border rounded-xl w-fit max-w-full overflow-x-auto"
+            >
+              {[
+                { key: "joined", label: `My Groups (${joinedDAOs.length})`, icon: Shield },
+                { key: "available", label: `Discover (${availableDAOs.length})`, icon: Eye },
+                { key: "trending", label: "Popular", icon: TrendingUp },
+                { key: "regional", label: "Near Me", icon: Globe }
+              ].map(({ key, label, icon: Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={currentView === key}
+                  onClick={() => {
+                    setActiveTab(key);
+                    navigate(`${window.location.pathname}#${key}`);
+                  }}
+                  className={`flex flex-shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2 min-h-10 rounded-lg text-sm font-medium transition-colors ${
+                    currentView === key
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search communities..."
+                aria-label="Search communities"
+                className="pl-9 pr-9 min-h-10"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Discovery Feed Filters - shown only on discover/trending/regional tabs */}
           {(currentView === 'available' || currentView === 'trending' || currentView === 'regional') && (
             <div className="flex flex-wrap gap-2 items-center">
-              <span className="text-sm text-gray-600 dark:text-gray-400 font-medium">Filter by:</span>
-              <Button variant="outline" size="sm" className="gap-2" onClick={() => setDiscoveryFilter('top')}>
-                <Trophy className="w-3 h-3" />
-                Top Fundraisers
-              </Button>
-              <Button variant="outline" size="sm" className="gap-2" onClick={() => setDiscoveryFilter('new')}>
-                <Users className="w-3 h-3" />
-                New This Week
-              </Button>
-              <Button variant="outline" size="sm" className="gap-2" onClick={() => setDiscoveryFilter('funeral')}>
-                <Heart className="w-3 h-3" />
-                #FuneralFund
-              </Button>
-              <Button variant="outline" size="sm" className="gap-2" onClick={() => setDiscoveryFilter('youth')}>
-                <Zap className="w-3 h-3" />
-                #YouthEmpowerment
-              </Button>
-              <Button variant="outline" size="sm" className="gap-2" onClick={() => setDiscoveryFilter('nairobi')}>
-                <Globe className="w-3 h-3" />
-                Nairobi
-              </Button>
-              <Button variant="outline" size="sm" className="gap-2" onClick={() => setDiscoveryFilter('all')}>
-                Clear
-              </Button>
+              <span className="text-sm text-muted-foreground font-medium">Filter by:</span>
+              {[
+                { key: 'top', label: 'Top Fundraisers', icon: Trophy },
+                { key: 'new', label: 'New This Week', icon: Users },
+                { key: 'funeral', label: '#FuneralFund', icon: Heart },
+                { key: 'youth', label: '#YouthEmpowerment', icon: Zap },
+                { key: 'nairobi', label: 'Nairobi', icon: Globe },
+              ].map(({ key, label, icon: FilterIcon }) => (
+                <Button
+                  key={key}
+                  variant={discoveryFilter === key ? 'primary' : 'outline'}
+                  size="sm"
+                  aria-pressed={discoveryFilter === key}
+                  className="gap-2"
+                  onClick={() => setDiscoveryFilter(discoveryFilter === key ? 'all' : key)}
+                >
+                  <FilterIcon className="w-3 h-3" aria-hidden="true" />
+                  {label}
+                </Button>
+              ))}
+              {discoveryFilter !== 'all' && (
+                <Button variant="ghost" size="sm" onClick={() => setDiscoveryFilter('all')}>
+                  Clear
+                </Button>
+              )}
             </div>
           )}
         </div>

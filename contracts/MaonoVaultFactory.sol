@@ -11,6 +11,11 @@ interface IDAOSpawnGateway {
     function consumeSpawnCredit(address user, uint256 vaultType) external;
 }
 
+interface IDaoVaultControllerAuthority {
+    function chamaTreasury() external view returns (address);
+    function daoId() external view returns (bytes32);
+}
+
 // ---------------------------------------------------------------------------
 // VAULT INTERFACE — required for clone initialization
 // ---------------------------------------------------------------------------
@@ -30,6 +35,19 @@ interface IMaonoVaultInitializable {
         address mtaaToken,
         address priceOracle
     ) external;
+
+    function initializeDao(
+        address asset,
+        string  memory name,
+        string  memory symbol,
+        address daoOwner,
+        uint8   vaultType,
+        address platformTreasury,
+        address mtaaToken,
+        address priceOracle,
+        bytes32 beneficiaryDaoId,
+        address beneficiaryTreasury
+    ) external;
 }
 
 // ---------------------------------------------------------------------------
@@ -48,6 +66,7 @@ interface IMaonoVaultPlatformConfig {
     function setPriceOracle(address newOracle) external;
     function setOracleBounds(uint256 minUsdCents, uint256 maxUsdCents) external;
     function setOracleCircuitEnabled(bool enabled) external;
+    function setStrategyAllocationManager(address manager) external;
 }
 
 /**
@@ -97,7 +116,7 @@ interface IMaonoVaultPlatformConfig {
  *     update their ABI — this is a breaking event signature change vs Phase 1A)
  * ──────────────────────────────────────────────────────────────────────────
  */
-contract MaonoVaultFactory_Phase1B is Ownable2Step {   // UPGRADE #4
+contract MaonoVaultFactory is Ownable2Step {   // UPGRADE #4
     using SafeERC20 for IERC20;
 
     // ======================================================================
@@ -127,6 +146,8 @@ contract MaonoVaultFactory_Phase1B is Ownable2Step {   // UPGRADE #4
 
     /// @notice UPGRADE #2 — authenticity map; true only for factory-deployed vaults
     mapping(address vault => bool) public isLegitimateVault;
+    /// @notice Replay protection for DAO-owned MaonoVault deployments
+    mapping(bytes32 deploymentRef => address vault) public daoDeploymentByRef;
 
     struct VaultInfo {
         address vault;
@@ -184,6 +205,17 @@ contract MaonoVaultFactory_Phase1B is Ownable2Step {   // UPGRADE #4
         uint256 timestamp
     );
 
+    event DaoVaultDeployed(
+        address indexed vault,
+        address indexed daoOwner,
+        bytes32 indexed daoId,
+        address beneficiaryTreasury,
+        address asset,
+        bytes32 deploymentRef,
+        address implementation,
+        uint256 timestamp
+    );
+
     // ======================================================================
     // ERRORS
     // ======================================================================
@@ -197,6 +229,11 @@ contract MaonoVaultFactory_Phase1B is Ownable2Step {   // UPGRADE #4
     error VaultNotRegistered();
     error InitializationFailed();
     error AssetIsMtaaToken();
+    error UnauthorizedDaoDeployment();
+    error DuplicateDeploymentRef();
+    error InvalidDaoConfig();
+    error DaoOwnerMustBeContract();
+    error CanonicalAuthorityMismatch();
 
     // ======================================================================
     // CONSTRUCTOR
@@ -310,6 +347,94 @@ contract MaonoVaultFactory_Phase1B is Ownable2Step {   // UPGRADE #4
         );
     }
 
+    /**
+     * @notice Deploy a DAO-owned MaonoVault clone.
+     * @dev    Requires `msg.sender == daoOwner` (must be executed by the DAO-controlled
+     *         contract/multi-sig itself, never an arbitrary creator EOA), and enforces
+     *         replay protection via `deploymentRef`.
+     */
+    function deployDaoVault(
+        address asset,
+        string  memory name,
+        string  memory symbol,
+        uint256 vaultType,
+        address daoOwner,
+        bytes32 daoId,
+        address beneficiaryTreasury,
+        bytes32 deploymentRef
+    ) external returns (address vault) {
+        if (!supportedAssets[asset])                          revert UnsupportedAsset();
+        if (asset == mtaaToken)                               revert AssetIsMtaaToken();
+        if (vaultType > 4)                                    revert InvalidVaultType();
+        if (daoOwner == address(0) || beneficiaryTreasury == address(0)) revert InvalidAddress();
+        if (daoId == bytes32(0) || deploymentRef == bytes32(0)) revert InvalidDaoConfig();
+        if (daoOwner.code.length == 0)                        revert DaoOwnerMustBeContract();
+        if (msg.sender != daoOwner)                           revert UnauthorizedDaoDeployment();
+        if (daoDeploymentByRef[deploymentRef] != address(0))  revert DuplicateDeploymentRef();
+        if (userVaultCount[daoOwner] >= MAX_VAULTS_PER_USER)  revert MaxVaultsPerUserExceeded();
+
+        try IDaoVaultControllerAuthority(daoOwner).chamaTreasury() returns (address ctrlTreasury) {
+            if (ctrlTreasury != beneficiaryTreasury) revert CanonicalAuthorityMismatch();
+        } catch {
+            revert CanonicalAuthorityMismatch();
+        }
+        try IDaoVaultControllerAuthority(daoOwner).daoId() returns (bytes32 ctrlDaoId) {
+            if (ctrlDaoId != daoId) revert CanonicalAuthorityMismatch();
+        } catch {
+            revert CanonicalAuthorityMismatch();
+        }
+
+        if (spawnGateway == address(0)) revert InvalidAddress();
+        IDAOSpawnGateway(spawnGateway).consumeSpawnCredit(daoOwner, vaultType);
+
+        address impl = vaultImplementation;
+        vault = Clones.clone(impl);
+
+        try IMaonoVaultInitializable(vault).initializeDao(
+            asset,
+            name,
+            symbol,
+            daoOwner,
+            uint8(vaultType),
+            platformTreasury,
+            mtaaToken,
+            priceOracle,
+            daoId,
+            beneficiaryTreasury
+        ) {} catch {
+            revert InitializationFailed();
+        }
+
+        daoDeploymentByRef[deploymentRef] = vault;
+        deployedVaults.push(vault);
+        userVaults[daoOwner].push(vault);
+        userVaultCount[daoOwner]++;
+        isLegitimateVault[vault] = true;
+
+        vaultInfo[vault] = VaultInfo({
+            vault:          vault,
+            owner:          daoOwner,
+            asset:          asset,
+            name:           name,
+            deployedAt:     block.timestamp,
+            vaultType:      vaultType,
+            implementation: impl,
+            isActive:       true
+        });
+
+        emit VaultDeployed(vault, daoOwner, asset, name, vaultType, impl, block.timestamp);
+        emit DaoVaultDeployed(
+            vault,
+            daoOwner,
+            daoId,
+            beneficiaryTreasury,
+            asset,
+            deploymentRef,
+            impl,
+            block.timestamp
+        );
+    }
+
     // ======================================================================
     // UPGRADE #3 — TREASURY MANAGEMENT
     // ======================================================================
@@ -388,6 +513,11 @@ contract MaonoVaultFactory_Phase1B is Ownable2Step {   // UPGRADE #4
     function setVaultOracleCircuitEnabled(address vault, bool enabled) external onlyOwner {
         if (!isLegitimateVault[vault]) revert VaultNotRegistered();
         IMaonoVaultPlatformConfig(vault).setOracleCircuitEnabled(enabled);
+    }
+
+    function setVaultStrategyManager(address vault, address manager) external onlyOwner {
+        if (!isLegitimateVault[vault]) revert VaultNotRegistered();
+        IMaonoVaultPlatformConfig(vault).setStrategyAllocationManager(manager);
     }
 
     // ======================================================================

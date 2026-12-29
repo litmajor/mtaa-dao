@@ -18,6 +18,18 @@ import { eq, desc, and, or } from 'drizzle-orm';
 import type { User } from '@shared/schema';
 import TreasuryService from './treasuryService';
 import type { OkediDashboardData, BalanceSource } from '../../shared/types/dashboard';
+import { validateDaoId } from '../middleware/security';
+
+export class DaoScopeError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: 400 | 403 | 404,
+    readonly code: 'INVALID_DAO_ID' | 'NOT_DAO_MEMBER' | 'DAO_NOT_FOUND'
+  ) {
+    super(message);
+    this.name = 'DaoScopeError';
+  }
+}
 
 export type DashboardPersona = 'okedi' | 'yuki' | 'amara';
 
@@ -177,7 +189,11 @@ export async function detectPersona(userId: string): Promise<PersonaData> {
 export async function getUserDAOs(userId: string): Promise<DAOData[]> {
   try {
     const memberships = await db.query.daoMemberships.findMany({
-      where: eq(daoMemberships.userId, userId),
+      where: and(
+        eq(daoMemberships.userId, userId),
+        eq(daoMemberships.status, 'approved'),
+        eq(daoMemberships.isBanned, false)
+      ),
       with: {
         dao: {
           columns: {
@@ -254,9 +270,22 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
       limit: 10
     });
 
-    // Get all DAO memberships with DAO details
+    const normalizedSelectedDaoId =
+      typeof selectedDaoId === 'string' && selectedDaoId.trim().length > 0
+        ? selectedDaoId.trim()
+        : undefined;
+
+    if (normalizedSelectedDaoId && !validateDaoId(normalizedSelectedDaoId)) {
+      throw new DaoScopeError('Invalid DAO ID format', 400, 'INVALID_DAO_ID');
+    }
+
+    // Get all active, approved, non-banned DAO memberships with DAO details
     const allMemberships = await db.query.daoMemberships.findMany({
-      where: eq(daoMemberships.userId, userId),
+      where: and(
+        eq(daoMemberships.userId, userId),
+        eq(daoMemberships.status, 'approved'),
+        eq(daoMemberships.isBanned, false)
+      ),
       with: {
         dao: {
           columns: {
@@ -266,20 +295,39 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
             memberCount: true
           }
         }
-      },
-      limit: 10
+      }
     });
 
     const totalDAOCount = allMemberships.length;
-    const selectedMembership = selectedDaoId
-      ? allMemberships.find((membership) => membership.daoId === selectedDaoId)
-      : undefined;
-    const scopedMemberships = selectedDaoId && selectedMembership
-      ? [selectedMembership]
-      : allMemberships;
+    let selectedMembership: (typeof allMemberships)[number] | undefined;
+
+    if (normalizedSelectedDaoId) {
+      selectedMembership = allMemberships.find(
+        (membership) => membership.daoId === normalizedSelectedDaoId
+      );
+
+      if (!selectedMembership) {
+        const daoExists = await db.query.daos.findFirst({
+          where: eq(daos.id, normalizedSelectedDaoId),
+          columns: { id: true }
+        });
+
+        if (!daoExists) {
+          throw new DaoScopeError('DAO not found', 404, 'DAO_NOT_FOUND');
+        }
+
+        throw new DaoScopeError(
+          'You are not an active member of this DAO',
+          403,
+          'NOT_DAO_MEMBER'
+        );
+      }
+    }
+
+    const scopedMemberships = selectedMembership ? [selectedMembership] : [];
     const daoIdList = scopedMemberships.map(m => m.daoId);
 
-    // Get active proposals for user's DAOs
+    // Community governance data is available only for an explicitly selected DAO.
     let activeProposals: any[] = [];
     if (daoIdList.length > 0) {
       activeProposals = await db.query.proposals.findMany({
@@ -312,31 +360,37 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
     // Trust score (from user profile or calculated from activity)
     const trustScore = Math.min(100, 50 + (votesCast * 2) + (proposalsCreated * 5));
 
-    // Get treasury balances for all DAOs (REAL blockchain data)
-    let totalDAOTreasury = 0;
-    try {
-      for (const daoId of daoIdList) {
-        const treasuryBalance = await TreasuryService.getBalance(daoId);
-        totalDAOTreasury += parseFloat(treasuryBalance.total);
+    let treasuryExposure: number | undefined;
+    if (selectedMembership) {
+      try {
+        const treasuryBalance = await TreasuryService.getBalance(selectedMembership.daoId);
+        const parsedBalance = Number(treasuryBalance.total);
+        if (Number.isFinite(parsedBalance)) {
+          treasuryExposure = parsedBalance;
+        } else {
+          console.warn(`Invalid cUSD treasury balance for DAO ${selectedMembership.daoId}`);
+        }
+      } catch (err) {
+        console.warn(`Failed to fetch cUSD treasury balance for DAO ${selectedMembership.daoId}:`, err);
       }
-    } catch (err) {
-      console.warn('Failed to fetch DAO treasury balances:', err);
     }
 
-    const memberCount = scopedMemberships.reduce(
-      (sum, membership) => sum + Number(membership.dao.memberCount || 0),
-      0
-    );
+    const memberCount = selectedMembership?.dao.memberCount ?? undefined;
 
     let connectedExchanges = 0;
+    let hasRecentCexActivity = false;
+    const cexBalanceUsd = 0;
     try {
       const exchangeResult = await pool.query(
-        `SELECT COUNT(*)::int AS count
+        `SELECT
+           COUNT(*)::int AS count,
+           BOOL_OR(updated_at >= NOW() - INTERVAL '30 days') AS recent_activity
          FROM cex_credentials
          WHERE user_id = $1 AND is_active = true`,
         [userId]
       );
       connectedExchanges = Number(exchangeResult.rows[0]?.count || 0);
+      hasRecentCexActivity = Boolean(exchangeResult.rows[0]?.recent_activity);
     } catch (err) {
       console.warn('Failed to fetch connected exchange count:', err);
     }
@@ -346,7 +400,7 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
       votesCast,
       proposalsVoted: votesCast,
       governancePower: Math.min(100, (totalBalance / 100) + (votesCast * 2)),
-      daoMemberCount: scopedMemberships.length,
+      daoMemberCount: totalDAOCount,
       influenceRank: Math.max(1, 100 - ((votesCast + proposalsCreated) % 50))
     };
 
@@ -360,11 +414,59 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
     });
     const totalReferralEarnings = referralData.reduce((sum, tx) => sum + parseFloat(tx.amount || '0'), 0);
     
-    // Count active referrals
+    // Fetch REAL referral stats & canonical /r/{code} link
+    const canonicalCode = (user as any)?.referralCode || `MTAA-${userId.substring(0, 6).toUpperCase()}`;
+    let activeReferralsCount = 0;
+    let totalReferralsCount = 0;
+    let claimableMtaa = 0;
+    let pendingMtaa = 0;
+    try {
+      const refCounts = await pool.query(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE "isActive" = true)::int AS active
+         FROM referrals
+         WHERE "referrerId" = $1`,
+        [userId]
+      );
+      totalReferralsCount = Number(refCounts.rows[0]?.total || 0);
+      activeReferralsCount = Number(refCounts.rows[0]?.active || 0);
+    } catch {
+      // Fallback to users.referred_by if referrals table is not yet migrated
+      try {
+        const refUsers = await pool.query(
+          `SELECT COUNT(*)::int AS total FROM users WHERE referred_by = $1`,
+          [userId]
+        );
+        totalReferralsCount = Number(refUsers.rows[0]?.total || 0);
+        activeReferralsCount = totalReferralsCount;
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const rewardSums = await pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN status = 'vested' OR status = 'claimable' THEN CAST("rewardAmount" AS NUMERIC) ELSE 0 END), 0)::float AS claimable,
+           COALESCE(SUM(CASE WHEN status = 'pending' THEN CAST("rewardAmount" AS NUMERIC) ELSE 0 END), 0)::float AS pending
+         FROM referral_rewards
+         WHERE "userId" = $1`,
+        [userId]
+      );
+      claimableMtaa = Number(rewardSums.rows[0]?.claimable || 0);
+      pendingMtaa = Number(rewardSums.rows[0]?.pending || 0);
+    } catch {
+      // referral_rewards table may not exist in all environments
+    }
+
     const referralStats = {
+      referralCode: canonicalCode,
       totalEarnings: totalReferralEarnings,
-      activeReferrals: Math.floor(totalReferralEarnings / 10), // Approx referrals based on earnings
-      referralLink: `https://mtaa.app/ref/${userId.substring(0, 12).toUpperCase()}`
+      totalReferrals: totalReferralsCount,
+      activeReferrals: activeReferralsCount,
+      claimableMtaa,
+      pendingMtaa,
+      referralLink: `https://mtaadao.com/r/${canonicalCode}`
     };
 
     // Get real active escrows
@@ -410,7 +512,7 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
     const riskLevel: 'low' | 'medium' | 'high' =
       pendingActionsCount > 8 ? 'high' : pendingActionsCount > 3 ? 'medium' : 'low';
 
-    const activeMembership = scopedMemberships[0];
+    const activeMembership = selectedMembership;
 
     // DAO Chat (from selected DAO when available)
     const daoChat = activeMembership ? {
@@ -472,7 +574,7 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
     };
 
     return {
-      selectedDaoId: activeMembership?.daoId,
+      selectedDaoId: selectedMembership?.daoId,
       totalBalance,
       trustScore,
       governanceScore,
@@ -481,7 +583,7 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
       memberSince,
       daoCount: totalDAOCount,
       memberCount,
-      treasuryExposure: totalDAOTreasury,
+      treasuryExposure,
       currentUser,
       kycStatus,
       kycProgress,
@@ -491,6 +593,8 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
       marketRegime,
       pendingActionsCount,
       connectedExchanges,
+      hasRecentCexActivity,
+      cexBalanceUsd,
       riskLevel,
       recentTransactions: recentTxs.map(tx => {
         const status = (tx.status === 'pending' || tx.status === 'completed' || tx.status === 'confirmed' || tx.status === 'failed') ? tx.status : 'completed';
@@ -506,38 +610,43 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
         } as OkediDashboardData['recentTransactions'][number]);
       }),
       balances: balanceSources,
-      myDAOs: await Promise.all(allMemberships.map(async (m) => {
-        try {
-          const treasuryBalance = await TreasuryService.getBalance(m.dao.id);
-          return ({
-            id: m.dao.id,
-            name: m.dao.name,
-            description: m.dao.description || undefined,
-            role: (m.role as any) || 'member',
-            memberCount: m.dao.memberCount || 0,
-            treasuryBalance: parseFloat(treasuryBalance.total)
-          } as OkediDashboardData['myDAOs'][number]);
-        } catch (err) {
-          return ({
-            id: m.dao.id,
-            name: m.dao.name,
-            description: m.dao.description || undefined,
-            role: m.role || 'member',
-            memberCount: m.dao.memberCount || 0,
-            treasuryBalance: 0
-          } as OkediDashboardData['myDAOs'][number]);
-        }
-      })),
-      activeProposals: activeProposals.map((p: any) => ({
-        id: p.id,
-        title: p.title || '',
-        description: p.description,
-        votesRequired: p.quorumRequired || 10,
-        currentVotes: (p.yesVotes || 0) + (p.noVotes || 0) + (p.abstainVotes || 0),
-        status: p.status || 'active',
-        daysLeft: Math.max(0, Math.floor((new Date(p.voteEndTime).getTime() - Date.now()) / (1000 * 60 * 60 * 24))),
-        daoName: p.dao?.name
-      })),
+      myDAOs: allMemberships.map((m) => ({
+        id: m.dao.id,
+        name: m.dao.name,
+        description: m.dao.description || undefined,
+        role: (m.role as any) || 'member',
+        memberCount: m.dao.memberCount || 0
+      } as OkediDashboardData['myDAOs'][number])),
+      activeProposals: activeProposals.map((p: any) => {
+        const forVotes = Number(p.yesVotes ?? 0);
+        const againstVotes = Number(p.noVotes ?? 0);
+        const abstainVotes = Number(p.abstainVotes ?? 0);
+        const proposalType = ['general', 'budget', 'poll', 'emergency'].includes(p.proposalType)
+          ? p.proposalType
+          : 'general';
+
+        return {
+          id: p.id,
+          title: p.title || '',
+          description: p.description,
+          votesRequired: Number(p.quorumRequired ?? 0),
+          currentVotes: forVotes + againstVotes + abstainVotes,
+          currentVotesBreakdown: {
+            for: forVotes,
+            against: againstVotes,
+            abstain: abstainVotes,
+          },
+          status: p.status || 'active',
+          daysLeft: Math.max(0, Math.floor((new Date(p.voteEndTime).getTime() - Date.now()) / (1000 * 60 * 60 * 24))),
+          daoId: p.daoId,
+          daoName: p.dao?.name,
+          createdBy: p.proposerId || p.proposer || p.userId,
+          createdAt: p.createdAt ? new Date(p.createdAt).toISOString() : undefined,
+          votingStartsAt: p.voteStartTime ? new Date(p.voteStartTime).toISOString() : undefined,
+          votingEndsAt: p.voteEndTime ? new Date(p.voteEndTime).toISOString() : undefined,
+          type: proposalType,
+        };
+      }),
       activeEscrows,
       governanceStats,
       referralStats,
@@ -545,45 +654,11 @@ export async function getOkediDashboard(userId: string, selectedDaoId?: string):
       // tipOfTheDay intentionally omitted from API contract (UI may compute client-side)
     };
   } catch (error) {
+    if (error instanceof DaoScopeError) {
+      throw error;
+    }
     console.error('Error getting Okedi dashboard:', error);
-    return {
-      totalBalance: 0,
-      trustScore: 50,
-      governanceScore: 0,
-      votesCount: 0,
-      proposalsCreated: 0,
-      memberSince: 'Jan 2024',
-      daoCount: 0,
-      currentUser: { id: userId, name: 'Guest', walletAddress: undefined, votingPower: 0 },
-      kycStatus: 'not-started',
-      kycProgress: 0,
-      transferLimits: { daily: 1000, monthly: 3000, verifiedDaily: 0, verifiedMonthly: 0 },
-      cryptoCurrency: 'cUSD',
-      fiatCurrency: 'USD',
-      memberCount: 0,
-      treasuryExposure: 0,
-      marketRegime: 'neutral',
-      pendingActionsCount: 0,
-      connectedExchanges: 0,
-      riskLevel: 'low',
-      recentTransactions: [],
-      balances: [],
-      myDAOs: [],
-      activeProposals: [],
-      activeEscrows: [],
-      governanceStats: {
-        votesCast: 0,
-        proposalsVoted: 0,
-        governancePower: 0,
-        daoMemberCount: 0,
-        influenceRank: 0
-      },
-      referralStats: {
-        totalEarnings: 0,
-        activeReferrals: 0,
-        referralLink: ''
-      }
-    };
+    throw error;
   }
 }
 

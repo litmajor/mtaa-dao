@@ -75,7 +75,7 @@ export default function Referrals() {
   });
 
   const referralCode = referralStats?.referralCode || "MTAA-" + (user?.id?.substring(0, 6) || "123456").toUpperCase();
-  const referralLink = `https://mtaadao.com/join?ref=${referralCode}`;
+  const referralLink = `https://mtaadao.com/r/${referralCode}`;
 
   const stats = referralStats || {
     totalReferrals: 0,

@@ -4,13 +4,14 @@
  * Creates a wallet session for the duration of the user's login
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
-import { Lock, Unlock, LoaderCircle, Loader2 } from 'lucide-react';
+import { Lock, AlertCircle, Loader2 } from 'lucide-react';
+import { PinSlotTrack } from './PinSlotTrack';
+import PinResetFlow from './PinResetFlow';
 
 interface PINWalletUnlockProps {
   walletId: string;
@@ -20,38 +21,43 @@ interface PINWalletUnlockProps {
 
 export default function PINWalletUnlock({ walletId, onUnlocked, onError }: PINWalletUnlockProps) {
   const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [attempts, setAttempts] = useState(0);
-  const [locked, setLocked] = useState(false);
+  const [attemptsRemaining, setAttemptsRemaining] = useState(3);
+  const [cooldownRemaining, setCooldownRemaining] = useState(0);
+  const [error, setError] = useState('');
+  const [showResetFlow, setShowResetFlow] = useState(false);
   const { toast } = useToast();
 
-  const maxAttempts = 3;
+  useEffect(() => {
+    if (cooldownRemaining <= 0) return;
+    const id = window.setInterval(() => {
+      setCooldownRemaining((prev) => {
+        if (prev <= 1) {
+          setAttemptsRemaining(3);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [cooldownRemaining]);
 
-  const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value.replace(/\D/g, '').slice(0, 4);
-    setPin(value);
-  };
+  const isLocked = attemptsRemaining <= 0 || cooldownRemaining > 0;
 
   const unlockWallet = async () => {
-    if (pin.length !== 4) {
-      toast({
-        title: 'Invalid PIN',
-        description: 'PIN must be 4 digits',
-        variant: 'destructive',
-      });
+    if (pin.length < 4) {
+      setError('PIN must be 4–8 digits');
       return;
     }
 
-    if (locked) {
-      toast({
-        title: 'Account Locked',
-        description: `Too many failed attempts. Try again in 15 minutes.`,
-        variant: 'destructive',
-      });
+    if (isLocked) {
+      setError(`Too many failed attempts. Try again in ${cooldownRemaining || 60}s.`);
       return;
     }
 
     setLoading(true);
+    setError('');
     try {
       const response = await fetch('/api/v1/wallets/sessions/create', {
         method: 'POST',
@@ -71,122 +77,117 @@ export default function PINWalletUnlock({ walletId, onUnlocked, onError }: PINWa
           description: 'Wallet unlocked successfully',
         });
 
-        // Store session token in memory or localStorage
-        if (data.data.sessionToken) {
+        if (data.data?.sessionToken) {
           sessionStorage.setItem('walletSessionToken', data.data.sessionToken);
           sessionStorage.setItem('walletSessionExpires', data.data.expiresAt);
         }
 
         setPin('');
-        setAttempts(0);
-        onUnlocked?.(data.data.sessionToken);
+        setAttemptsRemaining(3);
+        onUnlocked?.(data.data?.sessionToken);
       } else {
-        const newAttempts = attempts + 1;
-        setAttempts(newAttempts);
+        const nextAttempts = Math.max(0, attemptsRemaining - 1);
+        setAttemptsRemaining(nextAttempts);
 
-        if (newAttempts >= maxAttempts) {
-          setLocked(true);
-          onError?.('Account locked due to too many failed attempts');
-          toast({
-            title: 'Account Locked',
-            description: 'Too many failed attempts. Try again in 15 minutes.',
-            variant: 'destructive',
-          });
+        if (nextAttempts <= 0) {
+          setCooldownRemaining(60);
+          const lockMsg = 'Too many failed attempts. Wait 60 seconds or reset your PIN.';
+          setError(lockMsg);
+          onError?.(lockMsg);
         } else {
-          const remaining = maxAttempts - newAttempts;
-          onError?.(data.error || 'Invalid PIN');
-          toast({
-            title: 'Invalid PIN',
-            description: `${remaining} attempt(s) remaining`,
-            variant: 'destructive',
-          });
+          const msg = data.error || `Invalid PIN. ${nextAttempts} attempt(s) remaining.`;
+          setError(msg);
+          onError?.(msg);
         }
         setPin('');
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to unlock wallet';
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to unlock wallet';
+      setError(message);
       onError?.(message);
-      toast({
-        title: 'Error',
-        description: message,
-        variant: 'destructive',
-      });
     } finally {
       setLoading(false);
     }
   };
 
-  if (locked) {
-    return (
-      <Card className="w-full max-w-sm mx-auto">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Lock className="h-5 w-5 text-red-500" />
-            Account Locked
-          </CardTitle>
-          <CardDescription>
-            Too many failed PIN attempts. Please try again in 15 minutes.
-          </CardDescription>
-        </CardHeader>
-      </Card>
-    );
-  }
-
   return (
-    <Card className="w-full max-w-sm mx-auto">
+    <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Unlock className="h-5 w-5 text-green-500" />
-          Unlock Wallet with PIN
+        <CardTitle className="flex items-center gap-2 text-foreground">
+          <Lock className="h-5 w-5 text-primary" aria-hidden="true" />
+          Unlock Wallet
         </CardTitle>
         <CardDescription>
-          Enter your 4-digit PIN to access your wallet
+          Enter your PIN to unlock your wallet for this session
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {attempts > 0 && (
-          <Alert variant="default">
+        <PinSlotTrack
+          pin={pin}
+          onPinChange={(val) => {
+            setPin(val);
+            if (error) setError('');
+          }}
+          showPin={showPin}
+          onToggleShowPin={() => setShowPin((s) => !s)}
+          disabled={loading || isLocked}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && pin.length >= 4 && !loading && !isLocked) {
+              void unlockWallet();
+            }
+          }}
+          inputId="pin-wallet-unlock-input"
+          helperText="Enter the 4–8 digit PIN you set up during wallet creation."
+        />
+
+        {error && (
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4" aria-hidden="true" />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {cooldownRemaining > 0 && (
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4" aria-hidden="true" />
             <AlertDescription>
-              {maxAttempts - attempts} attempt{maxAttempts - attempts !== 1 ? 's' : ''} remaining
+              Cooldown active: try again in {cooldownRemaining}s
             </AlertDescription>
           </Alert>
         )}
 
-        <div className="space-y-2">
-          <label htmlFor="pin" className="text-sm font-medium">
-            4-Digit PIN
-          </label>
-          <Input
-            id="pin"
-            type="password"
-            inputMode="numeric"
-            value={pin}
-            onChange={handlePinChange}
-            placeholder="••••"
-            maxLength={4}
-            className="text-center text-lg tracking-widest"
-            disabled={loading}
-          />
-          <p className="text-xs text-gray-500">
-            Enter the PIN you set up during wallet creation
-          </p>
-        </div>
-
         <Button
           onClick={unlockWallet}
-          disabled={pin.length !== 4 || loading}
+          disabled={pin.length < 4 || loading || isLocked}
           className="w-full"
           size="lg"
         >
-          {loading && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+          {loading && <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden="true" />}
           {loading ? 'Unlocking...' : 'Unlock Wallet'}
         </Button>
 
-        <Alert className="bg-blue-50 border-blue-200">
-          <AlertDescription className="text-blue-900 text-sm">
-            💡 Tip: Your wallet stays unlocked for 24 hours. You can use it without entering PIN again during this time.
-          </AlertDescription>
-        </Alert>
+        <div className="pt-2 border-t border-border flex items-center justify-between text-xs text-muted-foreground">
+          <span>Session stays unlocked for 24 hours.</span>
+          <button
+            type="button"
+            className="text-primary hover:underline font-medium"
+            onClick={() => setShowResetFlow(true)}
+          >
+            Forgot PIN?
+          </button>
+        </div>
+
+        <PinResetFlow
+          isOpen={showResetFlow}
+          onClose={() => setShowResetFlow(false)}
+          onSuccess={() => {
+            setShowResetFlow(false);
+            setAttemptsRemaining(3);
+            setCooldownRemaining(0);
+            setError('');
+          }}
+          walletId={walletId}
+        />
       </CardContent>
     </Card>
   );

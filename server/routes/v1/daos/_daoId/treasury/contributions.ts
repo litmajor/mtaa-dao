@@ -1,7 +1,7 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { and, count, desc, eq, sql } from 'drizzle-orm';
 import Decimal from 'decimal.js';
 import { db } from '../../../../../storage';
@@ -90,6 +90,14 @@ function validAmount(value: unknown): value is string | number {
   );
 }
 
+function contributionFingerprint(payload: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function validIdempotencyKey(value: string): boolean {
+  return /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+}
+
 function contributionResponse(row: any) {
   const metadata = (row.metadata || {}) as Record<string, unknown>;
   return {
@@ -126,7 +134,11 @@ router.post(
       const { daoId } = req.params;
       const userId = (req as any).user?.id as string | undefined;
       const { amount, memberId, description, purpose, cycle } = req.body || {};
+      const idempotencyKey = String(req.headers['idempotency-key'] || '').trim();
       if (!userId) return res.status(401).json({ error: 'Authentication required' });
+      if (!validIdempotencyKey(idempotencyKey)) {
+        return res.status(400).json({ error: 'A valid Idempotency-Key header is required' });
+      }
       if (!validAmount(amount) || !Number.isInteger(Number(amount))) {
         return res.status(400).json({ error: 'M-Pesa contributions must be a positive whole KES amount' });
       }
@@ -203,6 +215,58 @@ router.post(
         return res.status(400).json({ error: 'Contributor must have a verified phone number for M-Pesa' });
       }
 
+      const fingerprint = contributionFingerprint({
+        actorId: userId,
+        contributorId,
+        amount: String(amount),
+        currency: 'KES',
+        description: typeof description === 'string' ? description.trim().slice(0, 500) : 'M-Pesa contribution',
+        purpose: typeof purpose === 'string' ? purpose : null,
+        cycle: typeof cycle === 'string' ? cycle : null,
+      });
+      const [existing] = await db.select().from(daoContributions).where(and(
+        eq(daoContributions.daoId, daoId),
+        eq(daoContributions.contributorId, contributorId),
+        sql`lower(${daoContributions.metadata}->>'idempotencyKey') = lower(${idempotencyKey})`,
+      )).limit(1);
+      if (existing) {
+        const metadata = (existing.metadata || {}) as Record<string, unknown>;
+        if (metadata.idempotencyFingerprint !== fingerprint) {
+          return res.status(409).json({ error: 'Idempotency key was already used for a different contribution request' });
+        }
+        if (metadata.paymentStatus === 'failed' || existing.status === 'rejected') {
+          return res.status(409).json({
+            error: 'The M-Pesa request for this idempotency key failed; use a new key to start another attempt',
+            contributionId: existing.id,
+          });
+        }
+        try {
+          await logConsolidatedAuditEvent({
+            actorId: userId,
+            actionType: 'contribution_submitted',
+            targetType: 'contribution',
+            targetId: existing.id,
+            severity: 'medium',
+            metadata: { daoId, contributorId, amount: String(existing.amount), currency: 'KES', method: 'M-Pesa' },
+          }, { required: true, idempotencyKey: `${daoId}:${contributorId}:${idempotencyKey}:submitted` });
+        } catch {
+          return res.status(503).json({
+            error: 'M-Pesa contribution exists but audit persistence is unavailable',
+            contributionId: existing.id,
+            retrySafe: true,
+          });
+        }
+        return res.status(202).json({
+          success: true,
+          daoId,
+          contributionId: existing.id,
+          reference: metadata.paymentReference,
+          checkoutRequestId: metadata.checkoutRequestId,
+          status: metadata.paymentStatus === 'confirmed' ? 'payment_confirmed' : 'awaiting_payment',
+          idempotent: true,
+        });
+      }
+
       let [type] = await db
         .select()
         .from(daoContributionTypes)
@@ -242,6 +306,8 @@ router.post(
           ...(typeof purpose === 'string' ? { purpose } : {}),
           ...(typeof cycle === 'string' ? { cycle } : {}),
           recordedBy: userId,
+          idempotencyKey,
+          idempotencyFingerprint: fingerprint,
         },
       }).returning();
       contributionId = contribution.id;
@@ -313,14 +379,25 @@ router.post(
         }).where(eq(daoContributions.id, contribution.id));
       });
 
-      await logConsolidatedAuditEvent({
-        actorId: userId,
-        actionType: 'contribution_submitted',
-        targetType: 'contribution',
-        targetId: contribution.id,
-        severity: 'medium',
-        metadata: { daoId, contributorId, amount: String(amount), currency: 'KES', method: 'M-Pesa' },
-      });
+      try {
+        await logConsolidatedAuditEvent({
+          actorId: userId,
+          actionType: 'contribution_submitted',
+          targetType: 'contribution',
+          targetId: contribution.id,
+          severity: 'medium',
+          metadata: { daoId, contributorId, amount: String(amount), currency: 'KES', method: 'M-Pesa' },
+        }, { required: true, idempotencyKey: `${daoId}:${contributorId}:${idempotencyKey}:submitted` });
+      } catch {
+        return res.status(503).json({
+          error: 'M-Pesa payment was initiated but audit persistence failed',
+          daoId,
+          contributionId: contribution.id,
+          reference: payment.reference,
+          checkoutRequestId: payment.transactionId,
+          retrySafe: true,
+        });
+      }
 
       return res.status(202).json({
         success: true,
@@ -333,6 +410,11 @@ router.post(
       });
     } catch (error) {
       console.error('[Treasury contributions] Failed to initiate M-Pesa contribution:', error);
+      const databaseError = error as { code?: string; constraint?: string } | null;
+      if (databaseError?.code === '23505' &&
+          databaseError.constraint === 'dao_contributions_idempotency_key_unique') {
+        return res.status(409).json({ error: 'This idempotency key has already been used for a contribution' });
+      }
       if (contributionId && !paymentInitiated) {
         await db.update(daoContributions).set({
           status: 'rejected',
@@ -430,8 +512,14 @@ router.get(
       const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit ?? '50'), 10) || 50, 1), 100);
       const offset = Math.max(Number.parseInt(String(req.query.offset ?? '0'), 10) || 0, 0);
       const status = req.query.status ? String(req.query.status) : undefined;
+      const member = req.query.member ? String(req.query.member) : undefined;
+      const userId = (req as any).user?.id as string | undefined;
       const conditions = [eq(daoContributions.daoId, daoId)];
       if (status) conditions.push(eq(daoContributions.status, status));
+      if (member === 'me') {
+        if (!userId) return res.status(401).json({ error: 'Authentication required' });
+        conditions.push(eq(daoContributions.contributorId, userId));
+      }
       const rows = await db
         .select({
           id: daoContributions.id,
@@ -466,11 +554,27 @@ router.get(
         .from(daoContributions)
         .where(and(...conditions));
 
+      const summaryRows = await db
+        .select({
+          currency: daoContributions.currency,
+          status: daoContributions.status,
+          amount: sql<string>`coalesce(sum(${daoContributions.amount}), 0)::text`,
+        })
+        .from(daoContributions)
+        .where(and(...conditions))
+        .groupBy(daoContributions.currency, daoContributions.status);
+
       return res.json({
         success: true,
         daoId,
         contributions: rows.map(contributionResponse),
         pagination: { limit, offset, total: count?.total ?? 0 },
+        summaryScopedTo: member === 'me' ? 'authenticated_member' : 'full_dao_ledger',
+        summary: summaryRows.map((row) => ({
+          currency: row.currency || 'UNKNOWN',
+          status: row.status || 'unknown',
+          amount: row.amount,
+        })),
       });
     } catch (error) {
       console.error('[Treasury contributions] Failed to list contributions:', error);
@@ -549,7 +653,11 @@ router.post(
         contributorName,
         contributorPhone,
       } = req.body || {};
+      const idempotencyKey = String(req.headers['idempotency-key'] || '').trim();
       if (!userId) return res.status(401).json({ error: 'Authentication required' });
+      if (!validIdempotencyKey(idempotencyKey)) {
+        return res.status(400).json({ error: 'A valid Idempotency-Key header is required' });
+      }
       if (!validAmount(amount)) return res.status(400).json({ error: 'Amount must be positive and have at most two decimals' });
       if (typeof currency !== 'string' || !/^[A-Z]{3,8}$/.test(currency)) {
         return res.status(400).json({ error: 'Currency must be a valid uppercase currency code' });
@@ -563,7 +671,6 @@ router.post(
       if (contributorPhone !== undefined && (typeof contributorPhone !== 'string' || contributorPhone.length > 32)) {
         return res.status(400).json({ error: 'Contributor phone must be 32 characters or fewer' });
       }
-
       const [dao] = await db.select().from(daos).where(eq(daos.id, daoId)).limit(1);
       if (!dao) return res.status(404).json({ error: 'DAO not found' });
       if (dao.durationModel === 'rotation' && currency !== 'KES') {
@@ -598,6 +705,54 @@ router.post(
         .limit(1);
       if (!contributorMembership || contributorMembership.status !== 'approved' || contributorMembership.isBanned) {
         return res.status(400).json({ error: 'Contributor must have approved, active membership in this DAO' });
+      }
+
+      const fingerprint = contributionFingerprint({
+        actorId: userId,
+        contributorId,
+        amount: String(amount),
+        currency,
+        typeId: typeId ? String(typeId) : null,
+        description: typeof description === 'string' ? description.trim() : null,
+        method: typeof method === 'string' ? method : null,
+        mpesaCode: typeof mpesaCode === 'string' ? mpesaCode.trim().toUpperCase() : null,
+        purpose: typeof purpose === 'string' ? purpose : null,
+        cycle: typeof cycle === 'string' ? cycle : null,
+        contributorName: typeof contributorName === 'string' ? contributorName.trim() : null,
+        contributorPhone: typeof contributorPhone === 'string' ? contributorPhone.trim() : null,
+      });
+      const [existing] = await db.select().from(daoContributions).where(and(
+        eq(daoContributions.daoId, daoId),
+        eq(daoContributions.contributorId, contributorId),
+        sql`lower(${daoContributions.metadata}->>'idempotencyKey') = lower(${idempotencyKey})`,
+      )).limit(1);
+      if (existing) {
+        const metadata = (existing.metadata || {}) as Record<string, unknown>;
+        if (metadata.idempotencyFingerprint !== fingerprint) {
+          return res.status(409).json({ error: 'Idempotency key was already used for a different contribution request' });
+        }
+        try {
+          await logConsolidatedAuditEvent({
+            actorId: userId,
+            actionType: 'contribution_submitted',
+            targetType: 'contribution',
+            targetId: existing.id,
+            severity: 'medium',
+            metadata: { daoId, contributorId: existing.contributorId, amount: String(existing.amount), currency: existing.currency },
+          }, { required: true, idempotencyKey: `${daoId}:${contributorId}:${idempotencyKey}:submitted` });
+        } catch {
+          return res.status(503).json({
+            error: 'Contribution record exists but audit persistence is unavailable',
+            contributionId: existing.id,
+            retrySafe: true,
+          });
+        }
+        return res.status(201).json({
+          success: true,
+          daoId,
+          contribution: contributionResponse(existing),
+          idempotent: true,
+        });
       }
 
       let [type] = typeId
@@ -647,18 +802,28 @@ router.post(
           ...(typeof cycle === 'string' ? { cycle } : {}),
           ...(typeof contributorName === 'string' ? { contributorName: contributorName.trim() } : {}),
           ...(typeof contributorPhone === 'string' ? { contributorPhone: contributorPhone.trim() } : {}),
+          idempotencyKey,
+          idempotencyFingerprint: fingerprint,
           recordedBy: userId,
         },
       }).returning();
 
-      await logConsolidatedAuditEvent({
-        actorId: userId,
-        actionType: 'contribution_submitted',
-        targetType: 'contribution',
-        targetId: contribution.id,
-        severity: 'medium',
-        metadata: { daoId, contributorId, amount: String(amount), currency },
-      });
+      try {
+        await logConsolidatedAuditEvent({
+          actorId: userId,
+          actionType: 'contribution_submitted',
+          targetType: 'contribution',
+          targetId: contribution.id,
+          severity: 'medium',
+          metadata: { daoId, contributorId, amount: String(amount), currency },
+        }, { required: true, idempotencyKey: `${daoId}:${contributorId}:${idempotencyKey}:submitted` });
+      } catch {
+        return res.status(503).json({
+          error: 'Contribution was recorded but audit persistence failed',
+          contributionId: contribution.id,
+          retrySafe: true,
+        });
+      }
       return res.status(201).json({ success: true, daoId, contribution: contributionResponse(contribution) });
     } catch (error) {
       console.error('[Treasury contributions] Failed to submit contribution:', error);
@@ -666,6 +831,10 @@ router.post(
       if (databaseError?.code === '23505' &&
           databaseError.constraint === 'dao_contributions_mpesa_reference_unique') {
         return res.status(409).json({ error: 'This M-Pesa reference has already been recorded for this DAO' });
+      }
+      if (databaseError?.code === '23505' &&
+          databaseError.constraint === 'dao_contributions_idempotency_key_unique') {
+        return res.status(409).json({ error: 'This idempotency key has already been used for a contribution' });
       }
       return res.status(500).json({ error: 'Failed to submit contribution' });
     }
@@ -704,7 +873,91 @@ router.get(
         .where(and(eq(daoContributions.daoId, req.params.daoId), eq(daoContributions.id, req.params.contributionId)))
         .limit(1);
       if (!row) return res.status(404).json({ error: 'Contribution not found' });
-      return res.json({ success: true, daoId: req.params.daoId, contribution: contributionResponse(row) });
+      const userId = (req as any).user?.id as string | undefined;
+      if (!userId) return res.status(401).json({ error: 'Authentication required' });
+      if (row.contributorId !== userId) {
+        const [membership] = await db
+          .select({ role: daoMemberships.role })
+          .from(daoMemberships)
+          .where(and(
+            eq(daoMemberships.daoId, req.params.daoId),
+            eq(daoMemberships.userId, userId),
+            eq(daoMemberships.status, 'approved'),
+            eq(daoMemberships.isBanned, false),
+          ))
+          .limit(1);
+        if (!membership || !adminRoles.has((membership.role || '').toLowerCase())) {
+          return res.status(403).json({ error: 'This contribution record is private to its member and DAO administrators' });
+        }
+      }
+
+      const [treasuryCredit] = await db
+        .select({
+          id: walletTransactions.id,
+          stableInflowEventId: walletTransactions.stableInflowEventId,
+          amount: walletTransactions.amount,
+          currency: walletTransactions.currency,
+          status: walletTransactions.status,
+          createdAt: walletTransactions.createdAt,
+          metadata: walletTransactions.metadata,
+        })
+        .from(walletTransactions)
+        .where(sql`${walletTransactions.metadata}->>'contributionId' = ${row.id}`)
+        .limit(1);
+
+      const metadata = (row.metadata || {}) as Record<string, unknown>;
+      const evidence = metadata.conversionEvidence as Record<string, unknown> | undefined;
+      const inflowEventId = treasuryCredit?.stableInflowEventId || evidence?.stableInflowEventId;
+      let inflow: {
+        id: string;
+        status: string | null;
+        confirmationState: string | null;
+        txHash: string | null;
+        tokenSymbol: string | null;
+      } | undefined;
+      if (typeof inflowEventId === 'string') {
+        const [matchedInflow] = await db
+          .select({
+            id: stableInflowEvents.id,
+            status: stableInflowEvents.status,
+            confirmationState: stableInflowEvents.confirmationState,
+            txHash: stableInflowEvents.txHash,
+            tokenSymbol: stableInflowEvents.tokenSymbol,
+          })
+          .from(stableInflowEvents)
+          .where(eq(stableInflowEvents.id, inflowEventId))
+          .limit(1);
+        if (matchedInflow) inflow = matchedInflow;
+      }
+
+      const reconciliationStatus = treasuryCredit
+        ? 'treasury_reconciled'
+        : metadata.settlementStatus === 'settled' || evidence
+          ? 'reconciliation_evidence_incomplete'
+          : row.status === 'approved' || row.status === 'completed'
+            ? 'awaiting_treasury_reconciliation'
+            : 'not_applicable';
+
+      return res.json({
+        success: true,
+        daoId: req.params.daoId,
+        contribution: {
+          ...contributionResponse(row),
+          reconciliation: {
+            status: reconciliationStatus,
+            walletTransactionId: treasuryCredit?.id,
+            walletTransactionAmount: treasuryCredit?.amount,
+            walletTransactionCurrency: treasuryCredit?.currency,
+            walletTransactionStatus: treasuryCredit?.status,
+            inflowEventId: inflow?.id,
+            inflowStatus: inflow?.status,
+            inflowConfirmationState: inflow?.confirmationState,
+            inflowTxHash: inflow?.txHash,
+            inflowTokenSymbol: inflow?.tokenSymbol,
+            evidence: evidence || null,
+          },
+        },
+      });
     } catch (error) {
       console.error('[Treasury contributions] Failed to get contribution:', error);
       return res.status(500).json({ error: 'Failed to get contribution' });
@@ -782,8 +1035,24 @@ router.post(
           .for('update')
           .limit(1);
         if (!contribution) return { error: 'not_found' as const };
-        if (contribution.status !== 'pending') return { error: 'not_pending' as const };
         const metadata = (contribution.metadata || {}) as Record<string, unknown>;
+        const [priorApproval] = await tx.select().from(daoContributionApprovals)
+          .where(and(
+            eq(daoContributionApprovals.contributionId, contributionId),
+            eq(daoContributionApprovals.approverId, userId)
+          ))
+          .limit(1);
+        if (priorApproval) {
+          if (priorApproval.approved !== approved) return { error: 'already_reviewed' as const };
+          return {
+            status: contribution.status,
+            approvalsCount: contribution.approvalsCount || 0,
+            requiredApprovals: contribution.requiredApprovals,
+            alreadyReviewed: true,
+            approvedAt: priorApproval.approvedAt,
+          };
+        }
+        if (contribution.status !== 'pending') return { error: 'not_pending' as const };
         if (contribution.currency?.toUpperCase() === 'KES' &&
             metadata.method === 'M-Pesa' &&
             (metadata.paymentStatus !== 'confirmed' ||
@@ -796,14 +1065,6 @@ router.post(
         if (contribution.currency?.toUpperCase() === 'KES' && metadata.recordedBy === userId) {
           return { error: 'recorder_approval' as const };
         }
-
-        const [priorApproval] = await tx.select().from(daoContributionApprovals)
-          .where(and(
-            eq(daoContributionApprovals.contributionId, contributionId),
-            eq(daoContributionApprovals.approverId, userId)
-          ))
-          .limit(1);
-        if (priorApproval) return { error: 'already_reviewed' as const };
 
         await tx.insert(daoContributionApprovals).values({
           daoId,
@@ -846,7 +1107,14 @@ router.post(
         )).returning({ id: daoContributions.id });
         if (!updatedContribution) return { error: 'not_pending' as const };
 
-        return { status: newStatus, approvalsCount: approvedCount, requiredApprovals: needed };
+        return {
+          status: newStatus,
+          approvalsCount: approvedCount,
+          requiredApprovals: needed,
+          contributorId: contribution.contributorId,
+          amount: contribution.amount,
+          currency: contribution.currency,
+        };
       });
 
       if ('error' in result) {
@@ -858,15 +1126,68 @@ router.post(
         return res.status(409).json({ error: 'Contribution is no longer pending' });
       }
 
-      await logConsolidatedAuditEvent({
-        actorId: userId,
-        actionType: 'contribution_approved',
-        targetType: 'contribution',
-        targetId: contributionId,
-        severity: 'critical',
-        metadata: { daoId, approved, comment, ...result },
+      try {
+        await logConsolidatedAuditEvent({
+          actorId: userId,
+          actionType: 'contribution_approved',
+          targetType: 'contribution',
+          targetId: contributionId,
+          severity: 'critical',
+          metadata: { daoId, approved, comment, ...result },
+        }, {
+          required: true,
+          idempotencyKey: `${daoId}:${contributionId}:${userId}:approval:${approved}`,
+        });
+      } catch {
+        return res.status(503).json({
+          error: 'Contribution approval was recorded but audit persistence failed',
+          contributionId,
+          retrySafe: true,
+        });
+      }
+
+      if (result.status === 'approved' && 'contributorId' in result && result.contributorId) {
+        const contributorId = result.contributorId;
+        const numericAmount = Number(result.amount) || 0;
+        Promise.allSettled([
+          import('../../../../../reputationService').then(({ ReputationService }) =>
+            ReputationService.awardContributionPoints(contributorId, numericAmount, daoId)
+          ),
+          import('../../../../../services/activity-service').then(({ ActivityService, ActivityType }) =>
+            ActivityService.awardPoints(
+              contributorId,
+              daoId,
+              ActivityType.TASK,
+              `Approved contribution of ${result.amount} ${result.currency || 'KES'}`,
+              undefined,
+              { contributionId, amount: result.amount, currency: result.currency }
+            )
+          ),
+          db.execute(sql`
+            UPDATE referrals
+            SET "isActive" = true
+            WHERE "referredUserId" = ${contributorId} AND "isActive" = false
+          `),
+        ]).then((results) => {
+          for (const r of results) {
+            if (r.status === 'rejected') {
+              console.error('[Treasury contributions] Non-blocking reputation/referral award failed:', r.reason);
+            }
+          }
+        });
+      }
+
+      return res.json({
+        success: true,
+        daoId,
+        contributionId,
+        approval: {
+          ...result,
+          approvedAt: new Date().toISOString(),
+          approvedBy: userId,
+          comment,
+        },
       });
-      return res.json({ success: true, daoId, contributionId, approval: { ...result, approvedAt: new Date().toISOString(), approvedBy: userId, comment } });
     } catch (error) {
       console.error('[Treasury contributions] Failed to approve contribution:', error);
       const databaseError = error as { code?: string; constraint?: string } | null;
@@ -904,7 +1225,12 @@ router.post(
         if (contribution.status === 'completed') {
           const priorEvidence = contributionMetadata.conversionEvidence as Record<string, unknown> | undefined;
           if (priorEvidence?.stableInflowEventId === stableInflowEventId) {
-            return { status: 'completed' as const, alreadySettled: true };
+            return {
+              status: 'completed' as const,
+              alreadySettled: true,
+              walletTransactionId: contributionMetadata.treasuryCreditTransactionId,
+              conversionEvidence: priorEvidence,
+            };
           }
           return { error: 'already_settled' as const };
         }
@@ -984,7 +1310,12 @@ router.post(
         if (existingCredit.length) {
           const existingMetadata = (existingCredit[0].metadata || {}) as Record<string, unknown>;
           return existingMetadata.contributionId === contributionId
-            ? { status: 'completed' as const, alreadySettled: true }
+            ? {
+              status: 'completed' as const,
+              alreadySettled: true,
+              walletTransactionId: existingCredit[0].id,
+              conversionEvidence: existingMetadata.conversionEvidence,
+            }
             : { error: 'inflow_already_linked' as const };
         }
 
@@ -1088,7 +1419,7 @@ router.post(
         return res.status(409).json({ error: 'Contribution is already settled with different evidence' });
       }
 
-      if (!settlement.alreadySettled) {
+      try {
         await logConsolidatedAuditEvent({
           actorId: userId,
           actionType: 'contribution_settled',
@@ -1096,6 +1427,12 @@ router.post(
           targetId: contributionId,
           severity: 'critical',
           metadata: { daoId, ...settlement },
+        }, { required: true, idempotencyKey: `${daoId}:${contributionId}:settled` });
+      } catch {
+        return res.status(503).json({
+          error: 'Contribution settlement was recorded but audit persistence failed',
+          contributionId,
+          retrySafe: true,
         });
       }
       return res.json({ success: true, daoId, contributionId, settlement });

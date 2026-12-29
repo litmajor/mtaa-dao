@@ -136,6 +136,7 @@ import { initTreasuryMonitoring, stopTreasuryMonitoring } from './services/treas
 import { startRotationEventListener } from './services/rotation_listener';
 import { startAchievementListener } from './services/achievement_listener';
 import { startRewardsBatchWorker } from './services/rewards_batch_worker';
+import { startPayoutWorker } from './workers/payout-worker';
 import { watchlistAlertEvaluator } from './services/watchlistAlertEvaluator';
 import { paymentRecoveryWorkflowService } from './services/paymentRecoveryWorkflowService';
 import { schemaValidator } from './utils/schemaValidator';
@@ -930,6 +931,18 @@ process.on('uncaughtException', (error) => {
       logger.info('[STARTUP] ✅ Rewards batch worker started');
     } catch (err) {
       logger.warn('[STARTUP] Rewards batch worker failed to start:', metaFromUnknown(err));
+    }
+
+    try {
+      const mtaaAddr = process.env.MTAA_CONTRACT_ADDR || process.env.MTAA_TOKEN_ADDR;
+      if (process.env.RPC_URL && process.env.PRIVATE_KEY && mtaaAddr) {
+        startPayoutWorker();
+        logger.info('[STARTUP] ✅ Referral payout worker started');
+      } else {
+        logger.info('[STARTUP] Referral payout worker skipped (RPC_URL, PRIVATE_KEY, or MTAA_CONTRACT_ADDR not configured)');
+      }
+    } catch (err) {
+      logger.warn('[STARTUP] Referral payout worker failed to start:', metaFromUnknown(err));
     }
 
     try {

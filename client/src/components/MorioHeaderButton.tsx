@@ -35,11 +35,12 @@ export default function MorioHeaderButton({ context = 'dashboard' }: MorioHeader
         variant="ghost"
         size="sm"
         onClick={() => setIsOpen(true)}
-        className="gap-2 text-sm font-medium hover:bg-blue-50 dark:hover:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+        aria-label="Ask Morio for help"
+        className="gap-1 px-2 text-muted-foreground hover:bg-muted hover:text-foreground 2xl:gap-2 2xl:px-3"
         title="Ask Morio for help"
       >
-        <MessageCircle className="w-4 h-4" />
-        <span className="hidden sm:inline">Ask Morio</span>
+        <MessageCircle className="w-4 h-4" aria-hidden="true" />
+        <span className="hidden 2xl:inline">Ask Morio</span>
       </Button>
 
       {/* Quick Help Modal */}

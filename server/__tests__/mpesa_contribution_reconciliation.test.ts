@@ -132,6 +132,36 @@ describe('reconcileMpesaCallback DAO contributions', () => {
     expect(updates).toHaveLength(0);
   });
 
+  it('returns an already-completed contribution callback without applying updates again', async () => {
+    const completedPayment = {
+      ...payment,
+      status: 'completed',
+    };
+    const { tx, updates } = createTransaction(completedPayment, contribution);
+    vi.mocked(db.transaction).mockImplementation(async (callback: any) => callback(tx));
+
+    const result = await reconcileMpesaCallback({
+      CheckoutRequestID: 'checkout-1',
+      ResultCode: 0,
+      ResultDesc: 'Success',
+      CallbackMetadata: {
+        Item: [
+          { Name: 'Amount', Value: 1200 },
+          { Name: 'MpesaReceiptNumber', Value: 'QWE123ABC' },
+          { Name: 'PhoneNumber', Value: 254712345678 },
+        ],
+      },
+    }, 'trusted-callback-token');
+
+    expect(result).toMatchObject({
+      reference: 'MPE-123',
+      status: 'completed',
+      contributionConfirmed: true,
+      alreadyCompleted: true,
+    });
+    expect(updates).toHaveLength(0);
+  });
+
   it('requires the per-payment token for non-contribution STK callbacks too', async () => {
     const walletPayment = {
       ...payment,

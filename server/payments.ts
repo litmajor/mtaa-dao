@@ -217,6 +217,14 @@ export async function reconcileMpesaCallback(callbackData: Record<string, any>, 
         !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expectedToken))) {
       throw new Error('Invalid M-Pesa callback authorization token');
     }
+    if (record.status === 'completed' && isSuccess) {
+      if (typeof receiptItem?.Value === 'string' &&
+          typeof metadata.mpesaReceipt === 'string' &&
+          String(receiptItem.Value).trim() !== String(metadata.mpesaReceipt).trim()) {
+        throw new Error('M-Pesa callback receipt conflicts with the completed payment');
+      }
+      return { record, isContribution, isSuccess: true, settlementStatus };
+    }
     if (record.status === 'completed' && !isSuccess) {
       return { record, isContribution, isSuccess: true };
     }

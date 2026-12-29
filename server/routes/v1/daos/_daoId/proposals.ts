@@ -21,6 +21,7 @@
  */
 
 import { assertNotRestricted, StandingError } from '../../../../services/memberStandingService';
+import { ProposalVoteError, recordProposalVote } from '../../../../services/proposalVotingIntegrity';
 import express from 'express';
 import type { Request, Response, Router } from 'express';
 import { db } from '../../../../storage';
@@ -33,6 +34,7 @@ import {
   proposalComments, 
   commentLikes,
   proposalExecutionQueue,
+  daos,
   users
 } from '../../../../../shared/schema';
 import { eq, and, desc, sql, inArray } from 'drizzle-orm';
@@ -141,7 +143,7 @@ router.post('/', proposalCreationLimiter, async (req: Request, res: Response) =>
       throw e;
     }
 
-    const {
+    let {
       title,
       description,
       proposalType = 'general',
@@ -159,6 +161,42 @@ router.post('/', proposalCreationLimiter, async (req: Request, res: Response) =>
       return res.status(400).json({
         error: 'Missing required fields: title, description, voteEndTime'
       });
+    }
+
+    if (String(proposalType).toLowerCase() === 'disbursement') {
+      const disbursement = executionData && typeof executionData === 'object'
+        ? executionData as Record<string, unknown>
+        : null;
+      const amount = Number(disbursement?.amount);
+      const currency = typeof disbursement?.currency === 'string'
+        ? disbursement.currency.trim().toUpperCase()
+        : '';
+      const recipient = typeof disbursement?.recipient === 'string'
+        ? disbursement.recipient.trim()
+        : '';
+      if (!disbursement ||
+          !Number.isSafeInteger(amount * 100) ||
+          amount <= 0 ||
+          !/^[A-Z]{3,8}$/.test(currency) ||
+          !recipient ||
+          recipient.length > 500) {
+        return res.status(400).json({
+          error: 'Disbursement proposals require a positive amount, 3-8 character currency, and recipient',
+        });
+      }
+      executionData = {
+        kind: 'disbursement',
+        recipients: recipient,
+        amount,
+        currency,
+        description: typeof disbursement.description === 'string'
+          ? disbursement.description.trim().slice(0, 1000)
+          : description,
+        disbursementType: 'single_recipient',
+        ...(typeof disbursement.requestedExecutionDate === 'string'
+          ? { requestedExecutionDate: disbursement.requestedExecutionDate }
+          : {}),
+      };
     }
 
     // Verify user is DAO member with proposal creation permission
@@ -434,46 +472,42 @@ router.post('/:proposalId/vote', proposalVoteLimiter, async (req: Request, res: 
       return res.status(400).json({ error: 'Invalid vote option (yes/no/abstain)' });
     }
 
-    // Check if already voted
-    const existing = await db.select().from(votes)
-      .where(
-        and(
-          eq(votes.proposalId, proposalId),
-          eq(votes.userId, userId)
-        )
-      )
-      .limit(1);
-
-    if (existing.length > 0) {
-      return res.status(400).json({ error: 'Already voted on this proposal' });
-    }
-
-    // Get proposal for validation
-    const proposalData = await db.select().from(proposals)
-      .where(eq(proposals.id, proposalId))
-      .limit(1);
-
-    if (!proposalData.length || proposalData[0].daoId !== daoId) {
-      return res.status(404).json({ error: 'Proposal not found' });
-    }
-
-    // Record vote
-    await db.insert(votes).values({
+    await recordProposalVote({
       proposalId,
-      userId: isAnonymous ? 'guest' : userId,
       daoId,
+      userId,
       voteType: vote,
-      votingPower: '1',
+      isAnonymous,
     });
 
-    // Update vote counts
-    const updateField = vote === 'yes' ? 'yesVotes' : vote === 'no' ? 'noVotes' : 'abstainVotes';
-    await db.update(proposals)
-      .set({ [updateField]: sql`${proposals[updateField] as any} + 1` })
-      .where(eq(proposals.id, proposalId));
+    if (!isAnonymous) {
+      Promise.allSettled([
+        import('../../../../reputationService').then(({ ReputationService }) =>
+          ReputationService.onVote(userId, proposalId, daoId)
+        ),
+        import('../../../../services/activity-award-helper').then(({ awardActivityDirect, ActivityAwardType }) =>
+          awardActivityDirect({
+            userId,
+            daoId,
+            type: ActivityAwardType.VOTE,
+            description: `Voted ${vote} on proposal ${proposalId}`,
+            metadata: { proposalId, vote },
+          })
+        ),
+      ]).then((results) => {
+        for (const r of results) {
+          if (r.status === 'rejected') {
+            logger.error('Non-blocking vote reputation/activity award failed:', r.reason);
+          }
+        }
+      });
+    }
 
     res.json({ success: true, vote, isAnonymous, pointsAwarded: !isAnonymous ? 5 : 0 });
   } catch (error: any) {
+    if (error instanceof ProposalVoteError) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
     logger.error(`Error voting on proposal ${req.params.proposalId}:`, error);
     res.status(500).json({ error: 'Failed to submit vote' });
   }
@@ -960,7 +994,7 @@ router.post('/:proposalId/execute', async (req: Request, res: Response) => {
     }
     
     // Load persisted execution state so retries cannot re-run completed or claimed work.
-    const execution = await db.select()
+    let execution = await db.select()
       .from(proposalExecutionQueue)
       .where(and(
         eq(proposalExecutionQueue.proposalId, proposalId),
@@ -969,10 +1003,50 @@ router.post('/:proposalId/execute', async (req: Request, res: Response) => {
       .limit(2);
     
     if (!execution.length) {
-      return res.status(404).json({
-        success: false,
-        message: 'No pending execution found for this proposal'
-      });
+      const [proposal] = await db.select()
+        .from(proposals)
+        .where(and(eq(proposals.id, proposalId), eq(proposals.daoId, daoId)))
+        .limit(1);
+      if (!proposal) return res.status(404).json({ success: false, message: 'Proposal not found' });
+      if (proposal.status !== 'passed') {
+        return res.status(409).json({
+          success: false,
+          message: 'Proposal must be passed before a disbursement execution can be queued',
+          code: 'PROPOSAL_NOT_PASSED',
+        });
+      }
+      if (proposal.proposalType !== 'disbursement' && (proposal.executionData as any)?.kind !== 'disbursement') {
+        return res.status(404).json({ success: false, message: 'No pending execution found for this proposal' });
+      }
+
+      const [dao] = await db.select({ executionDelay: daos.executionDelay })
+        .from(daos)
+        .where(eq(daos.id, daoId))
+        .limit(1);
+      const delayHours = Math.max(1, Number(dao?.executionDelay || 24));
+      const [queued] = await db.insert(proposalExecutionQueue).values({
+        proposalId,
+        daoId,
+        scheduledFor: new Date(Date.now() + delayHours * 60 * 60 * 1000),
+        executionType: 'disbursement',
+        executionData: proposal.executionData || {},
+        status: 'pending',
+      }).onConflictDoNothing().returning();
+
+      if (!queued) {
+        execution = await db.select()
+          .from(proposalExecutionQueue)
+          .where(and(
+            eq(proposalExecutionQueue.proposalId, proposalId),
+            eq(proposalExecutionQueue.daoId, daoId),
+          ))
+          .limit(2);
+      } else {
+        execution = [queued];
+      }
+      if (!execution.length) {
+        return res.status(409).json({ success: false, message: 'Disbursement execution could not be queued' });
+      }
     }
     if (execution.length > 1) {
       return res.status(409).json({

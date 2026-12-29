@@ -19,6 +19,8 @@ import {
   countDistinct,
   sum,
   count,
+  isNotNull,
+  inArray,
 } from 'drizzle-orm';
 
 /**
@@ -478,7 +480,7 @@ export class GovernanceLeaderboardService {
       const [countResult] = await db
         .select({ count: countDistinct(votes.userId) })
         .from(votes)
-        .where(eq(votes.daoId, daoId));
+        .where(and(eq(votes.daoId, daoId), isNotNull(votes.userId)));
 
       const totalParticipants = countResult?.count || 0;
 
@@ -491,14 +493,17 @@ export class GovernanceLeaderboardService {
           lastVoteAt: sql`MAX(${votes.createdAt})`.as('last_vote_at'),
         })
         .from(votes)
-        .where(eq(votes.daoId, daoId))
+        .where(and(eq(votes.daoId, daoId), isNotNull(votes.userId)))
         .groupBy(votes.userId)
         .orderBy(desc(count()))
         .limit(limit)
         .offset(offset);
 
       // Fetch user details
-      const userIds = leaderboard.map(l => l.userId).filter(Boolean);
+      const voterEntries = leaderboard.filter(
+        (entry): entry is typeof entry & { userId: string } => typeof entry.userId === 'string',
+      );
+      const userIds = voterEntries.map((entry) => entry.userId);
       const userDetails = await db
         .select({
           id: users.id,
@@ -506,12 +511,12 @@ export class GovernanceLeaderboardService {
           email: users.email,
         })
         .from(users)
-        .where(sql`${users.id} IN (${sql.join(userIds)})`);
+        .where(inArray(users.id, userIds));
 
       const userMap = new Map(userDetails.map(u => [u.id, u]));
 
       // Combine and rank
-      const rankedLeaderboard = leaderboard.map((entry, index) => {
+      const rankedLeaderboard = voterEntries.map((entry, index) => {
         const user = userMap.get(entry.userId);
 
         return {

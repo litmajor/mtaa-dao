@@ -1,14 +1,14 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { BreadcrumbNav, BreadcrumbItem } from './breadcrumb-nav';
+import { BreadcrumbNav, type BreadcrumbItem } from './breadcrumb-nav';
 
 describe('BreadcrumbNav', () => {
   const mockBreadcrumbs: BreadcrumbItem[] = [
     { label: 'Home', path: '/' },
     { label: 'Products', path: '/products' },
     { label: 'Electronics', path: '/products/electronics' },
-    { label: 'Laptop', isActive: true },
+    { label: 'Laptop' },
   ];
 
   it('renders breadcrumb items', () => {
@@ -81,7 +81,7 @@ describe('BreadcrumbNav', () => {
       { label: 'Level 3', path: '/3' },
       { label: 'Level 4', path: '/4' },
       { label: 'Level 5', path: '/5' },
-      { label: 'Current', isActive: true },
+      { label: 'Current' },
     ];
     
     render(
@@ -97,7 +97,7 @@ describe('BreadcrumbNav', () => {
       { label: 'Level 1', path: '/1' },
       { label: 'Level 2', path: '/2' },
       { label: 'Level 3', path: '/3' },
-      { label: 'Current', isActive: true },
+      { label: 'Current' },
     ];
     
     render(
@@ -118,7 +118,7 @@ describe('BreadcrumbNav', () => {
       { label: 'Level 3', path: '/3' },
       { label: 'Level 4', path: '/4' },
       { label: 'Level 5', path: '/5' },
-      { label: 'Current', isActive: true },
+      { label: 'Current' },
     ];
     
     render(
@@ -147,7 +147,8 @@ describe('BreadcrumbNav', () => {
     );
     
     const activeItem = screen.getByText('Laptop');
-    expect(activeItem).toHaveClass('text-neutral-900', 'font-medium');
+    expect(activeItem).toHaveClass('text-neutral-900');
+    expect(activeItem).toHaveClass('font-medium');
   });
 
   it('renders breadcrumb with icons', () => {
@@ -181,7 +182,7 @@ describe('BreadcrumbNav', () => {
 
   it('handles single breadcrumb item', () => {
     const singleItem: BreadcrumbItem[] = [
-      { label: 'Home', isActive: true },
+      { label: 'Home' },
     ];
     
     render(<BreadcrumbNav items={singleItem} />);
@@ -203,7 +204,7 @@ describe('BreadcrumbNav', () => {
       { label: 'Level 1', path: '/1' },
       { label: 'Level 2', path: '/2' },
       { label: 'Level 3', path: '/3' },
-      { label: 'Current', isActive: true },
+      { label: 'Current' },
     ];
     
     const { container } = render(
@@ -226,7 +227,7 @@ describe('BreadcrumbNav', () => {
       { label: 'Home', path: '/' },
       { label: 'Settings', path: '/settings' },
       { label: 'Settings', path: '/settings/profile' },
-      { label: 'Settings', isActive: true },
+      { label: 'Settings' },
     ];
     
     render(

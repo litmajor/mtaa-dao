@@ -1,9 +1,9 @@
 import React, { createContext, useContext, useEffect, useRef, useCallback } from 'react';
 import { useYukiStore } from '../stores/useYukiStore';
 import type { YukiAlert, WsConnectionState } from '../stores/useYukiStore';
-import { useDashboardPersona } from '../hooks/useDashboardPersona';
 import { connectToYukiWebSocket, subscribeToPortfolio, subscribeToAlerts } from '../api/yukiApi';
 import { getSharedSocket } from '../hooks/useSharedSocket';
+import { useAuth } from './auth-context';
 // NOTE: auth here is cookie-based (httpOnly access_token cookie — see
 // authClient.ts). There is no client-readable token to fetch or hold, so
 // (unlike the previous version of this file) there is no auth-token hook
@@ -91,12 +91,15 @@ function bridgeAlertToSharedChannels(alert: YukiAlert) {
 }
 
 export function YukiProvider({ children }: { children: React.ReactNode }) {
-  const { persona } = useDashboardPersona();
+  const { identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isTransitionSettled ? userId : null;
 
   const setActivePersona = useYukiStore((s) => s.setActivePersona);
   const setWsConnected = useYukiStore((s) => s.setWsConnected);
   const setWsConnectionState = useYukiStore((s) => s.setWsConnectionState);
   const setReconnectAttempts = useYukiStore((s) => s.setReconnectAttempts);
+  const resetUserState = useYukiStore((s) => s.resetUserState);
   const wsConnected = useYukiStore((s) => s.wsConnected);
   const wsConnectionState = useYukiStore((s) => s.wsConnectionState);
 
@@ -106,10 +109,21 @@ export function YukiProvider({ children }: { children: React.ReactNode }) {
   const heartbeatTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
   const manualCloseRef = useRef(false);
+  const socketGenerationRef = useRef(0);
+  const latestIdentityRef = useRef({
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+  });
+  latestIdentityRef.current = {
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+  };
 
   useEffect(() => {
-    setActivePersona(persona);
-  }, [persona, setActivePersona]);
+    setActivePersona(effectiveUserId ? 'yuki' : null);
+  }, [effectiveUserId, setActivePersona]);
 
   const clearHeartbeat = useCallback(() => {
     if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
@@ -137,12 +151,29 @@ export function YukiProvider({ children }: { children: React.ReactNode }) {
     [clearHeartbeat]
   );
 
-  const connect = useCallback(() => {
+  const connect = useCallback((capturedUserId: string, capturedGeneration: number) => {
+    socketGenerationRef.current += 1;
+    const socketGen = socketGenerationRef.current;
+
+    const isCurrentSocket = () => {
+      const latest = latestIdentityRef.current;
+      return (
+        socketGenerationRef.current === socketGen &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration
+      );
+    };
+
     setWsConnectionState(attemptRef.current > 0 ? 'reconnecting' : 'connecting');
     const ws = connectToYukiWebSocket();
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (!isCurrentSocket()) {
+        ws.close();
+        return;
+      }
       console.log('[YukiProvider] WS connected');
       attemptRef.current = 0;
       setReconnectAttempts(0);
@@ -162,6 +193,10 @@ export function YukiProvider({ children }: { children: React.ReactNode }) {
     };
 
     ws.onmessage = (event) => {
+      if (!isCurrentSocket()) {
+        return;
+      }
+
       let data: any;
       try {
         data = JSON.parse(event.data);
@@ -277,10 +312,13 @@ export function YukiProvider({ children }: { children: React.ReactNode }) {
     };
 
     ws.onerror = (err) => {
+      if (!isCurrentSocket()) return;
       console.error('[YukiProvider] WS error', err);
     };
 
     ws.onclose = () => {
+      if (!isCurrentSocket()) return;
+
       console.log('[YukiProvider] WS disconnected');
       clearHeartbeat();
       setWsConnected(false);
@@ -303,34 +341,59 @@ export function YukiProvider({ children }: { children: React.ReactNode }) {
       const delay = backoffDelay(attemptRef.current);
       attemptRef.current += 1;
       setReconnectAttempts(attemptRef.current);
-      reconnectTimerRef.current = setTimeout(connect, delay);
+      reconnectTimerRef.current = setTimeout(() => {
+        if (isCurrentSocket()) {
+          connect(capturedUserId, capturedGeneration);
+        }
+      }, delay);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clearHeartbeat, setReconnectAttempts, setWsConnected, setWsConnectionState, startHeartbeat]);
 
   const reconnect = useCallback(() => {
+    if (!effectiveUserId) return;
     attemptRef.current = 0;
     manualCloseRef.current = true;
+    socketGenerationRef.current += 1;
     wsRef.current?.close();
+    wsRef.current = null;
     manualCloseRef.current = false;
-    connect();
-  }, [connect]);
+    connect(effectiveUserId, identityGeneration);
+  }, [connect, effectiveUserId, identityGeneration]);
 
   useEffect(() => {
+    // Tear down any previous connection and reset user-owned store on identity change or unsettled transition
+    manualCloseRef.current = true;
+    socketGenerationRef.current += 1;
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    clearHeartbeat();
+    wsRef.current?.close();
+    wsRef.current = null;
+    resetUserState();
+
+    if (!effectiveUserId) {
+      return;
+    }
+
+    attemptRef.current = 0;
     manualCloseRef.current = false;
-    connect();
+    connect(effectiveUserId, identityGeneration);
 
     return () => {
       manualCloseRef.current = true;
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      socketGenerationRef.current += 1;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       clearHeartbeat();
       wsRef.current?.close();
+      wsRef.current = null;
     };
-    // Runs once on mount; the connect/reconnect logic inside `connect` itself
-    // handles the connection lifecycle from here. No token dependency since
-    // auth rides the session cookie automatically.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [clearHeartbeat, connect, effectiveUserId, identityGeneration, resetUserState]);
 
   return (
     <YukiContext.Provider value={{ wsConnected, wsConnectionState, reconnect }}>

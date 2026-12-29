@@ -6,7 +6,11 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { authClient } from '@/utils/authClient';
+import { useAuth } from '@/contexts/auth-context';
+import { useDaoContext } from '@/contexts/dao-context';
 import { Settings, Activity, Users, Shield, DollarSign, TrendingUp, AlertCircle, Wallet } from 'lucide-react';
+import { WorkspaceHeader } from '@/components/layouts/WorkspaceHeader';
+import { ErrorState, LoadingState, UnauthorizedState } from '@/components/ui/fintech-states';
 import TreasuryManagement from '@/components/TreasuryManagement';
 import UnifiedMultisigTreasuryFlow from '@/components/treasury/UnifiedMultisigFlow';
 import TimelockGovernancePanel from '@/components/treasury/TimelockGovernancePanel';
@@ -72,6 +76,12 @@ interface DaoSettingsResponse {
 export default function DAOSettingsPage() {
   const { id: daoId } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { identityTransition: { userId, identityGeneration, isTransitionSettled } } = useAuth();
+  const { daos, membershipState } = useDaoContext();
+  const isAuthorizedDao =
+    Boolean(daoId) &&
+    membershipState.status === 'ready' &&
+    daos.some((d) => d.id === daoId);
   const [settings, setSettings] = useState<DAOSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -80,44 +90,109 @@ export default function DAOSettingsPage() {
   const [usageData, setUsageData] = useState<any>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [userRole, setUserRole] = useState<'admin' | 'creator' | 'elder' | 'member'>('member');
+  const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
-    if (daoId) {
-      fetchSettings();
-      checkAdminStatus();
-    }
-  }, [daoId]);
+    setSettings(null);
+    setUsageData(null);
+    setIsAdmin(false);
+    setUserRole('member');
+    setError(null);
 
-  const checkAdminStatus = async () => {
-    try {
-      const data = await authClient.get(`/api/dao/${daoId}/admin-check`);
-      if (data) {
-        setIsAdmin(true);
-        setUserRole(data.role || 'admin');
-      } else {
-        // Check if user has elder role
-        const roleData = await authClient.get(`/api/dao/${daoId}/user-role`);
-        setUserRole(roleData.role || 'member');
+    if (!daoId || !isTransitionSettled || !userId || !isAuthorizedDao) {
+      setLoading(!isTransitionSettled || membershipState.status === 'loading');
+      return;
+    }
+
+    let isMounted = true;
+    const controller = new AbortController();
+    const encodedDaoId = encodeURIComponent(daoId);
+
+    const loadSettingsAndRole = async () => {
+      try {
+        setLoading(true);
+        const settingsRes = await authClient.get(`/api/dao/${encodedDaoId}/settings`, {
+          signal: controller.signal,
+        });
+        if (!isMounted || controller.signal.aborted) return;
+        setSettings(settingsRes.settings);
+        setUsageData(settingsRes.usage);
+        setError(null);
+
+        try {
+          const adminData = await authClient.get(`/api/dao/${encodedDaoId}/admin-check`, {
+            signal: controller.signal,
+          });
+          if (!isMounted || controller.signal.aborted) return;
+          if (adminData) {
+            setIsAdmin(true);
+            setUserRole(adminData.role || 'admin');
+          } else {
+            const roleData = await authClient.get(`/api/dao/${encodedDaoId}/user-role`, {
+              signal: controller.signal,
+            });
+            if (!isMounted || controller.signal.aborted) return;
+            setUserRole(roleData.role || 'member');
+          }
+        } catch (roleErr) {
+          if (!controller.signal.aborted) {
+            console.error('Admin check failed:', roleErr);
+          }
+        }
+      } catch (err) {
+        if (!isMounted || controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Failed to load settings');
+      } finally {
+        if (isMounted && !controller.signal.aborted) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      console.error('Admin check failed:', err);
-    }
-  };
+    };
 
-  const fetchSettings = async () => {
-    try {
-      setLoading(true);
-      const data = await authClient.get(`/api/dao/${daoId}/settings`);
+    void loadSettingsAndRole();
+    return () => {
+      isMounted = false;
+      controller.abort();
+    };
+  }, [daoId, identityGeneration, isAuthorizedDao, isTransitionSettled, membershipState.status, retryToken, userId]);
 
-      setSettings(data.settings);
-      setUsageData(data.usage);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load settings');
-    } finally {
-      setLoading(false);
-    }
-  };
+  if (!daoId) {
+    return (
+      <div className="mx-auto max-w-4xl p-6">
+        <ErrorState title="Invalid community" message="No community ID was provided." />
+      </div>
+    );
+  }
+
+  if (!isTransitionSettled || membershipState.status === 'loading') {
+    return (
+      <div className="mx-auto max-w-4xl p-6">
+        <LoadingState label="Loading settings..." />
+      </div>
+    );
+  }
+
+  if (membershipState.status === 'error') {
+    return (
+      <div className="mx-auto max-w-4xl p-6">
+        <ErrorState title="Unable to load community access" message={membershipState.error} />
+      </div>
+    );
+  }
+
+  if (!isAuthorizedDao) {
+    return (
+      <div className="mx-auto max-w-4xl p-6 space-y-4">
+        <UnauthorizedState
+          title="Community access unavailable"
+          message="You do not have an approved membership for this DAO, or the DAO is unavailable."
+        />
+        <Button variant="outline" onClick={() => navigate('/daos')}>
+          Browse communities
+        </Button>
+      </div>
+    );
+  }
 
   const handleSaveSettings = async () => {
     if (!settings || !isAdmin) return;
@@ -139,56 +214,60 @@ export default function DAOSettingsPage() {
     setSettings(prev => prev ? { ...prev, [key]: value } : null);
   };
 
-  if (!isAdmin) {
+  if (loading) {
     return (
-      <div className="container mx-auto py-8 px-4">
-        <div className="text-center p-8 text-red-600">
-          Only DAO admins can access settings
-        </div>
+      <div className="mx-auto max-w-6xl py-8 px-4 flex items-center justify-center">
+        <LoadingState label="Loading community settings..." />
       </div>
     );
   }
 
-  if (loading) {
+  if (!isAdmin) {
     return (
-      <div className="container mx-auto py-8 px-4 flex items-center justify-center">
-        <div className="animate-spin w-8 h-8 border-3 border-teal-500 border-t-transparent rounded-full"></div>
+      <div className="mx-auto max-w-4xl py-8 px-4 space-y-4">
+        <UnauthorizedState
+          title="Admin access required"
+          message="Only community admins can modify community settings."
+        />
+        <Button variant="outline" onClick={() => navigate(`/dao/${daoId}`)}>
+          Back to community
+        </Button>
       </div>
     );
   }
 
   if (!settings) {
     return (
-      <div className="container mx-auto py-8 px-4">
-        <div className="text-center p-8 text-gray-600">Failed to load settings</div>
+      <div className="mx-auto max-w-4xl py-8 px-4">
+        <ErrorState
+          title="Failed to load settings"
+          message={error || 'Community settings could not be loaded.'}
+          onRetry={() => setRetryToken((t) => t + 1)}
+        />
       </div>
     );
   }
 
   return (
-    <div className="container mx-auto py-8 px-4 space-y-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold flex items-center gap-2">
-            <Settings className="w-8 h-8" />
-            DAO Settings
-          </h1>
-          <p className="text-gray-600 mt-2">Manage DAO configuration and customizations</p>
-        </div>
-        <Button onClick={() => navigate(-1)} variant="outline">
-          Back
-        </Button>
-      </div>
+    <div className="mx-auto max-w-6xl py-6 px-4 sm:px-6 space-y-6">
+      <WorkspaceHeader
+        environment="okedi"
+        title="Community settings"
+        description="Manage community rules, rotation schedule, governance thresholds and treasury controls."
+        actions={
+          <Button onClick={() => navigate(`/dao/${daoId}`)} variant="outline">
+            Back to overview
+          </Button>
+        }
+      />
 
       {error && (
-        <div className="p-4 bg-red-50 dark:bg-red-950/20 border border-red-200 rounded-lg">
-          <p className="text-red-700">{error}</p>
-        </div>
+        <ErrorState title="Settings error" message={error} />
       )}
 
       {success && (
-        <div className="p-4 bg-green-50 dark:bg-green-950/20 border border-green-200 rounded-lg">
-          <p className="text-green-700">{success}</p>
+        <div role="status" className="p-4 bg-success/10 border border-success/30 rounded-lg">
+          <p className="text-success text-sm font-medium">{success}</p>
         </div>
       )}
 
@@ -240,29 +319,38 @@ export default function DAOSettingsPage() {
       )}
 
       <Tabs defaultValue="rotation" className="w-full space-y-6">
-        <TabsList className="grid w-full grid-cols-7">
-          <TabsTrigger value="rotation" title="Rotation">
-            <Activity className="w-4 h-4" />
-          </TabsTrigger>
-          <TabsTrigger value="referral" title="Referral">
-            <Users className="w-4 h-4" />
-          </TabsTrigger>
-          <TabsTrigger value="governance" title="Governance">
-            <Shield className="w-4 h-4" />
-          </TabsTrigger>
-          <TabsTrigger value="financial" title="Financial">
-            <DollarSign className="w-4 h-4" />
-          </TabsTrigger>
-          <TabsTrigger value="treasury" title="Treasury">
-            <Wallet className="w-4 h-4" />
-          </TabsTrigger>
-          <TabsTrigger value="limits" title="Limits">
-            <TrendingUp className="w-4 h-4" />
-          </TabsTrigger>
-          <TabsTrigger value="notifications" title="Alerts">
-            <AlertCircle className="w-4 h-4" />
-          </TabsTrigger>
-        </TabsList>
+        <div className="overflow-x-auto pb-1">
+          <TabsList className="flex w-max min-w-full sm:grid sm:w-full sm:grid-cols-7">
+            <TabsTrigger value="rotation" title="Rotation" aria-label="Rotation settings" className="gap-1.5 min-h-10">
+              <Activity className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline text-xs">Rotation</span>
+            </TabsTrigger>
+            <TabsTrigger value="referral" title="Referral" aria-label="Referral settings" className="gap-1.5 min-h-10">
+              <Users className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline text-xs">Referrals</span>
+            </TabsTrigger>
+            <TabsTrigger value="governance" title="Governance" aria-label="Governance settings" className="gap-1.5 min-h-10">
+              <Shield className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline text-xs">Decisions</span>
+            </TabsTrigger>
+            <TabsTrigger value="financial" title="Financial" aria-label="Financial settings" className="gap-1.5 min-h-10">
+              <DollarSign className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline text-xs">Financial</span>
+            </TabsTrigger>
+            <TabsTrigger value="treasury" title="Treasury" aria-label="Treasury settings" className="gap-1.5 min-h-10">
+              <Wallet className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline text-xs">Treasury</span>
+            </TabsTrigger>
+            <TabsTrigger value="limits" title="Limits" aria-label="Limits settings" className="gap-1.5 min-h-10">
+              <TrendingUp className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline text-xs">Limits</span>
+            </TabsTrigger>
+            <TabsTrigger value="notifications" title="Alerts" aria-label="Notification settings" className="gap-1.5 min-h-10">
+              <AlertCircle className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline text-xs">Alerts</span>
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
         {/* Rotation Settings */}
         <TabsContent value="rotation" className="space-y-4">
@@ -662,7 +750,7 @@ export default function DAOSettingsPage() {
         >
           {saving ? 'Saving...' : 'Save All Settings'}
         </Button>
-        <Button onClick={() => fetchSettings()} variant="outline">
+        <Button onClick={() => setRetryToken((t) => t + 1)} variant="outline">
           Reset
         </Button>
       </div>

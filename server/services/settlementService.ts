@@ -212,6 +212,7 @@ export async function disputeRotationReceipt(input: { daoId: string; cycleId: st
 export interface Disbursement {
   source: 'proposal' | 'rotation_cycle';
   id: string;
+  proposalId?: string | null;
   mode: 'ledger' | 'onchain';
   state: string;
   recipient: string;
@@ -250,7 +251,7 @@ export async function listDisbursements(daoId: string, now = new Date(), viewerU
     const confirmation: Disbursement['confirmation'] =
       w.settlementMode === 'onchain' ? 'not_required' : w.state !== 'settled' ? 'not_required' : (w.confirmationStatus as any) ?? 'pending';
     out.push({
-      source: 'proposal', id: w.id, mode: w.settlementMode as 'ledger' | 'onchain', state: w.state, recipient: w.recipient,
+      source: 'proposal', id: w.id, proposalId: w.proposalId, mode: w.settlementMode as 'ledger' | 'onchain', state: w.state, recipient: w.recipient,
       amount: String(w.amount), currency: w.currency, evidence: w.evidenceReference ?? w.executionTxHash ?? null, confirmation,
       attention: confirmation === 'disputed' ? 'disputed' : confirmation === 'pending' && w.settledAt && w.settledAt < stale ? 'unconfirmed_too_long' : null,
       viewer: await viewerMayClose(w, confirmation, viewerUserId),

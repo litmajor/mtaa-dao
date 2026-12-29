@@ -30,6 +30,10 @@ const mockComments = [
   },
 ];
 
+function mockFetch(implementation: (...args: any[]) => Promise<any>) {
+  global.fetch = vi.fn(implementation) as unknown as typeof fetch;
+}
+
 describe('ProposalComments Component', () => {
   let queryClient: QueryClient;
 
@@ -47,7 +51,7 @@ describe('ProposalComments Component', () => {
   };
 
   it('renders loading state initially', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       new Promise(() => {}) // Never resolves
     );
 
@@ -59,7 +63,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('fetches and displays comments', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -77,7 +81,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('displays comment count', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -94,7 +98,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('shows empty state when no comments', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: [] }),
@@ -113,12 +117,12 @@ describe('ProposalComments Component', () => {
 
   it('allows authenticated user to create comment', async () => {
     let createFetch = false;
-    global.fetch = vi.fn((url: string, options?: any) => {
+    mockFetch((url: string, options?: any) => {
       if (options?.method === 'POST' && url.includes('/comments')) {
         createFetch = true;
         return Promise.resolve({
           ok: true,
-          json: () => Promise.resolve({ comment: { id: 'new-1', ...mockComments[0] } }),
+          json: () => Promise.resolve({ comment: { ...mockComments[0], id: 'new-1' } }),
         });
       }
       return Promise.resolve({
@@ -147,7 +151,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('prevents empty comment submission', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -165,7 +169,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('shows edit button only for own comments', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -187,7 +191,7 @@ describe('ProposalComments Component', () => {
 
   it('allows user to edit their own comment', async () => {
     let updateFetch = false;
-    global.fetch = vi.fn((url: string, options?: any) => {
+    mockFetch((url: string, options?: any) => {
       if (options?.method === 'PUT' && url.includes('/comments')) {
         updateFetch = true;
         return Promise.resolve({
@@ -226,7 +230,7 @@ describe('ProposalComments Component', () => {
 
   it('allows user to delete their own comment', async () => {
     let deleteFetch = false;
-    global.fetch = vi.fn((url: string, options?: any) => {
+    mockFetch((url: string, options?: any) => {
       if (options?.method === 'DELETE' && url.includes('/comments')) {
         deleteFetch = true;
         return Promise.resolve({ ok: true });
@@ -262,7 +266,7 @@ describe('ProposalComments Component', () => {
 
   it('allows user to like/unlike comment', async () => {
     let likeFetch = false;
-    global.fetch = vi.fn((url: string, options?: any) => {
+    mockFetch((url: string, options?: any) => {
       if (options?.method === 'POST' && url.includes('/like')) {
         likeFetch = true;
         return Promise.resolve({
@@ -297,7 +301,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('displays edited badge for modified comments', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -315,7 +319,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('formats timestamps correctly', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -334,7 +338,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('hides comment form for unauthenticated user', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -351,7 +355,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('displays user names and avatars', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -369,7 +373,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('displays like counts', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ comments: mockComments }),
@@ -387,7 +391,7 @@ describe('ProposalComments Component', () => {
   });
 
   it('handles fetch errors gracefully', async () => {
-    global.fetch = vi.fn(() =>
+    mockFetch(() =>
       Promise.reject(new Error('Network error'))
     );
 

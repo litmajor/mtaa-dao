@@ -417,4 +417,94 @@ router.post('/vesting/claim/:scheduleId', isAuthenticated, async (req: Request, 
   }
 });
 
+router.get('/track-record/:userId', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const authUserId = (req.user as any)?.claims?.sub || (req.user as any)?.claims?.id;
+    if (!authUserId) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const targetUserId = req.params.userId === 'me' ? authUserId : req.params.userId;
+
+    const [contribRes, repRes, voteRes] = await Promise.all([
+      db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total_contributions,
+          COUNT(*) FILTER (WHERE status = 'approved')::int AS approved_contributions
+        FROM dao_contributions
+        WHERE contributor_id = ${targetUserId}
+      `).catch(() => ({ rows: [{ total_contributions: 0, approved_contributions: 0 }] })),
+      db.execute(sql`
+        SELECT
+          COALESCE(total_points, 0)::int AS total_points,
+          COALESCE(current_streak, 0)::int AS current_streak,
+          badge
+        FROM user_gamification
+        WHERE user_id = ${targetUserId}
+        LIMIT 1
+      `).catch(() => ({ rows: [] })),
+      db.execute(sql`
+        SELECT COUNT(*)::int AS votes_cast
+        FROM votes
+        WHERE user_id = ${targetUserId}
+      `).catch(() => ({ rows: [{ votes_cast: 0 }] })),
+    ]);
+
+    const contribRow = (contribRes.rows?.[0] || {}) as any;
+    const repRow = (repRes.rows?.[0] || {}) as any;
+    const voteRow = (voteRes.rows?.[0] || {}) as any;
+
+    const totalContributions = Number(contribRow.total_contributions || 0);
+    const approvedContributions = Number(contribRow.approved_contributions || 0);
+    const onTimeRate = totalContributions > 0
+      ? Math.round((approvedContributions / totalContributions) * 100)
+      : 0;
+    const streak = Number(repRow.current_streak || 0);
+    const votesCast = Number(voteRow.votes_cast || 0);
+    const totalPoints = Number(repRow.total_points || 0);
+
+    const trustScore = Math.min(
+      100,
+      Math.round(
+        Math.min(40, approvedContributions * 6) +
+        Math.min(25, onTimeRate * 0.25) +
+        Math.min(20, votesCast * 2) +
+        Math.min(15, streak * 2)
+      )
+    );
+
+    const tier =
+      trustScore >= 80 && approvedContributions >= 6
+        ? 'Elder'
+        : trustScore >= 55 && approvedContributions >= 3
+          ? 'Trusted'
+          : trustScore >= 25 || approvedContributions >= 1
+            ? 'Reliable'
+            : 'Starter';
+
+    const loanLimitMultiplier =
+      tier === 'Elder' ? 3 : tier === 'Trusted' ? 2 : tier === 'Reliable' ? 1.5 : 1;
+    const guarantorRequirement = tier === 'Elder' ? 1 : 2;
+
+    res.json({
+      success: true,
+      trackRecord: {
+        userId: targetUserId,
+        trustScore,
+        tier,
+        badge: repRow.badge || tier,
+        totalPoints,
+        contributionStreak: streak,
+        cyclesCompleted: approvedContributions,
+        totalContributions,
+        onTimeRate,
+        votesCast,
+        loanLimitMultiplier,
+        guarantorRequirement,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 export default router;

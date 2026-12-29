@@ -58,13 +58,13 @@ async function main() {
 
   console.log("Deploying with account:", deployer.address);
 
-  const Implementation = await ethers.getContractFactory("MaonoVault_Phase1B");
+  const Implementation = await ethers.getContractFactory("MaonoVault");
   const implementation = await Implementation.deploy();
   await implementation.waitForDeployment();
   const implementationAddress = await implementation.getAddress();
-  console.log("MaonoVault_Phase1B implementation:", implementationAddress);
+  console.log("MaonoVault implementation:", implementationAddress);
 
-  const Factory = await ethers.getContractFactory("MaonoVaultFactory_Phase1B");
+  const Factory = await ethers.getContractFactory("MaonoVaultFactory");
   const factory = await Factory.deploy(
     implementationAddress,
     platformTreasury,
@@ -74,7 +74,7 @@ async function main() {
   );
   await factory.waitForDeployment();
   const factoryAddress = await factory.getAddress();
-  console.log("MaonoVaultFactory_Phase1B:", factoryAddress);
+  console.log("MaonoVaultFactory:", factoryAddress);
 
   if (spawnGateway !== ethers.ZeroAddress) {
     const tx = await factory.setSpawnGateway(spawnGateway);

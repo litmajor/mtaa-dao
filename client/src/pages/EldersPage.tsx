@@ -1,7 +1,11 @@
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from '@/components/ui/button';
 import { Eye, Shield, Zap } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { WorkspaceHeader } from '@/components/layouts/WorkspaceHeader';
+import { useDaoContext } from '@/contexts/dao-context';
 
 /**
  * Elders Dashboard Page
@@ -24,13 +28,15 @@ interface ElderInfo {
 }
 
 export default function EldersPage() {
-  const elders: ElderInfo[] = [
+  const navigate = useNavigate();
+  const { selectedDaoId } = useDaoContext();
+  const elders: Array<ElderInfo & { route: string; actionLabel: string }> = [
     {
       id: 'scry',
       name: 'ELD-SCRY',
-      title: 'Surveillance Elder',
-      icon: <Eye className="w-8 h-8" />,
-      description: 'Advanced threat detection and DAO surveillance system',
+      title: 'Surveillance & Risk Elder',
+      icon: <Eye className="w-8 h-8" aria-hidden="true" />,
+      description: 'Threat detection, anomaly monitoring and community risk insights.',
       capabilities: [
         'Real-time threat monitoring',
         'Behavior pattern analysis',
@@ -40,31 +46,35 @@ export default function EldersPage() {
       ],
       status: 'active',
       color: 'emerald',
+      route: selectedDaoId ? `/dao/${selectedDaoId}/rules` : '/morio-hub',
+      actionLabel: selectedDaoId ? 'Open Community Rules' : 'Open Morio Hub',
     },
     {
       id: 'lumen',
       name: 'ELD-LUMEN',
-      title: 'Auditing Elder',
-      icon: <Zap className="w-8 h-8" />,
-      description: 'Smart contract auditing and code review system',
+      title: 'Auditing & Policy Elder',
+      icon: <Zap className="w-8 h-8" aria-hidden="true" />,
+      description: 'Proposal review, treasury policy checks and contract safety.',
       capabilities: [
-        'Code quality analysis',
+        'Proposal & treasury policy checks',
         'Smart contract security review',
-        'Gas optimization recommendations',
+        'Execution readiness verification',
         'Vulnerability detection',
         'Best practices enforcement',
       ],
       status: 'active',
       color: 'amber',
+      route: selectedDaoId ? `/dao/${selectedDaoId}/governance` : '/proposals',
+      actionLabel: selectedDaoId ? 'Open Community Decisions' : 'Open Proposals',
     },
     {
       id: 'cipher',
       name: 'ELD-CIPHER',
-      title: 'Encryption Elder',
-      icon: <Shield className="w-8 h-8" />,
-      description: 'Encryption, key management, and secure communication',
+      title: 'Security & Treasury Elder',
+      icon: <Shield className="w-8 h-8" aria-hidden="true" />,
+      description: 'Multisig signers, timelock controls and secure community operations.',
       capabilities: [
-        'End-to-end encryption',
+        'Multisig & signer safeguards',
         'Key management & rotation',
         'Secure data storage',
         'Communication privacy',
@@ -72,40 +82,40 @@ export default function EldersPage() {
       ],
       status: 'active',
       color: 'blue',
+      route: selectedDaoId ? `/dao/${selectedDaoId}/treasury#signers` : '/session-settings',
+      actionLabel: selectedDaoId ? 'Open Treasury Signers' : 'Open Security Settings',
     },
   ];
 
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'active':
-        return 'bg-emerald-100 text-emerald-800';
+        return 'bg-success/15 text-success border border-success/30';
       case 'monitoring':
-        return 'bg-amber-100 text-amber-800';
+        return 'bg-warning/15 text-warning border border-warning/30';
       case 'pending':
-        return 'bg-gray-100 text-gray-800';
+        return 'bg-muted text-muted-foreground border border-border';
       default:
-        return 'bg-gray-100 text-gray-800';
+        return 'bg-muted text-muted-foreground border border-border';
     }
   };
 
   return (
-    <div className="space-y-6 pb-24">
-      {/* Header */}
-      <div className="space-y-2">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-white">The Three Elders</h1>
-        <p className="text-gray-600 dark:text-gray-400">
-          Specialized governance and security systems working together to protect and optimize your DAO
-        </p>
-      </div>
+    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 pb-24 sm:px-6">
+      <WorkspaceHeader
+        environment="okedi"
+        title="The Three Elders"
+        description="Automated governance, auditing and security agents protecting your community."
+      />
 
       {/* Elders Grid */}
       <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
         {elders.map((elder) => (
-          <Card key={elder.id} className="overflow-hidden hover:shadow-lg transition-all">
+          <Card key={elder.id} className="overflow-hidden hover:shadow-md transition-all">
             <CardHeader className="pb-3">
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
-                  <div className="text-emerald-600 dark:text-emerald-400">
+                  <div className="text-primary">
                     {elder.icon}
                   </div>
                   <div>
@@ -119,28 +129,32 @@ export default function EldersPage() {
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              <p className="text-sm text-gray-600 dark:text-gray-400">
+              <p className="text-sm text-muted-foreground">
                 {elder.description}
               </p>
               
               <div className="space-y-2">
-                <h4 className="text-sm font-semibold text-gray-900 dark:text-white">
+                <h4 className="text-sm font-semibold text-foreground">
                   Key Capabilities:
                 </h4>
                 <ul className="space-y-1">
                   {elder.capabilities.map((capability, idx) => (
-                    <li key={idx} className="text-xs text-gray-600 dark:text-gray-400 flex items-center gap-2">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                    <li key={idx} className="text-xs text-muted-foreground flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
                       {capability}
                     </li>
                   ))}
                 </ul>
               </div>
 
-              <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
-                <button className="w-full px-4 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-400 rounded-lg transition-colors text-sm font-medium">
-                  View Dashboard →
-                </button>
+              <div className="pt-4 border-t border-border">
+                <Button
+                  variant="outline"
+                  className="w-full min-h-10"
+                  onClick={() => navigate(elder.route)}
+                >
+                  {elder.actionLabel} →
+                </Button>
               </div>
             </CardContent>
           </Card>
@@ -148,59 +162,43 @@ export default function EldersPage() {
       </div>
 
       {/* System Overview */}
-      <Card className="bg-gradient-to-br from-emerald-50 to-blue-50 dark:from-emerald-900/20 dark:to-blue-900/20">
+      <Card>
         <CardHeader>
           <CardTitle>How The Three Elders Work Together</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            <div className="space-y-2">
-              <h4 className="font-semibold text-emerald-900 dark:text-emerald-100">
+            <div className="space-y-2 rounded-lg bg-muted/60 border border-border p-4">
+              <h4 className="font-semibold text-foreground">
                 🛡️ Protection Layer
               </h4>
-              <p className="text-sm text-gray-700 dark:text-gray-300">
-                ELD-SCRY monitors threats and patterns. ELD-CIPHER secures communications. Together they protect your DAO.
+              <p className="text-sm text-muted-foreground">
+                ELD-SCRY monitors threats and patterns. ELD-CIPHER secures communications. Together they protect your community.
               </p>
             </div>
-            <div className="space-y-2">
-              <h4 className="font-semibold text-amber-900 dark:text-amber-100">
+            <div className="space-y-2 rounded-lg bg-muted/60 border border-border p-4">
+              <h4 className="font-semibold text-foreground">
                 ⚙️ Quality Layer
               </h4>
-              <p className="text-sm text-gray-700 dark:text-gray-300">
-                ELD-LUMEN reviews code and smart contracts. Ensures quality and security before deployment.
+              <p className="text-sm text-muted-foreground">
+                ELD-LUMEN reviews proposals and treasury rules to ensure safety before execution.
               </p>
             </div>
-            <div className="space-y-2">
-              <h4 className="font-semibold text-blue-900 dark:text-blue-100">
+            <div className="space-y-2 rounded-lg bg-muted/60 border border-border p-4">
+              <h4 className="font-semibold text-foreground">
                 🔄 Integration Layer
               </h4>
-              <p className="text-sm text-gray-700 dark:text-gray-300">
-                All three elders share data and insights. Coordinated governance and decision-making.
+              <p className="text-sm text-muted-foreground">
+                All three elders coordinate insights across governance, treasury, and member operations.
               </p>
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/30">
-            <p className="text-sm text-gray-700 dark:text-gray-300">
-              <strong>Status:</strong> All three elders are operational and monitoring your DAO. Access detailed dashboards for each elder above.
+          <div className="pt-4 border-t border-border">
+            <p className="text-sm text-muted-foreground">
+              <strong className="text-foreground">Status:</strong> All three elders are active. Select a community to inspect rules, governance decisions, and treasury signers.
             </p>
           </div>
-        </CardContent>
-      </Card>
-
-      {/* Coming Soon Features */}
-      <Card className="bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800">
-        <CardHeader>
-          <CardTitle className="text-blue-900 dark:text-blue-100">Advanced Features (Coming Soon)</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ul className="space-y-2 text-sm text-blue-800 dark:text-blue-200">
-            <li>✨ Multi-elder coordination dashboards</li>
-            <li>✨ Real-time threat intelligence feeds</li>
-            <li>✨ Automated response protocols</li>
-            <li>✨ Historical analytics and trend analysis</li>
-            <li>✨ Custom elder configurations</li>
-          </ul>
         </CardContent>
       </Card>
     </div>

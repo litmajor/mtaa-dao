@@ -6,7 +6,9 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { AlertCircle, CheckCircle, Clock } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { AlertCircle, CheckCircle, Clock, CreditCard, Coins, Globe } from 'lucide-react';
 import { authClient } from '@/utils/authClient';
 import StablecoinWalletPanel from '@/components/wallet/StablecoinWalletPanel';
 
@@ -115,26 +117,26 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'completed':
-        return 'text-green-400';
+        return 'text-emerald-500';
       case 'pending':
-        return 'text-yellow-400';
+        return 'text-amber-500';
       case 'failed':
-        return 'text-red-400';
+        return 'text-destructive';
       case 'cancelled':
-        return 'text-gray-400';
+        return 'text-muted-foreground';
       default:
-        return 'text-gray-400';
+        return 'text-muted-foreground';
     }
   };
 
   const getStatusIcon = (status: string) => {
     switch (status) {
       case 'completed':
-        return <CheckCircle className="w-4 h-4 text-green-400" />;
+        return <CheckCircle className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />;
       case 'pending':
-        return <Clock className="w-4 h-4 text-yellow-400" />;
+        return <Clock className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />;
       case 'failed':
-        return <AlertCircle className="w-4 h-4 text-red-400" />;
+        return <AlertCircle className="w-4 h-4 text-destructive shrink-0" aria-hidden="true" />;
       default:
         return null;
     }
@@ -160,35 +162,44 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div
-                role="button"
+              <button
+                type="button"
                 onClick={() => { setSelectedLane('fiat'); setStep(1); }}
-                className={`p-4 border rounded-lg cursor-pointer ${selectedLane === 'fiat' ? 'border-blue-500' : 'border-gray-200'}`}>
-                <div className="font-semibold">💳 Fiat / M-Pesa provider flow</div>
+                className={`p-4 border rounded-lg text-left transition-colors ${selectedLane === 'fiat' ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/40'}`}>
+                <div className="font-semibold text-foreground flex items-center gap-2">
+                  <CreditCard className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                  Fiat / M-Pesa provider flow
+                </div>
                 <div className="text-sm text-muted-foreground mt-1">Platform balance, not connected-wallet cUSD</div>
-                <div className="text-xs mt-2">Fee: medium · Speed: instant–10 min · Best for: beginners</div>
+                <div className="text-xs text-muted-foreground mt-2">Fee: medium · Speed: instant–10 min · Best for: beginners</div>
                 <div className="mt-3 text-sm text-muted-foreground">Recommended when you need to buy crypto with card or local mobile money.</div>
-              </div>
+              </button>
 
-              <div
-                role="button"
+              <button
+                type="button"
                 onClick={() => { setSelectedLane('crypto'); setStep(1); }}
-                className={`p-4 border rounded-lg cursor-pointer ${selectedLane === 'crypto' ? 'border-blue-500' : 'border-gray-200'}`}>
-                <div className="font-semibold">🪙 Crypto Deposit</div>
+                className={`p-4 border rounded-lg text-left transition-colors ${selectedLane === 'crypto' ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/40'}`}>
+                <div className="font-semibold text-foreground flex items-center gap-2">
+                  <Coins className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                  Crypto Deposit
+                </div>
                 <div className="text-sm text-muted-foreground mt-1">Wallet-to-wallet — BTC, ETH, USDT</div>
-                <div className="text-xs mt-2">Fee: near zero · Speed: instant · Best for: existing users</div>
+                <div className="text-xs text-muted-foreground mt-2">Fee: near zero · Speed: instant · Best for: existing users</div>
                 <div className="mt-3 text-sm text-muted-foreground">Use when you already control an external wallet.</div>
-              </div>
+              </button>
 
-              <div
-                role="button"
+              <button
+                type="button"
                 onClick={() => { setSelectedLane('offramp'); setStep(1); }}
-                className={`p-4 border rounded-lg cursor-pointer ${selectedLane === 'offramp' ? 'border-blue-500' : 'border-gray-200'}`}>
-                <div className="font-semibold">🌍 Off-ramp Providers</div>
+                className={`p-4 border rounded-lg text-left transition-colors ${selectedLane === 'offramp' ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/40'}`}>
+                <div className="font-semibold text-foreground flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                  Off-ramp Providers
+                </div>
                 <div className="text-sm text-muted-foreground mt-1">MoonPay, Ramp, Wyre</div>
-                <div className="text-xs mt-2">Fee: higher · Speed: instant–minutes · Best for: regulated purchases</div>
+                <div className="text-xs text-muted-foreground mt-2">Fee: higher · Speed: instant–minutes · Best for: regulated purchases</div>
                 <div className="mt-3 text-sm text-muted-foreground">For fiat onramps handled by regulated third-parties.</div>
-              </div>
+              </button>
             </div>
 
             {recommendation && (
@@ -210,17 +221,22 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {(selectedLane === 'fiat' ? fiatProviders : selectedLane === 'crypto' ? cryptoProviders : offRampProviders).map((m) => (
-                <button key={m.id} onClick={() => { setSelectedMethod(m); setStep(2); }} className={`p-4 border rounded ${selectedMethod?.id === m.id ? 'border-blue-500' : 'border-gray-200'}`}>
-                  <div className="font-semibold">{m.name}</div>
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => { setSelectedMethod(m); setStep(2); }}
+                  className={`p-4 border rounded-lg text-left transition-colors ${selectedMethod?.id === m.id ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/40'}`}
+                >
+                  <div className="font-semibold text-foreground">{m.name}</div>
                   <div className="text-sm text-muted-foreground">{m.provider} · Fee: {m.fee}%</div>
                   <div className="text-xs text-muted-foreground mt-1">Min ${m.minAmount} • Max ${m.maxAmount}</div>
                 </button>
               ))}
             </div>
 
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setStep(0)} className="px-4 py-2 border rounded">Back</button>
-              <button onClick={() => setStep(2)} className="px-4 py-2 bg-blue-600 text-white rounded">Continue</button>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <Button type="button" variant="outline" onClick={() => setStep(0)}>Back</Button>
+              <Button type="button" onClick={() => setStep(2)} disabled={!selectedMethod}>Continue</Button>
             </div>
           </CardContent>
         </Card>
@@ -234,8 +250,8 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
           </CardHeader>
           <CardContent>
             <div>
-              <label className="block text-sm font-medium text-muted-foreground mb-2">Amount ({selectedMethod.supportedCurrencies[0]})</label>
-              <input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" className="w-full px-3 py-2 border rounded" />
+              <label htmlFor="deposit-tab-amount" className="block text-sm font-medium text-muted-foreground mb-2">Amount ({selectedMethod.supportedCurrencies[0]})</label>
+              <Input id="deposit-tab-amount" type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" />
               <div className="text-xs mt-2 text-muted-foreground">Min ${selectedMethod.minAmount} • Max ${selectedMethod.maxAmount}</div>
             </div>
 
@@ -248,21 +264,21 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
                 const feePercent = parseFloat(selectedMethod.fee || '0') || 0;
                 const { fee: feeDollar, net } = computeFeeAndNet(a, feePercent);
                 return (
-                  <div className="p-3 border rounded mt-4">
-                    {a < min && <div className="text-xs text-red-500">Amount below provider minimum</div>}
-                    {max > 0 && a > max && <div className="text-xs text-red-500">Amount exceeds provider maximum</div>}
-                    <div className="flex justify-between mt-2"><div className="text-sm text-muted-foreground">Amount</div><div className="font-semibold">${a.toFixed(2)}</div></div>
-                    <div className="flex justify-between mt-1"><div className="text-sm text-muted-foreground">Fee ({feePercent}%)</div><div className="font-semibold">${feeDollar.toFixed(2)}</div></div>
-                    <div className="flex justify-between mt-1 border-t pt-2"><div className="text-sm">Net receive</div><div className="font-semibold text-green-600">${net.toFixed(2)}</div></div>
+                  <div className="p-3 border border-border rounded-lg mt-4">
+                    {a < min && <div className="text-xs text-destructive">Amount below provider minimum</div>}
+                    {max > 0 && a > max && <div className="text-xs text-destructive">Amount exceeds provider maximum</div>}
+                    <div className="flex justify-between mt-2"><div className="text-sm text-muted-foreground">Amount</div><div className="font-semibold text-foreground">${a.toFixed(2)}</div></div>
+                    <div className="flex justify-between mt-1"><div className="text-sm text-muted-foreground">Fee ({feePercent}%)</div><div className="font-semibold text-foreground">${feeDollar.toFixed(2)}</div></div>
+                    <div className="flex justify-between mt-1 border-t border-border pt-2"><div className="text-sm text-foreground">Net receive</div><div className="font-semibold text-emerald-500">${net.toFixed(2)}</div></div>
                     <div className="text-xs mt-2 text-muted-foreground">Comparison: {feePercent > 1 ? `~${feePercent}% higher than lowest option` : 'Competitive'}</div>
                   </div>
                 );
               })()
             )}
 
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setStep(1)} className="px-4 py-2 border rounded">Back</button>
-              <button onClick={() => setStep(3)} disabled={!amount} className="px-4 py-2 bg-blue-600 text-white rounded">Review</button>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <Button type="button" variant="outline" onClick={() => setStep(1)}>Back</Button>
+              <Button type="button" onClick={() => setStep(3)} disabled={!amount}>Review</Button>
             </div>
           </CardContent>
         </Card>
@@ -279,16 +295,15 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
               <div className="flex justify-between"><div>Provider</div><div className="font-semibold">{selectedMethod.name}</div></div>
               <div className="flex justify-between"><div>Amount</div><div className="font-semibold">${parseFloat(amount || '0').toFixed(2)}</div></div>
               <div className="flex justify-between"><div>Estimated Fee</div><div className="font-semibold">${computeFeeAndNet(parseFloat(amount || '0'), parseFloat(selectedMethod.fee || '0')).fee.toFixed(2)}</div></div>
-              <div className="flex justify-between"><div>You'll receive</div><div className="font-semibold text-green-600">${computeFeeAndNet(parseFloat(amount || '0'), parseFloat(selectedMethod.fee || '0')).net.toFixed(2)}</div></div>
+              <div className="flex justify-between"><div>You&apos;ll receive</div><div className="font-semibold text-emerald-500">${computeFeeAndNet(parseFloat(amount || '0'), parseFloat(selectedMethod.fee || '0')).net.toFixed(2)}</div></div>
             </div>
 
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setStep(2)} className="px-4 py-2 border rounded">Back</button>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <Button type="button" variant="outline" onClick={() => setStep(2)}>Back</Button>
               {selectedMethod.type === 'offramp' || selectedMethod.type === 'fiat_onramp' ? (
-                <button onClick={() => initiateOffRampMutation.mutate({ provider: selectedMethod.id, amount })} disabled={initiateOffRampMutation.isPending} className="px-4 py-2 bg-blue-600 text-white rounded">{initiateOffRampMutation.isPending ? 'Processing...' : 'Proceed to Payment'}</button>
+                <Button type="button" onClick={() => initiateOffRampMutation.mutate({ provider: selectedMethod.id, amount })} disabled={initiateOffRampMutation.isPending}>{initiateOffRampMutation.isPending ? 'Processing...' : 'Proceed to Payment'}</Button>
               ) : (
-                // crypto deposit: show deposit instructions (simulate)
-                <button onClick={() => { setDepositingMethod(selectedMethod.id); setStep(4); }} className="px-4 py-2 bg-blue-600 text-white rounded">Show Deposit Address</button>
+                <Button type="button" onClick={() => { setDepositingMethod(selectedMethod.id); setStep(4); }}>Show Deposit Address</Button>
               )}
             </div>
           </CardContent>
@@ -309,14 +324,14 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
                   To receive cUSD on Celo, use the self-custody wallet address above. This only receives funds into your own wallet; it does not credit a platform balance. Do not send other assets or networks to that address.
                 </div>
                 <div className="flex gap-2 mt-4">
-                  <button onClick={() => { setStep(0); setSelectedMethod(null); setAmount(''); }} className="px-4 py-2 border rounded">Done</button>
+                  <Button type="button" variant="outline" onClick={() => { setStep(0); setSelectedMethod(null); setAmount(''); }}>Done</Button>
                 </div>
               </div>
             ) : (
               <div>
-                <div className="text-sm">You'll be redirected to the payment provider to complete the purchase.</div>
+                <div className="text-sm">You&apos;ll be redirected to the payment provider to complete the purchase.</div>
                 <div className="flex gap-2 mt-4">
-                  <button onClick={() => { setStep(0); setSelectedMethod(null); setAmount(''); }} className="px-4 py-2 border rounded">Cancel</button>
+                  <Button type="button" variant="outline" onClick={() => { setStep(0); setSelectedMethod(null); setAmount(''); }}>Cancel</Button>
                 </div>
               </div>
             )}
@@ -325,9 +340,9 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
       )}
 
       {/* Deposit History */}
-      <Card className="bg-gray-700 border-gray-600">
+      <Card>
         <CardHeader>
-          <CardTitle className="text-white">Recent Deposits</CardTitle>
+          <CardTitle>Recent Deposits</CardTitle>
         </CardHeader>
         <CardContent>
           {depositHistory && depositHistory.length > 0 ? (
@@ -335,19 +350,19 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
               {depositHistory.map((deposit) => (
                 <div
                   key={deposit.id}
-                  className="flex items-center justify-between p-3 bg-gray-800 rounded border border-gray-600"
+                  className="flex items-center justify-between gap-3 p-3 bg-muted/40 rounded-lg border border-border"
                 >
-                  <div className="flex items-center space-x-3 flex-1">
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
                     {getStatusIcon(deposit.status)}
-                    <div>
-                      <div className="text-white font-medium">{deposit.source}</div>
-                      <div className="text-xs text-gray-400">
+                    <div className="min-w-0">
+                      <div className="text-foreground font-medium truncate">{deposit.source}</div>
+                      <div className="text-xs text-muted-foreground">
                         {new Date(deposit.createdAt).toLocaleDateString()}
                       </div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-white font-semibold">
+                  <div className="text-right shrink-0">
+                    <div className="text-foreground font-semibold">
                       +{parseFloat(deposit.amount).toFixed(2)} {deposit.currency}
                     </div>
                     <div className={`text-xs capitalize ${getStatusColor(deposit.status)}`}>
@@ -358,7 +373,7 @@ export default function DepositTab({ methods, accounts }: DepositTabProps) {
               ))}
             </div>
           ) : (
-            <div className="text-center py-8 text-gray-400">
+            <div className="text-center py-8 text-muted-foreground">
               No deposits yet. Start by selecting a deposit method above.
             </div>
           )}

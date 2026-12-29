@@ -297,6 +297,8 @@ export async function getUserDAOsHandler(req: Request, res: Response) {
           false AS "isPrimary"
         FROM dao_memberships
         WHERE user_id = $1
+          AND status = 'approved'
+          AND COALESCE(is_banned, false) = false
       )
       SELECT
         d.id,
@@ -308,7 +310,13 @@ export async function getUserDAOsHandler(req: Request, res: Response) {
         udm."userStatus",
         udm."joinedAt",
         udm."isPrimary",
-        COALESCE((SELECT COUNT(*) FROM dao_memberships dm2 WHERE dm2.dao_id = d.id), 0) AS "memberCount",
+        COALESCE((
+          SELECT COUNT(*)
+          FROM dao_memberships dm2
+          WHERE dm2.dao_id = d.id
+            AND dm2.status = 'approved'
+            AND COALESCE(dm2.is_banned, false) = false
+        ), 0) AS "memberCount",
         COALESCE((SELECT dt.balance_usd FROM dao_treasury dt WHERE dt.dao_id = d.id), 0) AS "treasuryUSD"
       FROM daos d
       JOIN user_dao_memberships udm ON udm.dao_id = d.id
@@ -320,7 +328,11 @@ export async function getUserDAOsHandler(req: Request, res: Response) {
     const daos = daosRes.rows;
 
     const countRes = await pool.query(
-      `SELECT COUNT(DISTINCT dao_id) AS total FROM dao_memberships WHERE user_id = $1`,
+      `SELECT COUNT(DISTINCT dao_id) AS total
+       FROM dao_memberships
+       WHERE user_id = $1
+         AND status = 'approved'
+         AND COALESCE(is_banned, false) = false`,
       [userId]
     );
     const total = Number(countRes.rows[0]?.total || 0);

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { isAuthenticated } from '../auth';
 import {
+  DaoScopeError,
   detectPersona,
   getUserDAOs,
   getOkediDashboard,
@@ -16,8 +17,14 @@ const router = Router();
 const asyncHandler = (fn: (req: Request, res: Response, next: NextFunction) => Promise<void | Response>) => 
   (req: Request, res: Response, next: NextFunction) => {
     Promise.resolve(fn(req, res, next)).catch((error) => {
+      if (error instanceof DaoScopeError) {
+        return res.status(error.statusCode).json({
+          error: error.message,
+          code: error.code,
+        });
+      }
       console.error(`[${req.method} ${req.path}] Error:`, error);
-      res.status(500).json({ error: 'Internal server error' });
+      return res.status(500).json({ error: 'Internal server error' });
     });
   };
 

@@ -15,6 +15,7 @@ interface EligibilityCheck {
 export function DaoCreationEligibilityCheck() {
   const [eligibility, setEligibility] = useState<EligibilityCheck | null>(null);
   const [loading, setLoading] = useState(true);
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
     checkEligibility();
@@ -22,12 +23,15 @@ export function DaoCreationEligibilityCheck() {
 
   const checkEligibility = async () => {
     try {
-      const data = await authClient.get('/api/v1/daos/*/abuse/eligibility');
+      const data = await authClient.get('/api/dao-abuse-prevention/check-eligibility');
       if (data.success) {
         setEligibility(data.data);
+      } else {
+        setUnavailable(true);
       }
     } catch (error) {
       console.error('Failed to check eligibility', error);
+      setUnavailable(true);
     } finally {
       setLoading(false);
     }
@@ -35,12 +39,23 @@ export function DaoCreationEligibilityCheck() {
 
   if (loading) return null;
 
+  if (unavailable) {
+    return (
+      <Alert variant="destructive" className="mb-6">
+        <AlertTriangle className="h-4 w-4" />
+        <AlertDescription className="ml-2">
+          Eligibility could not be verified. Please try again before creating a DAO.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
   if (!eligibility?.canCreate) {
     return (
       <Alert variant="destructive" className="mb-6">
         <AlertTriangle className="h-4 w-4" />
         <AlertDescription className="ml-2">
-          {eligibility?.reason}
+          {eligibility?.reason || 'Eligibility could not be verified.'}
           {eligibility?.cooldownEndsAt && (
             <div className="mt-2 flex items-center gap-2">
               <Clock className="w-4 h-4" />

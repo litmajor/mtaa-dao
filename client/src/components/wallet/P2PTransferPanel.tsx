@@ -58,7 +58,6 @@ export default function P2PTransferPanel() {
       .then(([transferRequirements, transfers]) => {
         if (!active) return;
         setRequirements(transferRequirements);
-        setCurrency(transferRequirements.wallets[0]?.currency || '');
         setHistory(transfers);
       })
       .catch((loadError: unknown) => {
@@ -152,37 +151,46 @@ export default function P2PTransferPanel() {
         <CardDescription>Send a direct wallet transfer to another member and review recent activity.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
-        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-        {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {notice && <p role="status" className="text-sm text-emerald-500">{notice}</p>}
 
         {loading ? (
-          <p className="text-sm text-gray-500">Loading transfer requirements...</p>
+          <p className="text-sm text-muted-foreground">Loading transfer requirements...</p>
         ) : !requirements?.wallets.length ? (
-          <p className="text-sm text-amber-700">An active USD-denominated stablecoin wallet is required to send P2P transfers.</p>
+          <p className="text-sm text-amber-500">An active USD-denominated stablecoin wallet is required to send P2P transfers.</p>
         ) : (
           <>
             {requirements.pinRequired && !requirements.pinConfigured && (
-              <p role="alert" className="text-sm text-amber-700">
+              <p role="alert" className="text-sm text-amber-500">
                 Set up an application PIN in Settings &gt; Security before sending a transfer.
               </p>
             )}
-            <label className="block text-sm">
+            <label className="block text-sm text-foreground">
               Wallet currency
               <select
-                className="mt-1 block w-full rounded-md border border-gray-300 bg-background px-3 py-2"
+                className="mt-1 block min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-foreground"
                 value={currency}
                 onChange={(event) => {
                   setIdempotencyKey(crypto.randomUUID());
                   setCurrency(event.target.value);
                 }}
               >
+                <option value="">Select wallet currency</option>
                 {requirements.wallets.map((wallet) => (
                   <option key={wallet.currency} value={wallet.currency}>{wallet.currency}</option>
                 ))}
               </select>
             </label>
-            <p className="text-sm text-gray-600">
-              Available: {(requirements.wallets.find((wallet) => wallet.currency === currency)?.availableBalance || 0).toFixed(2)} {currency}
+            <p className="text-sm text-muted-foreground">
+              {currency
+                ? `Available: ${(requirements.wallets.find((wallet) => wallet.currency === currency)?.availableBalance || 0).toFixed(2)} ${currency}`
+                : 'Choose a currency to view available balance.'}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              P2P transfers settle in USD stablecoins (cUSD/USDC). To send KES directly to someone&apos;s M-Pesa, use{' '}
+              <a href="/wallet?fund=withdraw" className="text-primary underline">
+                Withdraw / M-Pesa Off-Ramp
+              </a>.
             </p>
             <form onSubmit={submitTransfer} className="grid gap-3 md:grid-cols-2">
               <div className="relative md:col-span-2">
@@ -198,12 +206,12 @@ export default function P2PTransferPanel() {
                   autoComplete="off"
                 />
                 {recipients.length > 0 && !selectedRecipient && (
-                  <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-auto rounded-md border bg-white shadow">
+                  <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-auto rounded-md border border-border bg-popover text-popover-foreground shadow-md">
                     {recipients.map((recipient) => (
                       <li key={recipient.id}>
                         <button
                           type="button"
-                          className="w-full px-3 py-2 text-left text-sm hover:bg-gray-100"
+                          className="w-full px-3 py-2 text-left text-sm hover:bg-muted"
                           onClick={() => {
                             setIdempotencyKey(crypto.randomUUID());
                             setSelectedRecipient(recipient);
@@ -268,15 +276,15 @@ export default function P2PTransferPanel() {
         )}
 
         <div>
-          <h3 className="mb-2 font-semibold">Recent P2P transfers</h3>
+          <h3 className="mb-2 font-semibold text-foreground">Recent P2P transfers</h3>
           {history.length === 0 ? (
-            <p className="text-sm text-gray-500">No P2P transfers yet.</p>
+            <p className="text-sm text-muted-foreground">No P2P transfers yet.</p>
           ) : (
-            <ul className="divide-y">
+            <ul className="divide-y divide-border">
               {history.map((transfer) => (
                 <li key={transfer.transferId} className="flex items-center justify-between gap-3 py-2 text-sm">
-                  <span>{transfer.type === 'sent' ? 'Sent' : 'Received'} · {transfer.status}</span>
-                  <span className={transfer.type === 'sent' ? 'text-gray-700' : 'text-green-700'}>
+                  <span className="text-foreground">{transfer.type === 'sent' ? 'Sent' : 'Received'} · {transfer.status}</span>
+                  <span className={transfer.type === 'sent' ? 'text-muted-foreground' : 'text-emerald-500'}>
                     {transfer.type === 'sent' ? '−' : '+'}{transfer.amount.toFixed(2)} {transfer.currency}
                   </span>
                 </li>

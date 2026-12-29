@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Plus, Send, ArrowUpRight, ArrowDownLeft, Wallet, TrendingUp, Shield, DollarSign, Users, Settings, Eye, EyeOff, Copy } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Plus, Send, ArrowUpRight, ArrowDownLeft, ArrowLeftRight, Wallet, TrendingUp, Shield, DollarSign, Users, Settings, Eye, EyeOff, Copy } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import TransferModal from '@/components/modals/TransferModal';
 
 
 import Decimal from 'decimal.js';
@@ -24,6 +26,7 @@ import PhonePaymentModal from '@/components/wallet/PhonePaymentModal';
 import SplitBillModal from '@/components/wallet/SplitBillModal';
 import PaymentLinkModal from '@/components/wallet/PaymentLinkModal';
 import StablecoinWalletPanel from '@/components/wallet/StablecoinWalletPanel';
+import { WithdrawModal } from '@/components/WithdrawalModal';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 const WalletBackupReminder = React.lazy(() => import('@/components/wallet/WalletBackupReminder'));
 const BackupWalletModal = React.lazy(() => import('@/components/wallet/BackupWalletModal'));
@@ -38,7 +41,19 @@ import { useWalletOperatingStore, parseDecimal } from '../stores/wallet-operatin
 import type { Transaction, SelectedAccount } from '../../../shared/types/wallet';
 import useWalletActions from '../hooks/useWalletActions';
 
+export type WalletFundingMode = 'deposit' | 'withdraw';
+
+export function getWalletFundingIntent(search: string): { mode: WalletFundingMode; tab: string } | null {
+  const params = new URLSearchParams(search);
+  const fund = params.get('fund');
+  if (fund === 'deposit' || fund === 'receive') return { mode: 'deposit', tab: 'funding' };
+  if (fund === 'withdraw') return { mode: 'withdraw', tab: 'funding' };
+  if (fund === 'send' || fund === 'transfer') return { mode: 'deposit', tab: 'funding' };
+  return null;
+}
+
 const EnhancedWalletPage = () => {
+  const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState("overview");
   const store = useWalletOperatingStore();
   const actions = useWalletActions();
@@ -54,6 +69,8 @@ const EnhancedWalletPage = () => {
   const [phonePaymentOpen, setPhonePaymentOpen] = useState(false);
   const [splitBillOpen, setSplitBillOpen] = useState(false);
   const [paymentLinkOpen, setPaymentLinkOpen] = useState(false);
+  const [secureWithdrawalOpen, setSecureWithdrawalOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const selectedCurrency = 'CELO';
@@ -69,7 +86,12 @@ const EnhancedWalletPage = () => {
 
   useEffect(() => {
     storeSetters.current.setVaults(isConnected && address
-      ? [{ id: address, currency: 'CELO', balance: balance ?? '0', type: 'personal' }]
+      ? [{
+          id: address,
+          currency: 'CELO',
+          balance: typeof balance === 'string' && balance.trim() ? balance : undefined,
+          type: 'personal',
+        }]
       : []);
   }, [isConnected, address, balance]);
 
@@ -125,6 +147,22 @@ const EnhancedWalletPage = () => {
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [showStakingModal, setShowStakingModal] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
+
+  useEffect(() => {
+    const intent = getWalletFundingIntent(searchParams.toString());
+    if (intent?.mode === 'deposit' && ['deposit', 'receive'].includes(searchParams.get('fund') || '')) {
+      setRampMode('deposit');
+      setRampOpen(true);
+      setActiveTab('funding');
+    } else if (intent?.mode === 'withdraw') {
+      setRampMode('withdraw');
+      setRampOpen(true);
+      setActiveTab('funding');
+    } else if (searchParams.get('fund') === 'send' || searchParams.get('fund') === 'transfer') {
+      setActiveTab('funding');
+      setDepositOpen(true);
+    }
+  }, [searchParams]);
 
   type ApiTransaction = Transaction & { currency?: string; createdAt?: string | Date };
   const txsForCapital = transactions as ApiTransaction[];
@@ -392,12 +430,12 @@ const EnhancedWalletPage = () => {
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2 mb-1.5">
-                  <span className="text-xs uppercase tracking-wider text-slate-400 font-medium">Available Balance</span>
-                  <StatusBadge status={store.pendingCount > 0 ? 'pending' : 'settled'} />
+                  <span className="text-xs uppercase tracking-wider text-slate-400 font-medium">Connected Account Balance</span>
+                  {store.pendingCount > 0 && <StatusBadge status="pending" />}
                 </div>
                 <div className="flex items-center gap-3">
                   <Money
-                    amount={store.total || balance || '0'}
+                    amount={typeof balance === 'string' && balance.trim() ? balance : null}
                     currency="CELO"
                     size="hero"
                     hidden={!balanceVisible}
@@ -430,7 +468,21 @@ const EnhancedWalletPage = () => {
                   onClick={() => { setRampMode('deposit'); setRampOpen(true); }}
                   className="border-slate-700 text-slate-200 hover:bg-slate-800"
                 >
-                  <Plus className="w-4 h-4 mr-1.5" /> Add KES / Crypto
+                  <Plus className="w-4 h-4 mr-1.5" /> Deposit
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => { setRampMode('withdraw'); setRampOpen(true); }}
+                  className="border-slate-700 text-slate-200 hover:bg-slate-800"
+                >
+                  <ArrowUpRight className="w-4 h-4 mr-1.5" /> Withdraw
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => setPaymentLinkOpen(true)}
+                  className="border-slate-700 text-slate-200 hover:bg-slate-800"
+                >
+                  <ArrowDownLeft className="w-4 h-4 mr-1.5" /> Receive
                 </Button>
                 <Button
                   variant="outline"
@@ -462,7 +514,7 @@ const EnhancedWalletPage = () => {
             onSend={() => setDepositOpen(true)}
             onAddFunds={() => { setRampMode('deposit'); setRampOpen(true); }}
             onSwap={() => setShowSwapModal(true)}
-            onViewAll={() => setActiveTab('transactions')}
+            onViewAll={() => setActiveTab('activity')}
           />
         )}
 
@@ -494,7 +546,7 @@ const EnhancedWalletPage = () => {
                       <Plus className="w-4 h-4" />
                       <span>Backup Wallet</span>
                     </button>
-                    <button className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100 rounded flex items-center space-x-2" onClick={() => { setActiveTab('recurring'); setSettingsOpen(false); }}>
+                    <button className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100 rounded flex items-center space-x-2"                     onClick={() => { setActiveTab('services'); setSettingsOpen(false); }}>
                       <ArrowUpRight className="w-4 h-4" />
                       <span>Recurring Payments</span>
                     </button>
@@ -529,12 +581,21 @@ const EnhancedWalletPage = () => {
               
               <div className="mb-8">
                 <h2 className="text-3xl sm:text-5xl font-bold text-white mb-1 break-all">
-                  {balanceVisible ? `${balance ?? '0'} CELO` : '••••••'}
+                  {balanceVisible
+                    ? (typeof balance === 'string' && balance.trim() ? `${balance} CELO` : 'Balance unavailable')
+                    : '••••••'}
                 </h2>
                 <p className="text-white/70 text-sm">Native wallet balance · USD conversion not available</p>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <Button
+                  className="bg-white/20 hover:bg-white/30 text-white border border-white/30 py-3 flex flex-col items-center justify-center"
+                  onClick={() => setDepositOpen(true)}
+                >
+                  <Send className="w-5 h-5 mb-1" />
+                  <span className="text-xs">Send</span>
+                </Button>
                 <Button 
                   className="bg-white/20 hover:bg-white/30 text-white border border-white/30 py-3 flex flex-col items-center justify-center"
                   onClick={() => { setRampMode('deposit'); setRampOpen(true); }}
@@ -551,10 +612,10 @@ const EnhancedWalletPage = () => {
                 </Button>
                 <Button 
                   className="bg-white/20 hover:bg-white/30 text-white border border-white/30 py-3 flex flex-col items-center justify-center"
-                  onClick={() => setPaymentRequestOpen(true)}
+                  onClick={() => setPaymentLinkOpen(true)}
                 >
                   <ArrowDownLeft className="w-5 h-5 mb-1" />
-                  <span className="text-xs">Request</span>
+                  <span className="text-xs">Receive</span>
                 </Button>
               </div>
             </div>
@@ -663,10 +724,6 @@ const EnhancedWalletPage = () => {
           </div>
         </div>
 
-        <div className="mb-8">
-          <P2PTransferPanel />
-        </div>
-
         {/* Exchange Rate Widget */}
         <div className="mb-8">
           <ExchangeRateWidget onConvert={(fromAmount, fromCurrency, toCurrency, toAmount) => {
@@ -674,81 +731,112 @@ const EnhancedWalletPage = () => {
           }} />
         </div>
 
-        {/* 4-Account Structure Selector */}
-        <div className="mb-8">
-          <h2 className="text-2xl font-bold text-gray-900 mb-6">Your Accounts</h2>
-          <AccountSelector
-            selectedAccountId={selectedAccountId}
-            onAccountSelect={(account) => {
-              setSelectedAccountId(account.id);
-              // Map local Account shape to shared SelectedAccount
-              const mapped: SelectedAccount = {
-                id: account.id,
-                address: account.address ?? '',
-                label: account.currency ? `${account.currency} (${account.type})` : account.type,
-                name: account.currency ?? account.type,
-                type: account.type,
-                balance: account.balance,
-                currency: account.currency
-              };
-              setSelectedAccount(mapped);
-            }}
-          />
-          {selectedAccount && (
-            <Card className="mt-6">
-              <CardHeader>
-                <CardTitle>Selected Account: {selectedAccount.type ? (selectedAccount.type.charAt(0).toUpperCase() + selectedAccount.type.slice(1)) : 'Account'}</CardTitle>
-                <CardDescription>
-                  Balance: {Number(selectedAccount.balance ?? 0).toFixed(2)} {selectedAccount.currency ?? ''}
-                </CardDescription>
-              </CardHeader>
-            </Card>
-          )}
-        </div>
-
         {/* New Wallet Features Section */}
         <div className="space-y-6">
 
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
+            <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-5">
               <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="overview">Overview</TabsTrigger>
-              <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="transactions">Transactions</TabsTrigger>
-              <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="recurring">Recurring</TabsTrigger>
-              <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="vouchers">Vouchers</TabsTrigger>
+              <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="accounts">Accounts</TabsTrigger>
+              <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="funding">Funding &amp; Transfers</TabsTrigger>
+              <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="activity">Activity</TabsTrigger>
+              <TabsTrigger className="min-w-0 px-2 text-xs sm:text-sm" value="services">Financial Services</TabsTrigger>
             </TabsList>
 
             <TabsContent value="overview">
               <Card>
                 <CardHeader>
                   <CardTitle>Wallet Overview</CardTitle>
-                  <CardDescription>Summary of your wallet activities.</CardDescription>
+                  <CardDescription>Personal account context, funding actions and recent activity.</CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-2">
-                  {/* Placeholder for future overview components */}
-                  <p className="text-sm text-gray-500">Detailed overview coming soon...</p>
+                <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <Button onClick={() => { setRampMode('deposit'); setRampOpen(true); }}><Plus className="mr-2 h-4 w-4" />Deposit (M-Pesa / On-Ramp)</Button>
+                  <Button variant="outline" onClick={() => { setRampMode('withdraw'); setRampOpen(true); }}><ArrowUpRight className="mr-2 h-4 w-4" />Withdraw (M-Pesa / Off-Ramp)</Button>
+                  <Button variant="outline" onClick={() => setDepositOpen(true)}><Send className="mr-2 h-4 w-4" />Send On-Chain</Button>
+                  <Button variant="outline" onClick={() => setPaymentLinkOpen(true)}><ArrowDownLeft className="mr-2 h-4 w-4" />Receive On-Chain</Button>
+                  <Button variant="outline" onClick={() => setTransferOpen(true)}><ArrowLeftRight className="mr-2 h-4 w-4" />Subprofile Transfer</Button>
+                  <Button variant="outline" onClick={() => setSecureWithdrawalOpen(true)}><Shield className="mr-2 h-4 w-4" />2FA/PIN Withdrawal</Button>
                 </CardContent>
               </Card>
             </TabsContent>
 
-            <TabsContent value="transactions">
+            <TabsContent value="accounts">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Accounts</CardTitle>
+                  <CardDescription>Select an account when the underlying wallet supports account-specific context.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <React.Suspense fallback={<p className="text-sm text-gray-500">Loading accounts...</p>}>
+                    <AccountSelector
+                      selectedAccountId={selectedAccountId}
+                      onAccountSelect={(account) => {
+                        setSelectedAccountId(account.id);
+                        setSelectedAccount(account);
+                      }}
+                    />
+                  </React.Suspense>
+                  {selectedAccount ? (
+                    <p className="mt-3 text-sm text-gray-500">
+                      Selected: {selectedAccount.currency || 'Currency unavailable'} · {selectedAccount.type || 'Account type unavailable'}
+                    </p>
+                  ) : (
+                    <p className="mt-3 text-sm text-gray-500">No account selected.</p>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="funding">
+              <div className="space-y-4">
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Funding and transfers</CardTitle>
+                    <CardDescription>Use the existing ramp or internal-transfer workflows.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <Button onClick={() => { setRampMode('deposit'); setRampOpen(true); }}><Plus className="mr-2 h-4 w-4" />Deposit</Button>
+                    <Button variant="outline" onClick={() => { setRampMode('withdraw'); setRampOpen(true); }}><ArrowUpRight className="mr-2 h-4 w-4" />Withdraw</Button>
+                    <Button variant="outline" onClick={() => setDepositOpen(true)}><Send className="mr-2 h-4 w-4" />Send On-Chain</Button>
+                    <Button variant="outline" onClick={() => setPaymentLinkOpen(true)}><ArrowDownLeft className="mr-2 h-4 w-4" />Receive On-Chain</Button>
+                    <Button variant="outline" onClick={() => setTransferOpen(true)}><ArrowLeftRight className="mr-2 h-4 w-4" />Subprofile Transfer</Button>
+                  </CardContent>
+                </Card>
+                <P2PTransferPanel />
+              </div>
+            </TabsContent>
+
+            <TabsContent value="activity">
               <div className="space-y-4">
                 <div className="flex justify-between items-center">
-                  <h3 className="text-lg font-semibold text-gray-900">Transaction History</h3>
-                  <Button onClick={() => setDepositOpen(true)} className="bg-blue-600 hover:bg-blue-700 text-white">
+                  <h3 className="text-lg font-semibold text-foreground">Transaction History</h3>
+                  <Button onClick={() => setDepositOpen(true)}>
                     <Send className="w-4 h-4 mr-2" />
-                    Send Money
+                    Send On-Chain
                   </Button>
                 </div>
                 <TransactionHistory userId={user?.id} walletAddress={address} />
               </div>
             </TabsContent>
 
-            <TabsContent value="recurring">
-              <RecurringPaymentsManager />
-            </TabsContent>
-
-            <TabsContent value="vouchers">
-              <GiftCardVoucher />
+            <TabsContent value="services">
+              <div className="space-y-4">
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Financial Services</CardTitle>
+                    <CardDescription>Open implemented Wallet and settlement services.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <Button variant="outline" onClick={() => setPaymentRequestOpen(true)}>Payment Requests</Button>
+                    <Button variant="outline" onClick={() => setSplitBillOpen(true)}>Bill Split</Button>
+                    <Button variant="outline" onClick={() => navigate('/wallet/recurring-payments')}>Recurring Payments</Button>
+                    <Button variant="outline" onClick={() => navigate('/escrow')}>Escrow</Button>
+                    <Button variant="outline" onClick={() => navigate('/vaults')}>Vaults &amp; Savings</Button>
+                  </CardContent>
+                </Card>
+                <RecurringPaymentsManager />
+                <GiftCardVoucher />
+              </div>
             </TabsContent>
           </Tabs>
         </div>
@@ -756,13 +844,16 @@ const EnhancedWalletPage = () => {
 
       <Dialog open={depositOpen} onOpenChange={setDepositOpen}>
         <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>Send CELO</DialogTitle></DialogHeader>
+          <DialogHeader>
+            <DialogTitle>Send CELO</DialogTitle>
+            <DialogDescription>Send an on-chain internal or external CELO transfer. Review the recipient and amount before submitting.</DialogDescription>
+          </DialogHeader>
           <div className="space-y-3">
             <label htmlFor="send-address" className="sr-only">Recipient wallet address</label>
-            <input id="send-address" type="text" placeholder="Recipient 0x address" className="w-full p-3 border rounded" value={sendTo} onChange={e => setSendTo(e.target.value)} />
+            <Input id="send-address" type="text" placeholder="Recipient 0x address" value={sendTo} onChange={e => setSendTo(e.target.value)} />
             <label htmlFor="send-amount" className="sr-only">Amount in CELO</label>
-            <input id="send-amount" type="number" min="0" step="any" placeholder="Amount (CELO)" className="w-full p-3 border rounded" value={sendAmount} onChange={e => setSendAmount(e.target.value)} />
-            {actionError && <p role="alert" className="text-red-500">{actionError}</p>}
+            <Input id="send-amount" type="number" min="0" step="any" placeholder="Amount (CELO)" value={sendAmount} onChange={e => setSendAmount(e.target.value)} />
+            {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
             <Button onClick={handleSendNative} className="w-full" disabled={actionLoading}>{actionLoading ? 'Sending...' : 'Review and send'}</Button>
           </div>
         </DialogContent>
@@ -773,7 +864,9 @@ const EnhancedWalletPage = () => {
           <DialogHeader>
             <DialogTitle>{rampMode === 'deposit' ? 'Deposit to your wallet' : 'Withdraw from your wallet'}</DialogTitle>
             <DialogDescription>
-              Use the connected Celo wallet and KotaniPay M-Pesa flow. Review the live quote and settlement status before starting.
+              {rampMode === 'deposit'
+                ? 'Initiate M-Pesa or direct on-chain deposit funding. Pending means provider processing, not spendable completion.'
+                : 'Initiate the direct cUSD-to-M-Pesa off-ramp. Processing is not confirmed completion and may require provider reconciliation.'}
             </DialogDescription>
           </DialogHeader>
           <Tabs value={rampMode} onValueChange={(value) => setRampMode(value as 'deposit' | 'withdraw')}>
@@ -790,6 +883,26 @@ const EnhancedWalletPage = () => {
           </Tabs>
         </DialogContent>
       </Dialog>
+
+      <WithdrawModal
+        open={secureWithdrawalOpen}
+        onClose={() => setSecureWithdrawalOpen(false)}
+        userVaultId={address || ''}
+        address={address || ''}
+        vaults={store.vaults.map((vault) => ({
+          id: vault.id,
+          name: vault.currency,
+          currency: vault.currency,
+          type: vault.type,
+          address,
+        }))}
+      />
+
+      <TransferModal
+        isOpen={transferOpen}
+        onClose={() => setTransferOpen(false)}
+        userAddress={address || ''}
+      />
 
       {address && (
         <>

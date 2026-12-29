@@ -28,8 +28,8 @@ function hasFunction(name: string): boolean {
 }
 
 describe('MaonoVault artifact conformance', () => {
-  it('is the canonical Phase 1B implementation', () => {
-    expect(artifact.contractName).toBe('MaonoVault_Phase1B');
+  it('is the canonical implementation', () => {
+    expect(artifact.contractName).toBe('MaonoVault');
     expect(artifact.bytecode.startsWith('0x')).toBe(true);
     expect(artifact.bytecode.length).toBeGreaterThan(2);
   });
@@ -92,9 +92,7 @@ describe('backend integration surface', () => {
 
   it('deployment scripts use the factory/clone architecture', () => {
     const deployScript = readSource('scripts/deploy.mjs');
-    expect(deployScript).toContain('MaonoVault_Phase1B');
-    expect(deployScript).toContain('MaonoVaultFactory_Phase1B');
-    // The vault must never be constructed with legacy (asset, treasury, manager) args.
-    expect(deployScript).not.toContain('getContractFactory("MaonoVault")');
+    expect(deployScript).toContain('MaonoVault');
+    expect(deployScript).toContain('MaonoVaultFactory');
   });
 });

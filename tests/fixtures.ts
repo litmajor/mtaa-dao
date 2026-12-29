@@ -131,11 +131,11 @@ export async function deployOkediFixture(): Promise<OkediFixture> {
 
   // ── 4. MaonoVaultFactory ──────────────────────────────────────────────────
   // Deploy implementation first
-  const VaultImpl = await ethers.getContractFactory("MaonoVault_Phase1B");
+  const VaultImpl = await ethers.getContractFactory("MaonoVault");
   const vaultImpl = await VaultImpl.deploy();
   await vaultImpl.waitForDeployment();
 
-  const Factory = await ethers.getContractFactory("MaonoVaultFactory_Phase1B");
+  const Factory = await ethers.getContractFactory("MaonoVaultFactory");
   const factory = await Factory.deploy(
     await vaultImpl.getAddress(),
     platformAdmin.address,        // platformTreasury
@@ -211,7 +211,7 @@ export async function deployOkediFixture(): Promise<OkediFixture> {
       .find((e: any) => e?.name === "VaultDeployed");
 
     const vaultAddress: string = event!.args.vault;
-    const vault = await ethers.getContractAt("MaonoVault_Phase1B", vaultAddress);
+    const vault = await ethers.getContractAt("MaonoVault", vaultAddress);
     return { vault, vaultAddress };
   }
 

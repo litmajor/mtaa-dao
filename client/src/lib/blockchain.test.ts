@@ -4,6 +4,7 @@ import {
   getWalletNetwork,
   SUPPORTED_STABLECOIN_ASSETS,
 } from './blockchain';
+import { getKotaniRampAssetPairById } from '../../../shared/kotaniRampAssets';
 
 describe('canonical stablecoin asset registry', () => {
   it('binds supported assets to exact network, contract, and decimals', () => {
@@ -39,5 +40,25 @@ describe('canonical stablecoin asset registry', () => {
     expect(() => getStablecoinAsset('base-mainnet-usdt')).toThrow(
       'This stablecoin/network combination is not supported.',
     );
+  });
+
+  it('maps supported mainnet wallet assets to Kotani ramp pairs and excludes testnet assets', () => {
+    expect(getKotaniRampAssetPairById('celo-mainnet-usdc')).toMatchObject({
+      chain: 'CELO',
+      token: 'USDC',
+      decimals: 6,
+    });
+    expect(getKotaniRampAssetPairById('ethereum-mainnet-usdt')).toMatchObject({
+      chain: 'ETHEREUM',
+      token: 'USDT',
+      decimals: 6,
+    });
+    expect(getKotaniRampAssetPairById('base-mainnet-usdc')).toMatchObject({
+      chain: 'BASE',
+      token: 'USDC',
+      decimals: 6,
+    });
+    expect(getKotaniRampAssetPairById('alfajores-testnet-cusd')).toBeUndefined();
+    expect(getKotaniRampAssetPairById('base-mainnet-usdt')).toBeUndefined();
   });
 });

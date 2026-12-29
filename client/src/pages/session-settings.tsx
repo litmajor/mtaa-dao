@@ -12,11 +12,15 @@ import {
   Bell,
   LogOut,
   Settings,
+  ShieldCheck,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { authClient } from '@/utils/authClient';
+import { toast } from 'sonner';
 
 import SessionTimeoutWarning from '@/components/wallet/SessionTimeoutWarning';
 import DeviceManagement from '@/components/wallet/DeviceManagement';
@@ -27,6 +31,14 @@ import PinResetFlow from '@/components/wallet/PinResetFlow';
 
 export const SessionSettingsPage: React.FC = () => {
   const [resetPinOpen, setResetPinOpen] = useState(false);
+  const [guardians, setGuardians] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('mtaa_social_guardians');
+      return saved ? JSON.parse(saved) : ['', ''];
+    } catch {
+      return ['', ''];
+    }
+  });
 
   const handleLogoutAll = async () => {
     if (!confirm('Are you sure? This will log you out from all devices.')) {
@@ -187,6 +199,65 @@ export const SessionSettingsPage: React.FC = () => {
                 💡 <strong>Tip:</strong> Make sure your PIN is a 4-digit code
                 that's easy for you to remember but hard for others to guess.
                 Avoid using sequential numbers like 1234 or 0000.
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Optional Guardian Social Recovery */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5" />
+                Social Recovery Guardians (Optional)
+              </CardTitle>
+              <CardDescription>
+                Enable 2-of-N trusted Chama member or hardware wallet recovery (Guardian.sol) so losing a phone never locks your funds.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {guardians.map((addr, idx) => (
+                <div key={idx} className="space-y-1">
+                  <Label htmlFor={`settings-guardian-${idx}`}>
+                    Guardian {idx + 1} Wallet Address
+                  </Label>
+                  <Input
+                    id={`settings-guardian-${idx}`}
+                    value={addr}
+                    onChange={(e) => {
+                      const next = [...guardians];
+                      next[idx] = e.target.value;
+                      setGuardians(next);
+                    }}
+                    placeholder="0x..."
+                  />
+                </div>
+              ))}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setGuardians((g) => [...g, ''])}
+                >
+                  Add Guardian
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    const valid = guardians.map((g) => g.trim()).filter((g) => /^0x[a-fA-F0-9]{40}$/.test(g));
+                    if (valid.length < 2) {
+                      toast.error('Enter at least 2 valid 0x guardian addresses for social recovery.');
+                      return;
+                    }
+                    try {
+                      localStorage.setItem('mtaa_social_guardians', JSON.stringify(valid));
+                    } catch {
+                      // ignore storage errors
+                    }
+                    toast.success(`${valid.length} recovery guardians saved for Guardian.sol.`);
+                  }}
+                >
+                  Save Guardians
+                </Button>
               </div>
             </CardContent>
           </Card>

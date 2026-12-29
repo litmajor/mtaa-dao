@@ -85,6 +85,8 @@
   --semantic-foreground: #0F172A;
   --semantic-card: #FFFFFF;
   --semantic-card-foreground: #0F172A;
+  --semantic-surface: #FFFFFF;
+  --semantic-surface-foreground: #0F172A;
   --semantic-popover: #FFFFFF;
   --semantic-popover-foreground: #0F172A;
   --semantic-primary: #FF7F3F;
@@ -100,6 +102,21 @@
   --semantic-border: #E2E8F0;
   --semantic-input: #CBD5E1;
   --semantic-ring: #FF7F3F;
+  --semantic-focus-ring: #2563EB;
+  --semantic-success: #059669;
+  --semantic-success-foreground: #FFFFFF;
+  --semantic-warning: #D97706;
+  --semantic-warning-foreground: #FFFFFF;
+  --semantic-danger: #DC2626;
+  --semantic-danger-foreground: #FFFFFF;
+  --semantic-info: #2563EB;
+  --semantic-info-foreground: #FFFFFF;
+
+  /* Environment accents: theme-independent selection, not status semantics */
+  --environment-accent: #FF7F3F;
+  --environment-accent-foreground: #0F172A;
+  --environment-accent-muted: #FFE4D1;
+  --environment-accent-border: #FF7F3F;
 
   /* Typography */
   --font-family-sans: system-ui, -apple-system, sans-serif;
@@ -220,6 +237,8 @@
   --semantic-foreground: #E2E8F0;
   --semantic-card: #1E293B;
   --semantic-card-foreground: #E2E8F0;
+  --semantic-surface: #1E293B;
+  --semantic-surface-foreground: #E2E8F0;
   --semantic-popover: #1E293B;
   --semantic-popover-foreground: #E2E8F0;
   --semantic-primary: #FF7F3F;
@@ -235,6 +254,15 @@
   --semantic-border: #334155;
   --semantic-input: #475569;
   --semantic-ring: #FF7F3F;
+  --semantic-focus-ring: #60A5FA;
+  --semantic-success: #34D399;
+  --semantic-success-foreground: #052E16;
+  --semantic-warning: #FBBF24;
+  --semantic-warning-foreground: #451A03;
+  --semantic-danger: #F87171;
+  --semantic-danger-foreground: #450A0A;
+  --semantic-info: #60A5FA;
+  --semantic-info-foreground: #172554;
 }
 
 /* High Contrast Mode */
@@ -243,6 +271,8 @@
   --semantic-foreground: #FFFFFF;
   --semantic-card: #000000;
   --semantic-card-foreground: #FFFFFF;
+  --semantic-surface: #000000;
+  --semantic-surface-foreground: #FFFFFF;
   --semantic-muted: #333333;
   --semantic-muted-foreground: #CCCCCC;
   --semantic-border: #FFFFFF;
@@ -253,6 +283,129 @@
   --semantic-secondary-foreground: #000000;
   --semantic-accent: #00FFFF;
   --semantic-accent-foreground: #000000;
+  --semantic-focus-ring: #FFFF00;
+  --semantic-success: #00FF00;
+  --semantic-success-foreground: #000000;
+  --semantic-warning: #FFFF00;
+  --semantic-warning-foreground: #000000;
+  --semantic-danger: #FF5F5F;
+  --semantic-danger-foreground: #000000;
+  --semantic-info: #00FFFF;
+  --semantic-info-foreground: #000000;
+}
+
+/* Environment accent contracts. These decorate environment identity only. */
+:root,
+:root[data-environment="home"] {
+  --environment-accent: #FF7F3F;
+  --environment-accent-foreground: #0F172A;
+  --environment-accent-muted: #FFE4D1;
+  --environment-accent-border: #FF7F3F;
+}
+
+:root[data-environment="okedi"] {
+  --environment-accent: #7C3AED;
+  --environment-accent-foreground: #FFFFFF;
+  --environment-accent-muted: #F3E8FF;
+  --environment-accent-border: #8B5CF6;
+}
+
+:root[data-environment="yuki"] {
+  --environment-accent: #0891B2;
+  --environment-accent-foreground: #FFFFFF;
+  --environment-accent-muted: #CFFAFE;
+  --environment-accent-border: #06B6D4;
+}
+
+:root[data-environment="amara"] {
+  --environment-accent: #BE185D;
+  --environment-accent-foreground: #FFFFFF;
+  --environment-accent-muted: #FCE7F3;
+  --environment-accent-border: #EC4899;
+}
+
+[data-environment="home"] {
+  --environment-accent: #FF7F3F;
+  --environment-accent-foreground: #0F172A;
+  --environment-accent-muted: #FFE4D1;
+  --environment-accent-border: #FF7F3F;
+}
+
+[data-environment="okedi"] {
+  --environment-accent: #7C3AED;
+  --environment-accent-foreground: #FFFFFF;
+  --environment-accent-muted: #F3E8FF;
+  --environment-accent-border: #8B5CF6;
+}
+
+[data-environment="yuki"] {
+  --environment-accent: #0891B2;
+  --environment-accent-foreground: #FFFFFF;
+  --environment-accent-muted: #CFFAFE;
+  --environment-accent-border: #06B6D4;
+}
+
+[data-environment="amara"] {
+  --environment-accent: #BE185D;
+  --environment-accent-foreground: #FFFFFF;
+  --environment-accent-muted: #FCE7F3;
+  --environment-accent-border: #EC4899;
+}
+
+.dark [data-environment="home"] {
+  --environment-accent: #FB923C;
+  --environment-accent-foreground: #0F172A;
+  --environment-accent-muted: #431407;
+  --environment-accent-border: #FDBA74;
+}
+
+.dark [data-environment="okedi"] {
+  --environment-accent: #A78BFA;
+  --environment-accent-foreground: #1E1B4B;
+  --environment-accent-muted: #312E81;
+  --environment-accent-border: #C4B5FD;
+}
+
+.dark [data-environment="yuki"] {
+  --environment-accent: #22D3EE;
+  --environment-accent-foreground: #083344;
+  --environment-accent-muted: #164E63;
+  --environment-accent-border: #67E8F9;
+}
+
+.dark [data-environment="amara"] {
+  --environment-accent: #F472B6;
+  --environment-accent-foreground: #500724;
+  --environment-accent-muted: #831843;
+  --environment-accent-border: #F9A8D4;
+}
+
+.dark[data-environment="home"] {
+  --environment-accent: #FB923C;
+  --environment-accent-foreground: #0F172A;
+  --environment-accent-muted: #431407;
+  --environment-accent-border: #FDBA74;
+}
+
+.dark[data-environment="okedi"] {
+  --environment-accent: #A78BFA;
+  --environment-accent-foreground: #1E1B4B;
+  --environment-accent-muted: #312E81;
+  --environment-accent-border: #C4B5FD;
+}
+
+.dark[data-environment="yuki"] {
+  --environment-accent: #22D3EE;
+  --environment-accent-foreground: #083344;
+  --environment-accent-muted: #164E63;
+  --environment-accent-border: #67E8F9;
+}
+
+.dark[data-environment="amara"] {
+  --environment-accent: #F472B6;
+  --environment-accent-foreground: #500724;
+  --environment-accent-muted: #831843;
+  --environment-accent-border: #F9A8D4;
 }
 
 /* Breakpoints - for media query helpers */

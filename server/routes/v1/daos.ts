@@ -77,12 +77,14 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
       .from(daoMemberships)
       .groupBy(daoMemberships.daoId);
 
-    // Get user's DAO memberships
+    // Get user's DAO memberships (including status and ban flags)
     const userMemberships = await db
       .select({
         daoId: daoMemberships.daoId,
         role: daoMemberships.role,
         joinedAt: daoMemberships.joinedAt,
+        status: daoMemberships.status,
+        isBanned: daoMemberships.isBanned,
       })
       .from(daoMemberships)
       .where(eq(daoMemberships.userId, userId));
@@ -104,8 +106,9 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
     });
 
     const membershipMap = new Map();
-    userMemberships.forEach(({ daoId, role, joinedAt }) => {
-      membershipMap.set(daoId, { role, joinedAt });
+    userMemberships.forEach(({ daoId, role, joinedAt, status, isBanned }) => {
+      const effectiveStatus = isBanned ? 'banned' : (status || 'approved');
+      membershipMap.set(daoId, { role, joinedAt, status: effectiveStatus, isBanned: Boolean(isBanned) });
     });
 
     const proposalCountMap = new Map();
@@ -128,6 +131,9 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
         logger.warn(`Could not compute treasury balance for DAO ${dao.id}:`, { error: String(error) });
       }
       
+      const membershipStatus = membership ? membership.status : null;
+      const isApprovedMember = membershipStatus === 'approved' && !membership?.isBanned;
+
       return {
         id: dao.id,
         name: dao.name,
@@ -135,9 +141,10 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
         memberCount,
         treasuryBalance,
         treasuryBalanceCurrency: treasuryBalance === null ? null : 'USD',
-        role: membership?.role || null,
-        isJoined: !!membership,
-        joinedAt: membership?.joinedAt || null,
+        role: isApprovedMember ? membership?.role || null : null,
+        isJoined: isApprovedMember,
+        membershipStatus,
+        joinedAt: isApprovedMember ? membership?.joinedAt || null : null,
         activeProposals,
         recentActivity: activeProposals > 0 ? `${activeProposals} active proposals` : 'No recent activity',
         causeTags: dao.causeTags || [],

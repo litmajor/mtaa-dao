@@ -1,4 +1,10 @@
-import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  CancelledError,
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { AuthApiError, authClient } from "@/utils/authClient";
 import authChannel from "@/utils/authChannel";
@@ -13,6 +19,28 @@ import authChannel from "@/utils/authChannel";
  * Identity, role and superuser status are never persisted in or trusted from localStorage.
  */
 export const AUTH_QUERY_KEY = ["/api/auth/user"] as const;
+export const AUTH_IDENTITY_QUERY_KEY = ["auth", "identity-transition"] as const;
+
+export interface IdentityTransitionState {
+  userId: string | null;
+  identityGeneration: number;
+  isTransitionSettled: boolean;
+}
+
+interface AuthIdentityRecord extends IdentityTransitionState {
+  verifiedUserId: string | null;
+  hasVerifiedIdentity: boolean;
+  requestGeneration: number;
+}
+
+const INITIAL_AUTH_IDENTITY_RECORD: AuthIdentityRecord = {
+  userId: null,
+  identityGeneration: 0,
+  isTransitionSettled: false,
+  verifiedUserId: null,
+  hasVerifiedIdentity: false,
+  requestGeneration: 0,
+};
 
 export interface AuthSessionUser {
   id: string;
@@ -37,7 +65,7 @@ export interface AuthSessionUser {
   token?: string | null;
 }
 
-interface AuthResponse {
+export interface AuthResponse {
   success: boolean;
   data?: {
     user: AuthSessionUser;
@@ -90,9 +118,16 @@ export function isSuperUser(user: AuthSessionUser | null | undefined): boolean {
  * Mark the session as signed out everywhere in this tab: drops all cached server data
  * and pins the auth query to a signed-out result (no network call, no refetch loop).
  */
-export function applySignedOut(queryClient: QueryClient): void {
-  queryClient.clear();
-  queryClient.setQueryData<AuthResponse>(AUTH_QUERY_KEY as unknown as unknown[], { success: false });
+export async function applySignedOut(
+  queryClient: QueryClient,
+  requestGeneration = beginIdentityVerification(queryClient),
+): Promise<boolean> {
+  return publishVerifiedAuthResponse(
+    queryClient,
+    requestGeneration,
+    { success: false },
+    true,
+  );
 }
 
 function toCache(user: AuthSessionUser): AuthResponse {
@@ -100,61 +135,187 @@ function toCache(user: AuthSessionUser): AuthResponse {
   return { success: true, data: { user, accessToken: '' } };
 }
 
-export function useAuth() {
-  // React Query's QueryClient typings in this repo are slightly different; narrow to any where we call imperative methods
-  const queryClient = useQueryClient() as any;
-  const navigate = useNavigate();
+function getIdentityRecord(queryClient: QueryClient): AuthIdentityRecord {
+  return queryClient.getQueryData<AuthIdentityRecord>(AUTH_IDENTITY_QUERY_KEY)
+    ?? INITIAL_AUTH_IDENTITY_RECORD;
+}
 
-  const queryFn = async (): Promise<AuthResponse> => {
-    try {
-      // /api/auth/user responds with { success, data: { user } }; authClient unwraps `data`.
-      const payload = await authClient.get<AuthSessionUser | { user: AuthSessionUser }>("/api/auth/user");
-      const user = (payload as { user?: AuthSessionUser })?.user ?? (payload as AuthSessionUser);
-      return toCache(user);
-    } catch (err) {
-      if (err instanceof AuthApiError && err.statusCode === 401) {
-        return { success: false };
-      }
-      throw err;
-    }
+export function getIdentityTransitionState(queryClient: QueryClient): IdentityTransitionState {
+  const { userId, identityGeneration, isTransitionSettled } = getIdentityRecord(queryClient);
+  return { userId, identityGeneration, isTransitionSettled };
+}
+
+function setIdentityRecord(queryClient: QueryClient, record: AuthIdentityRecord): void {
+  queryClient.setQueryData(AUTH_IDENTITY_QUERY_KEY, record);
+}
+
+function beginIdentityVerification(queryClient: QueryClient): number {
+  const current = getIdentityRecord(queryClient);
+  const requestGeneration = current.requestGeneration + 1;
+  setIdentityRecord(queryClient, {
+    ...current,
+    userId: null,
+    isTransitionSettled: false,
+    requestGeneration,
+  });
+  return requestGeneration;
+}
+
+function settleIdentityVerificationFailure(
+  queryClient: QueryClient,
+  requestGeneration: number,
+): void {
+  const current = getIdentityRecord(queryClient);
+  if (current.requestGeneration !== requestGeneration) return;
+
+  // Keep the last verified identity for comparison, but require a successful retry before reuse.
+  setIdentityRecord(queryClient, {
+    ...current,
+    userId: null,
+    isTransitionSettled: true,
+  });
+}
+
+function isAuthLifecycleQuery(queryKey: readonly unknown[]): boolean {
+  return (
+    (queryKey.length === AUTH_QUERY_KEY.length && queryKey[0] === AUTH_QUERY_KEY[0])
+    || (
+      queryKey.length === AUTH_IDENTITY_QUERY_KEY.length
+      && queryKey[0] === AUTH_IDENTITY_QUERY_KEY[0]
+      && queryKey[1] === AUTH_IDENTITY_QUERY_KEY[1]
+    )
+  );
+}
+
+async function clearNonAuthQueryState(queryClient: QueryClient): Promise<void> {
+  const isNonAuthQuery = (query: { queryKey: readonly unknown[] }) =>
+    !isAuthLifecycleQuery(query.queryKey);
+  const cancellation = queryClient.cancelQueries({ predicate: isNonAuthQuery });
+  queryClient.removeQueries({ predicate: isNonAuthQuery });
+  await cancellation;
+}
+
+async function publishVerifiedAuthResponse(
+  queryClient: QueryClient,
+  requestGeneration: number,
+  response: AuthResponse,
+  forceClear = false,
+): Promise<boolean> {
+  let current = getIdentityRecord(queryClient);
+  if (current.requestGeneration !== requestGeneration) return false;
+
+  const nextUserId = response.success ? response.data?.user.id ?? null : null;
+  const identityChanged = current.hasVerifiedIdentity
+    && current.verifiedUserId !== nextUserId;
+
+  if (forceClear || identityChanged) {
+    await clearNonAuthQueryState(queryClient);
+    current = getIdentityRecord(queryClient);
+    if (current.requestGeneration !== requestGeneration) return false;
+  }
+
+  const nextRecord: AuthIdentityRecord = {
+    userId: nextUserId,
+    identityGeneration: current.identityGeneration + (identityChanged ? 1 : 0),
+    isTransitionSettled: true,
+    verifiedUserId: nextUserId,
+    hasVerifiedIdentity: true,
+    requestGeneration,
   };
 
-  // Build options as `any` to allow use of older/newer react-query option names
-  const queryOptions: any = {
+  queryClient.setQueryData(AUTH_QUERY_KEY, response);
+  setIdentityRecord(queryClient, nextRecord);
+  return true;
+}
+
+export async function verifyAuthSession(queryClient: QueryClient): Promise<AuthResponse> {
+  const requestGeneration = beginIdentityVerification(queryClient);
+
+  try {
+    const payload = await authClient.get<AuthSessionUser | { user: AuthSessionUser }>('/api/auth/user');
+    const user = (payload as { user?: AuthSessionUser })?.user ?? payload as AuthSessionUser;
+    if (!user || typeof user.id !== 'string' || user.id.length === 0) {
+      throw new Error('Session verification did not return a valid user ID');
+    }
+
+    const response = toCache(user);
+    const published = await publishVerifiedAuthResponse(queryClient, requestGeneration, response);
+    if (!published) throw new CancelledError({ revert: true, silent: true });
+    return response;
+  } catch (error) {
+    if (error instanceof AuthApiError && error.statusCode === 401) {
+      const signedOut: AuthResponse = { success: false };
+      const published = await publishVerifiedAuthResponse(queryClient, requestGeneration, signedOut);
+      if (!published) throw new CancelledError({ revert: true, silent: true });
+      return signedOut;
+    }
+
+    settleIdentityVerificationFailure(queryClient, requestGeneration);
+    throw error;
+  }
+}
+
+export async function revalidateAuthSession(queryClient: QueryClient): Promise<void> {
+  beginIdentityVerification(queryClient);
+  await queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
+}
+
+export function useAuth() {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+
+  const { data: authData, isLoading: queryIsLoading, error, refetch } = useQuery<AuthResponse, unknown>({
     queryKey: AUTH_QUERY_KEY,
-    queryFn,
-    // A missing session is a normal signed-out state, not a transient query failure.
+    queryFn: () => verifyAuthSession(queryClient),
     retry: false,
-    staleTime: 5 * 60 * 1000, // 5 minutes
+    staleTime: 5 * 60 * 1000,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-  };
+  });
 
-  const { data: authData, isLoading, error, refetch } = useQuery<AuthResponse, unknown>(queryOptions as any);
+  const { data: identityRecord = INITIAL_AUTH_IDENTITY_RECORD } = useQuery<AuthIdentityRecord>({
+    queryKey: AUTH_IDENTITY_QUERY_KEY,
+    queryFn: () => getIdentityRecord(queryClient),
+    enabled: false,
+    initialData: INITIAL_AUTH_IDENTITY_RECORD,
+    staleTime: Infinity,
+  });
 
   const loginMutation = useMutation({
     mutationFn: async ({ email, password }: { email: string; password: string }) => {
-      // Login endpoint returns CSRF token in response + sets cookies
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: 'include',
-        body: JSON.stringify({ email, password }),
-      });
+      const requestGeneration = beginIdentityVerification(queryClient);
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: 'include',
+          body: JSON.stringify({ email, password }),
+        });
 
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.error || error.message || "Login failed");
+        if (!res.ok) {
+          const error = await res.json();
+          throw new Error(error.error || error.message || "Login failed");
+        }
+
+        return { payload: await res.json(), requestGeneration };
+      } catch (error) {
+        settleIdentityVerificationFailure(queryClient, requestGeneration);
+        throw error;
       }
-
-      return res.json();
     },
-    onSuccess: (data) => {
-      if (data.success && data.data?.user) {
-        queryClient.setQueryData(AUTH_QUERY_KEY, toCache(data.data.user));
+    onSuccess: async ({ payload, requestGeneration }) => {
+      if (payload.success && payload.data?.user) {
+        const published = await publishVerifiedAuthResponse(
+          queryClient,
+          requestGeneration,
+          toCache(payload.data.user),
+        );
+        if (!published) return;
         // Other tabs re-verify against the cookie session instead of trusting a broadcast payload.
         authChannel.postAuthMessage({ type: 'login', payload: {} });
+      } else {
+        settleIdentityVerificationFailure(queryClient, requestGeneration);
       }
       navigate("/dashboard");
     },
@@ -165,9 +326,11 @@ export function useAuth() {
       // Use authClient which ensures cookies are sent
       return authClient.post("/api/auth/logout", {});
     },
+    onMutate: () => beginIdentityVerification(queryClient),
     // onSettled (not onSuccess): the local session must end even if the API call fails.
-    onSettled: () => {
-      applySignedOut(queryClient);
+    onSettled: async (_data, _error, _variables, requestGeneration) => {
+      const signedOut = await applySignedOut(queryClient, requestGeneration);
+      if (!signedOut) return;
       authChannel.postAuthMessage({ type: 'logout', payload: {} });
       navigate("/login", { replace: true });
     },
@@ -180,27 +343,40 @@ export function useAuth() {
       name: string;
       walletAddress?: string;
     }) => {
-      const res = await fetch("/api/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: 'include',
-        body: JSON.stringify({ email, password, name, walletAddress }),
-      });
+      const requestGeneration = beginIdentityVerification(queryClient);
+      try {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: 'include',
+          body: JSON.stringify({ email, password, name, walletAddress }),
+        });
 
-      const payload = await res.json() as RegistrationResponse;
-      if (!res.ok) {
-        const message = typeof payload.error === 'string'
-          ? payload.error
-          : payload.error?.message;
-        throw new Error(message || "Registration failed");
+        const payload = await res.json() as RegistrationResponse;
+        if (!res.ok) {
+          const message = typeof payload.error === 'string'
+            ? payload.error
+            : payload.error?.message;
+          throw new Error(message || "Registration failed");
+        }
+
+        return { payload, requestGeneration };
+      } catch (error) {
+        settleIdentityVerificationFailure(queryClient, requestGeneration);
+        throw error;
       }
-
-      return payload;
     },
-    onSuccess: (data) => {
-      if (data.success && data.data?.user) {
-        queryClient.setQueryData(AUTH_QUERY_KEY, toCache(data.data.user));
+    onSuccess: async ({ payload, requestGeneration }) => {
+      if (payload.success && payload.data?.user) {
+        const published = await publishVerifiedAuthResponse(
+          queryClient,
+          requestGeneration,
+          toCache(payload.data.user),
+        );
+        if (!published) return;
         navigate("/dashboard");
+      } else {
+        settleIdentityVerificationFailure(queryClient, requestGeneration);
       }
     },
   });
@@ -208,17 +384,22 @@ export function useAuth() {
   /** Re-verify the session against the server (e.g. right after an out-of-band login like admin-login). */
   const refetchUser = async (): Promise<AuthSessionUser | null> => {
     const result = await refetch();
-    return result.data?.data?.user ?? null;
+    const user = result.data?.data?.user ?? null;
+    const identity = getIdentityTransitionState(queryClient);
+    return identity.isTransitionSettled && identity.userId === (user?.id ?? null)
+      ? user
+      : null;
   };
 
   /** Rotate the access cookie, then re-read the verified user. Signs out locally if refresh fails. */
   const refreshSession = async (): Promise<void> => {
+    const requestGeneration = beginIdentityVerification(queryClient);
     try {
       await authClient.post('/api/auth/refresh-token');
       await refetchUser();
     } catch (err) {
-      applySignedOut(queryClient);
-      authChannel.postAuthMessage({ type: 'logout', payload: {} });
+      const signedOut = await applySignedOut(queryClient, requestGeneration);
+      if (signedOut) authChannel.postAuthMessage({ type: 'logout', payload: {} });
       throw err;
     }
   };
@@ -230,14 +411,30 @@ export function useAuth() {
   const switchRole = async (role: string): Promise<AuthSessionUser> => {
     const updated = await authClient.post<AuthSessionUser | { user: AuthSessionUser }>('/api/auth/switch-role', { role });
     const user = (updated as { user?: AuthSessionUser })?.user ?? (updated as AuthSessionUser);
-    queryClient.setQueryData(AUTH_QUERY_KEY, toCache(user));
+    const identity = getIdentityRecord(queryClient);
+    if (identity.hasVerifiedIdentity && identity.verifiedUserId !== user.id) {
+      const requestGeneration = beginIdentityVerification(queryClient);
+      await publishVerifiedAuthResponse(queryClient, requestGeneration, toCache(user));
+    } else {
+      queryClient.setQueryData(AUTH_QUERY_KEY, toCache(user));
+    }
     return user;
   };
 
-  const user = authData?.data?.user ?? null;
+  const sessionUser = authData?.success ? authData.data?.user ?? null : null;
+  const identityTransition: IdentityTransitionState = {
+    userId: identityRecord.userId,
+    identityGeneration: identityRecord.identityGeneration,
+    isTransitionSettled: identityRecord.isTransitionSettled,
+  };
+  const identityMatchesSession = identityTransition.isTransitionSettled
+    && identityTransition.userId === (sessionUser?.id ?? null);
+  const user = identityMatchesSession ? sessionUser : null;
+  const isLoading = queryIsLoading || !identityTransition.isTransitionSettled;
 
   return {
     user,
+    identityTransition,
     // Credentials are httpOnly cookies: there is no JS-readable access token. Callers must send
     // `credentials: 'include'` (or use authClient) instead of an Authorization header.
     token: null as string | null,
@@ -246,7 +443,7 @@ export function useAuth() {
     isAdmin: isAdminUser(user),
     isSuperUser: isSuperUser(user),
     // error from useQuery may be unknown; normalize safely
-    error: ((error as any)?.message as string) || null,
+    error: error instanceof CancelledError ? null : ((error as any)?.message as string) || null,
     login: loginMutation.mutate,
     loginAsync: loginMutation.mutateAsync,
     logout: logoutMutation.mutate,
@@ -258,7 +455,7 @@ export function useAuth() {
     isLoginLoading: loginMutation.isPending,
     isLogoutLoading: logoutMutation.isPending,
     isRegisterLoading: registerMutation.isPending,
-    registrationMessage: registerMutation.data?.message ?? null,
+    registrationMessage: registerMutation.data?.payload.message ?? null,
     registrationError: registerMutation.error instanceof Error
       ? registerMutation.error.message
       : null,

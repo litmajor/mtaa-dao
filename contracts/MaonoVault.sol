@@ -10,6 +10,7 @@ import "./security/ReentrancyGuardUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/math/Math.sol";
+import "./interfaces/IStrategyAllocationManager.sol";
 
 interface IMTAAToken {
     function burn(uint256 amount) external;
@@ -93,7 +94,7 @@ interface IPriceOracle {
  *        clock, so borrowed MTAA earns nothing.
  * ──────────────────────────────────────────────────────────────────────────────
  */
-contract MaonoVault_Phase1B is
+contract MaonoVault is
     ERC4626Upgradeable,
     Ownable2StepUpgradeable,
     ReentrancyGuardUpgradeable,
@@ -106,6 +107,7 @@ contract MaonoVault_Phase1B is
     // ======================================================================
     enum VaultType   { SAVINGS, ESCROW, BUSINESS, INVESTING, CUSTOM }
     enum VaultStatus { ACTIVE, HIBERNATING, CLOSED }
+    enum OwnershipType { PERSONAL, DAO }
 
     /// @notice Single vault-level state. No per-address mapping — one owner, one state.
     struct VaultState {
@@ -168,6 +170,14 @@ contract MaonoVault_Phase1B is
     /// @notice P2-2: upper bound on the reactivation catch-up, so the vault can always be revived.
     uint256 public constant MAX_CATCHUP_MONTHS = 12;
 
+    /// @notice Phase 2A: optional StrategyAllocationManager for curated multi-strategy NAV & allocation.
+    address public strategyAllocationManager;
+
+    /// @notice DAO-Owned MaonoVault metadata (PERSONAL by default; DAO when initialized via initializeDao).
+    OwnershipType public ownershipType;
+    bytes32 public beneficiaryDaoId;
+    address public beneficiaryTreasury;
+
     // ======================================================================
     // EVENTS
     // ======================================================================
@@ -184,6 +194,16 @@ contract MaonoVault_Phase1B is
     event BurnPercentageUpdated(uint256 index, uint256 newValue, uint256 timestamp);
     event MtaaStaked(uint256 amount, uint256 totalStaked, uint256 stakedSince);
     event MtaaUnstaked(uint256 amount, uint256 totalStaked);
+    event StrategyAllocationManagerUpdated(address indexed oldManager, address indexed newManager);
+    event StrategyManagerApprovalUpdated(address indexed manager, uint256 allowance);
+    event DaoVaultInitialized(
+        address indexed daoOwner,
+        bytes32 indexed beneficiaryDaoId,
+        address indexed beneficiaryTreasury,
+        VaultType vaultType,
+        string name,
+        uint256 timestamp
+    );
 
     // ======================================================================
     // ERRORS
@@ -201,6 +221,12 @@ contract MaonoVault_Phase1B is
     error AssetTransferMismatch();
     error MtaaCannotBeTheAsset();
     error InsufficientStake();
+    error StrategyValuationImpaired();
+    error InvalidStrategyManager();
+    error StrategyManagerNotSet();
+    error InsufficientLiquidityForWithdrawal(uint256 requested, uint256 available);
+    error UnauthorizedDaoRedemptionRecipient(address recipient);
+    error InvalidDaoMetadata();
 
     // ======================================================================
     // MODIFIERS
@@ -273,52 +299,76 @@ contract MaonoVault_Phase1B is
         address       _mtaaToken,
         address       _priceOracle
     ) external initializer {
-        if (_daoTreasury == address(0) || _mtaaToken == address(0)) revert ZeroAddress();
+        _initCore(_asset, _name, _symbol, _vaultOwner, _vaultType, _daoTreasury, _mtaaToken, _priceOracle);
+        ownershipType = OwnershipType.PERSONAL;
+        emit VaultInitialized(_vaultOwner, VaultType(_vaultType), _name, block.timestamp);
+    }
+
+    function initializeDao(
+        address       _asset,
+        string memory _name,
+        string memory _symbol,
+        address       _daoOwner,
+        uint8         _vaultType,
+        address       _platformTreasury,
+        address       _mtaaToken,
+        address       _priceOracle,
+        bytes32       _beneficiaryDaoId,
+        address       _beneficiaryTreasury
+    ) external initializer {
+        if (_beneficiaryDaoId == bytes32(0) || _beneficiaryTreasury == address(0)) revert InvalidDaoMetadata();
+        _initCore(_asset, _name, _symbol, _daoOwner, _vaultType, _platformTreasury, _mtaaToken, _priceOracle);
+        ownershipType = OwnershipType.DAO;
+        beneficiaryDaoId = _beneficiaryDaoId;
+        beneficiaryTreasury = _beneficiaryTreasury;
+        emit VaultInitialized(_daoOwner, VaultType(_vaultType), _name, block.timestamp);
+        emit DaoVaultInitialized(_daoOwner, _beneficiaryDaoId, _beneficiaryTreasury, VaultType(_vaultType), _name, block.timestamp);
+    }
+
+    function _initCore(
+        address       _asset,
+        string memory _name,
+        string memory _symbol,
+        address       _vaultOwner,
+        uint8         _vaultType,
+        address       _daoTreasury,
+        address       _mtaaToken,
+        address       _priceOracle
+    ) internal {
+        if (_vaultOwner == address(0) || _daoTreasury == address(0) || _mtaaToken == address(0)) revert ZeroAddress();
         if (_vaultType > 4) revert InvalidVaultType();
-        // M-1: staked MTAA is custodied by the vault, so it must not be the ERC4626
-        // underlying — otherwise a stake would inflate totalAssets().
         if (_mtaaToken == _asset) revert MtaaCannotBeTheAsset();
 
-        // Init OZ upgradeable base contracts
         __ERC20_init(_name, _symbol);
         __ERC4626_init(IERC20(_asset));
         __Ownable_init(_vaultOwner);
         __ReentrancyGuard_init();
         __Pausable_init();
 
-        // P2-1: the deployer of the clone (the factory) administers fee economics.
         platformAdmin = msg.sender;
-
-        // Vault config
         vaultType   = VaultType(_vaultType);
         daoTreasury = _daoTreasury;
         mtaaToken   = _mtaaToken;
         priceOracle = _priceOracle;
 
-        // Default upkeep costs (Celo-optimised, MTAA)
-        UPKEEP_COSTS_MONTHLY[0] = 15 ether;   // SAVINGS
-        UPKEEP_COSTS_MONTHLY[1] = 20 ether;   // ESCROW
-        UPKEEP_COSTS_MONTHLY[2] = 40 ether;   // BUSINESS
-        UPKEEP_COSTS_MONTHLY[3] = 60 ether;   // INVESTING
-        UPKEEP_COSTS_MONTHLY[4] = 80 ether;   // CUSTOM
+        UPKEEP_COSTS_MONTHLY[0] = 15 ether;
+        UPKEEP_COSTS_MONTHLY[1] = 20 ether;
+        UPKEEP_COSTS_MONTHLY[2] = 40 ether;
+        UPKEEP_COSTS_MONTHLY[3] = 60 ether;
+        UPKEEP_COSTS_MONTHLY[4] = 80 ether;
 
-        // Default burn splits (basis points, 10000 = 100%)
-        BURN_PERCENTAGES[0] = 10000;  // SAVINGS:    100% burn
-        BURN_PERCENTAGES[1] = 5000;   // ESCROW:      50% burn / 50% treasury
-        BURN_PERCENTAGES[2] = 5000;   // BUSINESS:    50 / 50
-        BURN_PERCENTAGES[3] = 3000;   // INVESTING:   30% burn / 70% treasury
-        BURN_PERCENTAGES[4] = 3000;   // CUSTOM:      30 / 70
+        BURN_PERCENTAGES[0] = 10000;
+        BURN_PERCENTAGES[1] = 5000;
+        BURN_PERCENTAGES[2] = 5000;
+        BURN_PERCENTAGES[3] = 3000;
+        BURN_PERCENTAGES[4] = 3000;
 
-        // Oracle safety defaults
         oracleCircuitEnabled = true;
         minAllowedUsdCents   = 1;
         maxAllowedUsdCents   = 1_000_000;
 
-        // FIX: Single vault state initialisation
         vaultState.status            = VaultStatus.ACTIVE;
         vaultState.lastUpkeepPayment = block.timestamp;
-
-        emit VaultInitialized(_vaultOwner, VaultType(_vaultType), _name, block.timestamp);
     }
 
     // ======================================================================
@@ -360,6 +410,52 @@ contract MaonoVault_Phase1B is
         if (newValue > 10000) revert InvalidAmount();
         BURN_PERCENTAGES[index] = newValue;
         emit BurnPercentageUpdated(index, newValue, block.timestamp);
+    }
+
+    /**
+     * @notice Phase 2A: Connect or disconnect the platform-approved StrategyAllocationManager.
+     * @dev    Revokes any residual allowance on the previous manager before switching.
+     */
+    function setStrategyAllocationManager(address _manager) external onlyPlatform {
+        address old = strategyAllocationManager;
+        if (old != address(0)) {
+            IERC20(asset()).forceApprove(old, 0);
+            emit StrategyManagerApprovalUpdated(old, 0);
+        }
+        if (_manager != address(0)) {
+            try IStrategyAllocationManager(_manager).isVaultInitialized(address(this)) returns (bool initialized) {
+                if (!initialized) revert InvalidStrategyManager();
+            } catch {
+                revert InvalidStrategyManager();
+            }
+            try IStrategyAllocationManager(_manager).getVaultAsset(address(this)) returns (address mgrAsset) {
+                if (mgrAsset != asset()) revert InvalidStrategyManager();
+            } catch {
+                revert InvalidStrategyManager();
+            }
+        }
+        strategyAllocationManager = _manager;
+        emit StrategyAllocationManagerUpdated(old, _manager);
+    }
+
+    /**
+     * @notice Phase 2A: Owner grants a bounded exact allowance to the connected StrategyAllocationManager.
+     */
+    function approveStrategyManager(uint256 amount) external onlyOwner nonReentrant {
+        address mgr = strategyAllocationManager;
+        if (mgr == address(0)) revert StrategyManagerNotSet();
+        IERC20(asset()).forceApprove(mgr, amount);
+        emit StrategyManagerApprovalUpdated(mgr, amount);
+    }
+
+    /**
+     * @notice Phase 2A: Owner revokes StrategyAllocationManager allowance to zero.
+     */
+    function revokeStrategyManagerApproval() external onlyOwner nonReentrant {
+        address mgr = strategyAllocationManager;
+        if (mgr == address(0)) revert StrategyManagerNotSet();
+        IERC20(asset()).forceApprove(mgr, 0);
+        emit StrategyManagerApprovalUpdated(mgr, 0);
     }
 
     /// @dev P2-2: the pause clock is what makes the freeze bounded (see whenExitsOpen).
@@ -592,10 +688,68 @@ contract MaonoVault_Phase1B is
     //                keep the assets, donating them to the existing shareholders.
     // FIX #5 (P2-2): exits are subject to a *bounded* freeze, not an indefinite one.
 
+    function totalAssets() public view override returns (uint256) {
+        if (strategyAllocationManager == address(0)) {
+            return super.totalAssets();
+        }
+        return IStrategyAllocationManager(strategyAllocationManager).getVaultAccounting(address(this)).totalNav;
+    }
+
+    function getStrategyImpairmentStatus() public view returns (bool impaired, string memory reason) {
+        if (strategyAllocationManager == address(0)) {
+            return (false, "");
+        }
+        try IStrategyAllocationManager(strategyAllocationManager).getVaultAccounting(address(this)) returns (
+            IStrategyAllocationManager.VaultAccountingSnapshot memory snap
+        ) {
+            if (snap.hasValuationFailure) {
+                return (true, "STRATEGY_VALUATION_IMPAIRED");
+            }
+            return (false, "");
+        } catch {
+            return (true, "STRATEGY_MANAGER_UNAVAILABLE");
+        }
+    }
+
+    function getVaultNavBreakdown()
+        external
+        view
+        returns (
+            uint256 idleAssets,
+            uint256 verifiedStrategyNav,
+            uint256 totalNav,
+            uint256 impairedAssets,
+            bool isImpaired,
+            string memory impairmentReason
+        )
+    {
+        if (strategyAllocationManager == address(0)) {
+            uint256 idle = super.totalAssets();
+            return (idle, 0, idle, 0, false, "");
+        }
+        (isImpaired, impairmentReason) = getStrategyImpairmentStatus();
+        if (isImpaired && keccak256(bytes(impairmentReason)) == keccak256(bytes("STRATEGY_MANAGER_UNAVAILABLE"))) {
+            uint256 idle = super.totalAssets();
+            return (idle, 0, idle, 0, true, impairmentReason);
+        }
+        IStrategyAllocationManager.VaultAccountingSnapshot memory snap =
+            IStrategyAllocationManager(strategyAllocationManager).getVaultAccounting(address(this));
+        return (
+            snap.idleAssets,
+            snap.verifiedDeployedNav,
+            snap.totalNav,
+            snap.impairedOrUnverifiedAssets,
+            snap.hasValuationFailure,
+            impairmentReason
+        );
+    }
+
     function deposit(uint256 assets, address receiver)
         public override onlyActive whenNotPaused nonReentrant
         returns (uint256)
     {
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) revert StrategyValuationImpaired();
         uint256 shares = super.deposit(assets, receiver);
         if (shares == 0) revert ZeroShares();
         return shares;
@@ -605,6 +759,8 @@ contract MaonoVault_Phase1B is
         public override onlyActive whenNotPaused nonReentrant
         returns (uint256)
     {
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) revert StrategyValuationImpaired();
         if (shares == 0) revert ZeroShares();
         return super.mint(shares, receiver);
     }
@@ -613,6 +769,12 @@ contract MaonoVault_Phase1B is
         public override whenExitsOpen nonReentrant
         returns (uint256)
     {
+        if (ownershipType == OwnershipType.DAO && receiver != owner() && receiver != beneficiaryTreasury) {
+            revert UnauthorizedDaoRedemptionRecipient(receiver);
+        }
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) revert StrategyValuationImpaired();
+        _ensureWithdrawalLiquidity(assets);
         return super.withdraw(assets, receiver, shareOwner);
     }
 
@@ -620,7 +782,30 @@ contract MaonoVault_Phase1B is
         public override whenExitsOpen nonReentrant
         returns (uint256)
     {
+        if (ownershipType == OwnershipType.DAO && receiver != owner() && receiver != beneficiaryTreasury) {
+            revert UnauthorizedDaoRedemptionRecipient(receiver);
+        }
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) revert StrategyValuationImpaired();
+        uint256 neededAssets = previewRedeem(shares);
+        _ensureWithdrawalLiquidity(neededAssets);
         return super.redeem(shares, receiver, shareOwner);
+    }
+
+    function _ensureWithdrawalLiquidity(uint256 neededAssets) internal {
+        if (neededAssets == 0) return;
+        IERC20 underlying = IERC20(asset());
+        uint256 idle = underlying.balanceOf(address(this));
+        if (idle >= neededAssets) return;
+
+        if (strategyAllocationManager != address(0)) {
+            IStrategyAllocationManager(strategyAllocationManager).sourceLiquidityForVault(neededAssets - idle);
+            idle = underlying.balanceOf(address(this));
+        }
+
+        if (idle < neededAssets) {
+            revert InsufficientLiquidityForWithdrawal(neededAssets, idle);
+        }
     }
 
     // FIX #6 (M-2): `totalAssets()` is the vault's own balance, so a share issued
@@ -640,22 +825,41 @@ contract MaonoVault_Phase1B is
     // integrators never quote an amount the vault would reject.
     function maxDeposit(address receiver) public view override returns (uint256) {
         if (vaultState.status == VaultStatus.HIBERNATING || paused()) return 0;
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) return 0;
         return super.maxDeposit(receiver);
     }
 
     function maxMint(address receiver) public view override returns (uint256) {
         if (vaultState.status == VaultStatus.HIBERNATING || paused()) return 0;
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) return 0;
         return super.maxMint(receiver);
     }
 
     function maxWithdraw(address shareOwner) public view override returns (uint256) {
         if (!exitsOpen()) return 0;
-        return super.maxWithdraw(shareOwner);
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) return 0;
+        uint256 ownerMax = super.maxWithdraw(shareOwner);
+        if (strategyAllocationManager == address(0)) return ownerMax;
+        uint256 liquid = IStrategyAllocationManager(strategyAllocationManager)
+            .getVaultAccounting(address(this))
+            .immediatelyWithdrawableAssets;
+        return ownerMax < liquid ? ownerMax : liquid;
     }
 
     function maxRedeem(address shareOwner) public view override returns (uint256) {
         if (!exitsOpen()) return 0;
-        return super.maxRedeem(shareOwner);
+        (bool impaired, ) = getStrategyImpairmentStatus();
+        if (impaired) return 0;
+        uint256 ownerMax = super.maxRedeem(shareOwner);
+        if (strategyAllocationManager == address(0)) return ownerMax;
+        uint256 liquid = IStrategyAllocationManager(strategyAllocationManager)
+            .getVaultAccounting(address(this))
+            .immediatelyWithdrawableAssets;
+        uint256 maxSharesFromLiquid = previewWithdraw(liquid);
+        return ownerMax < maxSharesFromLiquid ? ownerMax : maxSharesFromLiquid;
     }
 
     // ======================================================================

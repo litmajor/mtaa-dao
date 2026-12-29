@@ -17,9 +17,10 @@
  */
 
 import { ethers } from 'ethers';
-import { db } from '../db';
-import { paymentTransactions, daos } from '../../shared/schema';
-import { eq } from 'drizzle-orm';
+import type { PoolClient } from 'pg';
+import { db, pool } from '../db';
+import { daoCreationTracker, paymentTransactions } from '../../shared/schema';
+import { and, eq } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { createWalletIfValid } from '../utils/cryptoWallet';
 import { ExchangeRateService } from './exchangeRateService';
@@ -27,6 +28,7 @@ import { daoDeployHandler } from '../api/dao_deploy';
 import type { DaoDeployRequest } from '../api/dao_deploy';
 import { resolveProviderUrls } from './providerBootstrap';
 import { ResilientRpcProvider } from './resilientRpcProvider';
+import { daoAbusePreventionService } from './daoAbusePreventionService';
 
 const logger = new Logger('dao-spawn-service');
 
@@ -149,9 +151,102 @@ export async function triggerDAOSpawnFromPayment(txReference: string): Promise<v
     return;
   }
 
+  let spawnLock: PoolClient | undefined;
   try {
-    // 2. Mark spawn as in-progress via CommandBus
-    const processingResult = await commandBus.dispatch({
+    spawnLock = await pool.connect();
+    await spawnLock.query(
+      'SELECT pg_advisory_lock(hashtext($1), hashtext($2))',
+      ['dao-spawn-founder', txRecord.userId],
+    );
+
+    const [latestRecord] = await db
+      .select()
+      .from(paymentTransactions)
+      .where(eq(paymentTransactions.reference, txReference))
+      .limit(1);
+    if (!latestRecord) throw new Error(`Payment ${txReference} disappeared during DAO spawn`);
+
+    const latestMetadata = latestRecord.metadata as any;
+    if (latestMetadata?.spawnStatus === 'completed') return;
+    if (['processing', 'reward_submitting', 'reconciliation_required'].includes(latestMetadata?.spawnStatus)) {
+      logger.warn(`[DAOSpawn] Requires reconciliation before retry: ${txReference}`, {
+        spawnStatus: latestMetadata.spawnStatus,
+      });
+      return;
+    }
+
+    const [existingCreation] = await db.select({ daoId: daoCreationTracker.daoId })
+      .from(daoCreationTracker)
+      .where(and(
+        eq(daoCreationTracker.userId, latestRecord.userId),
+        eq(daoCreationTracker.spawnReference, txReference),
+      ))
+      .limit(1);
+    let spawnTx = typeof latestMetadata.spawnTx === 'string' ? latestMetadata.spawnTx : undefined;
+    let foundingRewardStatus = latestMetadata.foundingRewardStatus as string | undefined;
+
+    if (!spawnTx && !existingCreation) {
+      const eligibility = await daoAbusePreventionService.canUserCreateDao(latestRecord.userId);
+      if (!eligibility.canCreate) {
+        const failureResult = await commandBus.dispatch({
+          id: crypto.randomUUID(),
+          type: PaymentCommandTypes.UpdatePaymentMetadata,
+          actor: 'system:dao-spawn',
+          correlationId: crypto.randomUUID(),
+          timestamp: new Date(),
+          payload: {
+            reference: txReference,
+            metadata: {
+              spawnStatus: 'spawn_failed',
+              spawnError: eligibility.reason || 'DAO creation is not currently allowed',
+            },
+          },
+        });
+        if (!failureResult.success) {
+          throw new Error(`Could not persist DAO spawn eligibility failure: ${failureResult.error || 'unknown error'}`);
+        }
+        return;
+      }
+
+      const processingResult = await commandBus.dispatch({
+        id: crypto.randomUUID(),
+        type: PaymentCommandTypes.UpdatePaymentMetadata,
+        actor: 'system:dao-spawn',
+        correlationId: crypto.randomUUID(),
+        timestamp: new Date(),
+        payload: { reference: txReference, metadata: { spawnStatus: 'processing' } },
+      });
+      if (!processingResult.success) {
+        throw new Error(`Could not mark DAO spawn as processing: ${processingResult.error || 'unknown error'}`);
+      }
+    }
+
+    // 3. Call DAOSpawnGateway.paySpawnFee() from platform wallet
+    if (!spawnTx && !existingCreation) {
+      const vaultIndex = DAO_TYPE_TO_VAULT_INDEX[daoType] ?? 0;
+      spawnTx = await callPaySpawnFee(founderWallet, vaultIndex, daoType);
+      const feeResult = await commandBus.dispatch({
+        id: crypto.randomUUID(),
+        type: PaymentCommandTypes.UpdatePaymentMetadata,
+        actor: 'system:dao-spawn',
+        correlationId: crypto.randomUUID(),
+        timestamp: new Date(),
+        payload: {
+          reference: txReference,
+          metadata: { spawnStatus: 'fee_paid', spawnTx },
+        },
+      });
+      if (!feeResult.success) {
+        throw new Error(`Could not persist DAO spawn fee transaction: ${feeResult.error || 'unknown error'}`);
+      }
+      logger.info(`[DAOSpawn] paySpawnFee tx: ${spawnTx}`);
+    }
+
+    // 4. Synthesize a pseudo-request object and call the DAO deploy handler
+    const daoResult = await deployDAOInternal(pendingDaoData, latestRecord.userId, txReference);
+    const daoId = daoResult?.daoId;
+    logger.info(`[DAOSpawn] DAO deployed: ${daoId}`);
+    const daoCreatedResult = await commandBus.dispatch({
       id: crypto.randomUUID(),
       type: PaymentCommandTypes.UpdatePaymentMetadata,
       actor: 'system:dao-spawn',
@@ -159,26 +254,54 @@ export async function triggerDAOSpawnFromPayment(txReference: string): Promise<v
       timestamp: new Date(),
       payload: {
         reference: txReference,
-        metadata: { spawnStatus: 'processing' }
-      }
+        metadata: { spawnStatus: 'dao_created', daoId, spawnTx },
+      },
     });
-    if (!processingResult.success) {
-      throw new Error(`Could not mark DAO spawn as processing: ${processingResult.error || 'unknown error'}`);
+    if (!daoCreatedResult.success) {
+      throw new Error(`Could not persist DAO creation result: ${daoCreatedResult.error || 'unknown error'}`);
     }
 
-    // 3. Call DAOSpawnGateway.paySpawnFee() from platform wallet
-    const vaultIndex = DAO_TYPE_TO_VAULT_INDEX[daoType] ?? 0;
-    const spawnTx = await callPaySpawnFee(founderWallet, vaultIndex, daoType);
-    logger.info(`[DAOSpawn] paySpawnFee tx: ${spawnTx}`);
-
-    // 4. Synthesize a pseudo-request object and call the DAO deploy handler
-    const daoResult = await deployDAOInternal(pendingDaoData, txRecord.userId);
-    const daoId = daoResult?.daoId;
-    logger.info(`[DAOSpawn] DAO deployed: ${daoId}`);
-
     // 5. Distribute founding MTAA reward to DAO treasury
-    if (daoId) {
-      await distributeFoundingReward(founderWallet, daoType);
+    if (
+      daoId &&
+      process.env.MTAA_REWARDS_MANAGER_ADDRESS &&
+      latestMetadata.foundingRewardAttempted !== true
+    ) {
+      const rewardStartResult = await commandBus.dispatch({
+        id: crypto.randomUUID(),
+        type: PaymentCommandTypes.UpdatePaymentMetadata,
+        actor: 'system:dao-spawn',
+        correlationId: crypto.randomUUID(),
+        timestamp: new Date(),
+        payload: {
+          reference: txReference,
+          metadata: { spawnStatus: 'reward_submitting', daoId, spawnTx },
+        },
+      });
+      if (!rewardStartResult.success) {
+        throw new Error(`Could not persist founding reward state: ${rewardStartResult.error || 'unknown error'}`);
+      }
+      const rewardAttempt = await distributeFoundingReward(founderWallet, daoType);
+      foundingRewardStatus = rewardAttempt.status;
+      const rewardResult = await commandBus.dispatch({
+        id: crypto.randomUUID(),
+        type: PaymentCommandTypes.UpdatePaymentMetadata,
+        actor: 'system:dao-spawn',
+        correlationId: crypto.randomUUID(),
+        timestamp: new Date(),
+        payload: {
+          reference: txReference,
+          metadata: {
+            spawnStatus: 'dao_created',
+            foundingRewardAttempted: true,
+            foundingRewardStatus,
+            ...('txHash' in rewardAttempt ? { foundingRewardTx: rewardAttempt.txHash } : {}),
+          },
+        },
+      });
+      if (!rewardResult.success) {
+        throw new Error(`Could not persist founding reward result: ${rewardResult.error || 'unknown error'}`);
+      }
     }
 
     // 6. Mark spawn complete
@@ -190,7 +313,12 @@ export async function triggerDAOSpawnFromPayment(txReference: string): Promise<v
       timestamp: new Date(),
       payload: {
         reference: txReference,
-        metadata: { spawnStatus: 'completed', daoId, spawnTx }
+        metadata: {
+          spawnStatus: 'completed',
+          daoId,
+          spawnTx,
+          ...(foundingRewardStatus ? { foundingRewardStatus } : {}),
+        }
       }
     });
     if (!completedResult.success) {
@@ -208,13 +336,24 @@ export async function triggerDAOSpawnFromPayment(txReference: string): Promise<v
       timestamp: new Date(),
       payload: {
         reference: txReference,
-        metadata: { spawnStatus: 'spawn_failed', spawnError: err.message }
+        metadata: { spawnStatus: 'reconciliation_required', spawnError: err.message }
       }
     });
     if (!failureResult.success) {
       logger.error(`[DAOSpawn] Could not persist failure state for tx: ${txReference}`, {
         error: failureResult.error,
       });
+    }
+  } finally {
+    if (spawnLock) {
+      try {
+        await spawnLock.query(
+          'SELECT pg_advisory_unlock(hashtext($1), hashtext($2))',
+          ['dao-spawn-founder', txRecord.userId],
+        );
+      } finally {
+        spawnLock.release();
+      }
     }
   }
 }
@@ -302,11 +441,13 @@ async function callPaySpawnFee(
 async function deployDAOInternal(
   pendingDaoData: DaoDeployRequest,
   founderUserId: string | null,
+  spawnReference: string,
 ): Promise<{ daoId: string }> {
   return new Promise((resolve, reject) => {
     // Synthetic Express-like request/response pair
     const req: any = {
       body: pendingDaoData,
+      internalDaoSpawnReference: spawnReference,
       // The founder is the account that initiated (and owns) the payment.
       user: { id: founderUserId },
     };
@@ -337,11 +478,14 @@ async function deployDAOInternal(
  * Uses MTAARewardsManager.distribute() — the rewards manager must have
  * sufficient MTAA balance (pre-funded by platform).
  */
-async function distributeFoundingReward(founderWallet: string, daoType: string): Promise<void> {
+async function distributeFoundingReward(
+  founderWallet: string,
+  daoType: string,
+): Promise<{ status: 'succeeded'; txHash: string } | { status: 'failed' | 'skipped' }> {
   const rewardsManagerAddr = process.env.MTAA_REWARDS_MANAGER_ADDRESS;
   if (!rewardsManagerAddr) {
     logger.warn('[DAOSpawn] MTAA_REWARDS_MANAGER_ADDRESS not set — skipping founding reward');
-    return;
+    return { status: 'skipped' };
   }
 
   try {
@@ -351,13 +495,15 @@ async function distributeFoundingReward(founderWallet: string, daoType: string):
     const tx = await resilientProvider.callWithSigner(wallet, (signer) =>
       new ethers.Contract(rewardsManagerAddr, MTAA_REWARDS_MANAGER_ABI, signer).distribute(founderWallet, rewardWei)
     );
-    await resilientProvider.call((provider) => provider.waitForTransaction(tx.hash));
+    const receipt = await resilientProvider.call((provider) => provider.waitForTransaction(tx.hash));
+    if (!receipt) throw new Error('Founding reward transaction was not mined before timeout');
 
     logger.info(
       `[DAOSpawn] Founding MTAA reward distributed: ${ethers.formatUnits(rewardWei, 18)} MTAA → ${founderWallet}`
     );
+    return { status: 'succeeded', txHash: receipt.hash };
   } catch (err: any) {
-    // Non-blocking — don't fail the DAO creation if reward fails
     logger.warn('[DAOSpawn] Founding reward distribution failed:', err.message);
+    return { status: 'failed' };
   }
 }

@@ -1,8 +1,8 @@
-// Deploys the MaonoVault_Phase1B *implementation* from the committed artifact.
+// Deploys the MaonoVault *implementation* from the committed artifact.
 //
 // The implementation takes no constructor arguments and disables its own
 // initializers. Usable vaults are EIP-1167 clones created and initialized by
-// MaonoVaultFactory_Phase1B.deployVault(); pass the address printed here as the
+// MaonoVaultFactory.deployVault(); pass the address printed here as the
 // factory's `_vaultImplementation`. See scripts/deploy.mjs for the full stack.
 
 import { ethers } from "ethers";
@@ -28,7 +28,7 @@ async function main() {
   const address = await contract.getAddress();
 
   console.log("Implementation deployed at:", address);
-  console.log("Pass this address to MaonoVaultFactory_Phase1B as _vaultImplementation.");
+  console.log("Pass this address to MaonoVaultFactory as _vaultImplementation.");
 }
 
 main().catch((err) => {

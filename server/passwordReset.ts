@@ -9,6 +9,7 @@ import { EmailService } from './services/emailService';
 import { redis } from './services/redis';
 import { otpService } from './services/otpService';
 import { blacklistUserTokens } from './services/tokenBlacklist';
+import { normalizePhoneNumber } from '../shared/phoneUtils';
 
 // TTL in seconds for password reset tokens
 const TOKEN_EXPIRY_SECONDS = 15 * 60; // 15 minutes
@@ -43,7 +44,7 @@ export const requestPasswordResetOtp = async (req: Request, res: Response) => {
     const rawEmail = typeof req.body.email === 'string' ? req.body.email.trim() : '';
     const rawPhone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
     const email = rawEmail ? rawEmail.toLowerCase() : '';
-    const phone = rawPhone;
+    const phone = rawPhone ? normalizePhoneNumber(rawPhone) : '';
 
     if ((!email && !phone) || (email && phone) || (email && !validEmail(email)) || (phone && !validPhone(phone))) {
       return res.status(400).json({ success: false, error: 'Provide a valid email address or E.164 phone number.' });
@@ -87,7 +88,7 @@ export const resetPasswordWithOtp = async (req: Request, res: Response) => {
     const rawEmail = typeof req.body.email === 'string' ? req.body.email.trim() : '';
     const rawPhone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
     const email = rawEmail ? rawEmail.toLowerCase() : '';
-    const phone = rawPhone;
+    const phone = rawPhone ? normalizePhoneNumber(rawPhone) : '';
     const { otp, newPassword } = req.body;
 
     if ((!email && !phone) || (email && phone) || (email && !validEmail(email)) || (phone && !validPhone(phone))) {

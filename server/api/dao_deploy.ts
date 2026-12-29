@@ -7,14 +7,16 @@ import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import {
   daos,
+  daoCreationTracker,
   daoMemberships,
   daoInvitations,
   daoTreasuryDeployments,
+  users,
   vaults, 
   multisigWallets,
   multisigSigners,
 } from '../../shared/schema';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Logger } from '../utils/logger';
 import { DAO_TYPE_CONFIG } from '../config/daoTypes';
 import {
@@ -35,6 +37,10 @@ import {
 import { ethers } from 'ethers';
 import { registerEscrowReferral } from '../services/referral-integration';
 import { runDeployment } from '../services/treasuryDeploymentService';
+import {
+  DaoCreationEligibilityError,
+  daoAbusePreventionService,
+} from '../services/daoAbusePreventionService';
 
 const logger = new Logger('dao-deploy');
 
@@ -209,7 +215,7 @@ const TREASURY_CONFIG: Record<CanonicalDaoType, Record<string, TreasuryConfig>> 
       requiredSignatures: 2,
       dailyLimit: '10000.00',
       monthlyBudget: '100000.00',
-      withdrawalMode: 'multisig',
+      withdrawalMode: 'direct',
       supportedTokens: ['cUSD'],
     },
   },
@@ -290,6 +296,7 @@ export async function daoDeployHandler(req: Request, res: Response) {
     if (!founderId) {
       return res.status(401).json({ error: 'Authentication required' });
     }
+    const internalSpawnReference = (req as any).internalDaoSpawnReference as string | undefined;
 
     // ── 1. Validate inputs ──────────────────────────────────────────────────
 
@@ -423,14 +430,16 @@ export async function daoDeployHandler(req: Request, res: Response) {
 
     // ── 4. Create DAO record ────────────────────────────────────────────────
     // If a DAO with the same name already exists (not counting archived), fail fast
-    try {
-      const existing = await db.select().from(daos).where(eq(daos.name, daoData.name));
-      if (existing.length > 0) {
-        return res.status(409).json({ error: 'DAO name already exists' });
+    if (!internalSpawnReference) {
+      try {
+        const existing = await db.select().from(daos).where(eq(daos.name, daoData.name));
+        if (existing.length > 0) {
+          return res.status(409).json({ error: 'DAO name already exists' });
+        }
+      } catch (err) {
+        logger.warn('Failed to check existing DAO name', formatErrorMeta(err));
+        // continue — we'll let the insert fail if there's a DB constraint later
       }
-    } catch (err) {
-      logger.warn('Failed to check existing DAO name', formatErrorMeta(err));
-      // continue — we'll let the insert fail if there's a DB constraint later
     }
 
     const daoId = uuidv4();
@@ -481,8 +490,12 @@ export async function daoDeployHandler(req: Request, res: Response) {
 
     // On-chain work first, so that every database row below is written in one transaction.
     // A name clash is checked up front so no gas is spent on a DAO that cannot be saved.
-    const [nameTaken] = await db.select({ id: daos.id }).from(daos).where(sql`lower(${daos.name}) = ${daoData.name.toLowerCase()}`).limit(1);
-    if (nameTaken) return res.status(409).json({ error: 'DAO name already exists' });
+    if (!internalSpawnReference) {
+      const [nameTaken] = await db.select({ id: daos.id }).from(daos)
+        .where(sql`lower(${daos.name}) = ${daoData.name.toLowerCase()}`)
+        .limit(1);
+      if (nameTaken) return res.status(409).json({ error: 'DAO name already exists' });
+    }
 
     const vaultId = uuidv4();
 
@@ -573,9 +586,49 @@ export async function daoDeployHandler(req: Request, res: Response) {
     let dao: any;
     let vault: any;
     let multisig: any;
+    let existingSpawn = false;
     try {
       // A DAO must never exist without its administrator.
       dao = await db.transaction(async (tx) => {
+        await tx.select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, founderId))
+          .for('update')
+          .limit(1);
+
+        if (internalSpawnReference) {
+          const [existingCreation] = await tx.select({ daoId: daoCreationTracker.daoId })
+            .from(daoCreationTracker)
+            .where(and(
+              eq(daoCreationTracker.userId, founderId),
+              eq(daoCreationTracker.spawnReference, internalSpawnReference),
+            ))
+            .limit(1);
+          if (existingCreation) {
+            const [existingDao] = await tx.select()
+              .from(daos)
+              .where(eq(daos.id, existingCreation.daoId))
+              .limit(1);
+            if (existingDao) {
+              existingSpawn = true;
+              return existingDao;
+            }
+          }
+        }
+
+        const [existingName] = await tx.select({ id: daos.id })
+          .from(daos)
+          .where(eq(daos.name, daoData.name))
+          .limit(1);
+        if (existingName) {
+          const error = new Error('DAO name already exists');
+          error.name = 'DaoNameConflictError';
+          throw error;
+        }
+
+        const eligibility = await daoAbusePreventionService.canUserCreateDao(founderId, tx);
+        if (!eligibility.canCreate) throw new DaoCreationEligibilityError(eligibility);
+
         const resDao = await tx
           .insert(daos)
           .values({
@@ -714,19 +767,37 @@ export async function daoDeployHandler(req: Request, res: Response) {
         createdAt: new Date(),
         updatedAt: new Date(),
       })) as any);
+      await daoAbusePreventionService.recordDaoCreation(
+        founderId,
+        daoId,
+        founder.phoneVerified ? 'phone' : 'wallet',
+        tx,
+        internalSpawnReference,
+      );
       return resDao[0];
       });
       logger.info(`DAO DB record created with ${membershipRows.length} memberships: ${dao.id}`);
     } catch (err: any) {
+      if (err instanceof DaoCreationEligibilityError) {
+      return res.status(403).json({
+        error: err.message,
+        code: 'dao_creation_ineligible',
+        data: err.check,
+      });
+      }
       // Postgres unique violation
       const msg = String(err?.message || err || '');
-      if (err?.code === '23505' || msg.includes('daos_name_unique_idx') || /unique/i.test(msg)) {
+      if (err?.code === '23505' || err?.name === 'DaoNameConflictError' || msg.includes('daos_name_unique_idx') || /unique/i.test(msg)) {
         logger.warn('DAO insertion failed due to unique constraint', formatErrorMeta(err));
         return res.status(409).json({ error: 'DAO name already exists' });
       }
 
       logger.error('Failed creating DAO record', formatErrorMeta(err));
       return res.status(500).json({ error: 'Failed to create DAO' });
+    }
+
+    if (existingSpawn) {
+      return res.status(201).json({ success: true, daoId: dao.id });
     }
 
 

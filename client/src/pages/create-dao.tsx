@@ -813,9 +813,15 @@ const CreateDAOFlowContent: React.FC = () => {
         return;
       }
 
-      const eligibilityData = await authClient.get('/api/v1/daos/*/abuse/eligibility');
+      const eligibilityData = await authClient.get('/api/dao-abuse-prevention/check-eligibility');
 
-      if (!eligibilityData.success || !eligibilityData.data.canCreate) {
+      if (!eligibilityData?.success || !eligibilityData.data) {
+        alert('Eligibility could not be verified. Please try again before creating a DAO.');
+        setIsDeploying(false);
+        return;
+      }
+
+      if (!eligibilityData.data.canCreate) {
         alert(eligibilityData.data.reason || 'You cannot create a DAO at this time');
         setIsDeploying(false);
         return;

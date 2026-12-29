@@ -72,7 +72,7 @@ interface ProfileData {
     id: string | number;
     purpose?: string;
     amount: string;
-    currency: string;
+    currency?: string;
     createdAt: string;
   }>;
   recentActivities?: Array<{
@@ -336,7 +336,7 @@ export default function Profile() {
               <span>Total Contributions</span>
               <TrendingUp className="h-4 w-4 text-emerald-400" />
             </div>
-            <Money amount={contributionStats.totalContributions} currency="USD" size="xl" className="text-white" />
+            <Money amount={contributionStats.totalContributions} size="xl" className="text-white" />
           </Card>
 
           <Card className="bg-slate-900/90 border-slate-800 p-4">
@@ -344,7 +344,7 @@ export default function Profile() {
               <span>Monthly Contributions</span>
               <Calendar className="h-4 w-4 text-orange-400" />
             </div>
-            <Money amount={contributionStats.monthlyContributions} currency="USD" size="xl" className="text-white" />
+            <Money amount={contributionStats.monthlyContributions} size="xl" className="text-white" />
           </Card>
 
           <Card className="bg-slate-900/90 border-slate-800 p-4">
@@ -611,7 +611,7 @@ export default function Profile() {
                           <p className="text-sm font-medium text-white">Contribution — {c.purpose || 'General Fund'}</p>
                           <p className="text-xs text-slate-400">{new Date(c.createdAt).toLocaleString()}</p>
                         </div>
-                        <Money amount={c.amount} currency={c.currency || 'cUSD'} direction="in" size="sm" />
+                        <Money amount={c.amount} currency={c.currency?.trim() || undefined} direction="in" size="sm" />
                       </div>
                     ))}
                     {recentActivities.slice(0, 6).map((a) => (

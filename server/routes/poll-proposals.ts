@@ -1,8 +1,9 @@
 import express from 'express';
 import { db } from '../storage';
-import { proposals, votes, daos } from '../../shared/schema'; // Assuming 'daos' schema is needed for quorum
-import { eq, sql, and } from 'drizzle-orm';
+import { proposals, daos } from '../../shared/schema';
+import { eq, sql } from 'drizzle-orm';
 import { isAuthenticated } from '../auth';
+import { ProposalVoteError, recordProposalVote } from '../services/proposalVotingIntegrity';
 
 const router = express.Router();
 
@@ -17,61 +18,40 @@ router.post('/:proposalId/poll-vote', isAuthenticated, async (req, res) => {
       return res.status(400).json({ message: 'Invalid option selection' });
     }
 
-    // Get proposal
-    const proposal = await db.select().from(proposals).where(eq(proposals.id, proposalId)).limit(1);
-    if (!proposal.length) {
-      return res.status(404).json({ message: 'Proposal not found' });
-    }
-
-    const proposalData = proposal[0];
-
-    // Check if voting is still open
-    if (new Date() > proposalData.voteEndTime || proposalData.status !== 'active') {
-      return res.status(400).json({ message: 'Voting is closed' });
-    }
-
-    // Check if it's a poll type
-    if (proposalData.proposalType !== 'poll') {
+    const [proposal] = await db.select({ proposalType: proposals.proposalType })
+      .from(proposals)
+      .where(eq(proposals.id, proposalId))
+      .limit(1);
+    if (!proposal) return res.status(404).json({ message: 'Proposal not found' });
+    if (proposal.proposalType !== 'poll') {
       return res.status(400).json({ message: 'Not a poll proposal' });
     }
 
-    // Check if already voted
-    const existingVote = await db.select().from(votes)
-      .where(and(eq(votes.proposalId, proposalId), eq(votes.userId, userId)))
-      .limit(1);
-
-    if (existingVote.length) {
-      return res.status(400).json({ message: 'You have already voted on this poll' });
-    }
-
-    // Update poll options votes
-    const pollOptions = proposalData.pollOptions as any[] || [];
-    const updatedOptions = pollOptions.map(opt => {
-      if (optionIds.includes(opt.id)) {
-        return { ...opt, votes: (opt.votes || 0) + 1 };
-      }
-      return opt;
-    });
-
-    await db.update(proposals)
-      .set({ pollOptions: updatedOptions })
-      .where(eq(proposals.id, proposalId));
-
-    // Record the vote
-    await db.insert(votes).values({
-      proposalId: String(proposalId),
+    await recordProposalVote({
+      proposalId,
       userId,
-      daoId: proposalData.daoId,
       voteType: 'poll',
-      votingPower: '1'
+      pollOptionIds: optionIds,
     });
+
+    const [updatedProposal] = await db.select({ pollOptions: proposals.pollOptions })
+      .from(proposals)
+      .where(eq(proposals.id, proposalId))
+      .limit(1);
 
     res.json({
       success: true,
       message: 'Vote recorded successfully',
-      updatedOptions
+      updatedOptions: updatedProposal?.pollOptions ?? [],
     });
   } catch (error: any) {
+    if (error instanceof ProposalVoteError) {
+      return res.status(error.status).json({
+        success: false,
+        message: error.message,
+        code: error.code,
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Failed to record vote',

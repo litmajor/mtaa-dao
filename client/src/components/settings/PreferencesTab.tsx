@@ -8,6 +8,22 @@ import { Palette, Globe, Accessibility, Activity } from 'lucide-react';
 
 export function PreferencesTab() {
   const { settings, update } = useSettings();
+  const [showCexOnHome, setShowCexOnHome] = React.useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('mtaa_show_cex_on_home') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleCexOnHome = (checked: boolean) => {
+    setShowCexOnHome(checked);
+    try {
+      window.localStorage.setItem('mtaa_show_cex_on_home', checked ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   if (!settings) return null;
 
@@ -142,6 +158,18 @@ export function PreferencesTab() {
             <Switch 
               checked={settings.reducedMotion} 
               onCheckedChange={v => update({ reducedMotion: v })} 
+            />
+          </div>
+          <div className="flex items-center justify-between border-t border-white/10 pt-4">
+            <div>
+              <Label className="text-base text-white">Show Exchange Balances on Home</Label>
+              <p className="text-sm text-gray-400">
+                Display connected CEX liquidity and Sweep-to-Self-Custody prompts on Mtaa Home when active.
+              </p>
+            </div>
+            <Switch
+              checked={showCexOnHome}
+              onCheckedChange={handleToggleCexOnHome}
             />
           </div>
         </CardContent>

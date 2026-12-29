@@ -37,6 +37,50 @@ export default function ReferralWorkspace() {
   const handleClaim = async (rewardId: string) => {
     setClaiming(rewardId);
     try {
+      const ethereum = typeof window !== 'undefined' ? (window as any).ethereum : undefined;
+      if (ethereum) {
+        const voucherRes = await fetch(`/api/referral-rewards/claim/${rewardId}/voucher`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (voucherRes.ok) {
+          const vData = await voucherRes.json();
+          if (vData.contractAddress && vData.voucher && vData.signature) {
+            const { ethers } = await import('ethers');
+            const provider = new ethers.BrowserProvider(ethereum);
+            const signer = await provider.getSigner();
+            const claimContract = new ethers.Contract(
+              vData.contractAddress,
+              ['function claimWithVoucher(bytes32 claimId, address recipient, uint256 amount, bytes32 nonce, uint256 deadline, bytes signature) external'],
+              signer,
+            );
+            const tx = await claimContract.claimWithVoucher(
+              vData.voucher.claimId,
+              vData.voucher.recipient,
+              vData.voucher.amount,
+              vData.voucher.nonce,
+              vData.voucher.deadline,
+              vData.signature,
+            );
+            const receipt = await tx.wait();
+            await fetch(`/api/referral-rewards/claim/${rewardId}/confirm-tx`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ claimRecordId: vData.claimRecordId, transactionHash: receipt.hash }),
+            });
+            toast({ title: 'Claimed to Your Wallet!', description: `Settled on-chain (${receipt.hash.slice(0, 10)}...).` });
+            fetchData();
+            return;
+          }
+          toast({
+            title: 'Claim Voucher Ready',
+            description: `Signed ${vData.amount} MTAA voucher issued for ${vData.voucher?.recipient?.slice(0, 8)}...`,
+          });
+          fetchData();
+          return;
+        }
+      }
+
       const res = await fetch(`/api/referral-rewards/claim/${rewardId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
@@ -49,8 +93,8 @@ export default function ReferralWorkspace() {
       } else {
         toast({ title: 'Error', description: data.error || data.message || 'Failed to claim reward', variant: 'destructive' });
       }
-    } catch (e) {
-      toast({ title: 'Error', description: 'Network error while claiming', variant: 'destructive' });
+    } catch (e: any) {
+      toast({ title: 'Error', description: e?.message || 'Network error while claiming', variant: 'destructive' });
     } finally {
       setClaiming(null);
     }
@@ -58,7 +102,7 @@ export default function ReferralWorkspace() {
 
   const copyLink = () => {
     if (stats?.referralCode) {
-      const link = `${window.location.origin}/register?ref=${stats.referralCode}`;
+      const link = `https://mtaadao.com/r/${stats.referralCode}`;
       navigator.clipboard.writeText(link);
       toast({ title: 'Copied!', description: 'Referral link copied to clipboard.' });
     }

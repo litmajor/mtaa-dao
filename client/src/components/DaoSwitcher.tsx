@@ -9,20 +9,46 @@ import { useDaoContext } from '@/contexts/dao-context';
 export default function DaoSwitcher() {
   const navigate = useNavigate();
   const { id: routeDaoId } = useParams();
-  const { daos, selectedDaoId, selectDao, isLoading } = useDaoContext();
+  const {
+    daos,
+    selectedDaoId,
+    membershipState,
+    selectionState,
+    selectDao,
+    refreshDaos,
+  } = useDaoContext();
   const [open, setOpen] = useState(false);
 
-  const activeDaoId = routeDaoId || selectedDaoId || null;
+  const validatedRouteDao = useMemo(
+    () => (routeDaoId && membershipState.status === 'ready' ? daos.find((dao) => dao.id === routeDaoId) ?? null : null),
+    [daos, membershipState.status, routeDaoId]
+  );
+  const isRouteDaoInvalid =
+    Boolean(routeDaoId) && membershipState.status === 'ready' && !validatedRouteDao;
+
+  const activeDaoId = validatedRouteDao?.id ?? selectedDaoId ?? null;
   const currentDao = useMemo(
-    () => daos.find((dao) => dao.id === activeDaoId) || daos[0] || null,
+    () => (activeDaoId ? daos.find((dao) => dao.id === activeDaoId) ?? null : null),
     [activeDaoId, daos]
   );
 
   const switchDao = (daoId: string) => {
+    if (membershipState.status !== 'ready' || !daos.some((dao) => dao.id === daoId)) {
+      return;
+    }
     selectDao(daoId);
     navigate(`/dao/${daoId}`);
     setOpen(false);
   };
+
+  const triggerTitle =
+    membershipState.status === 'loading'
+      ? 'Loading groups...'
+      : membershipState.status === 'error'
+        ? 'Failed to load groups'
+        : isRouteDaoInvalid || selectionState.status === 'invalid'
+          ? 'Inaccessible group'
+          : currentDao?.name || 'Select a group';
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -33,8 +59,10 @@ export default function DaoSwitcher() {
               {currentDao?.name?.[0] || 'M'}
             </div>
             <div className="text-left">
-              <p className="font-semibold text-sm">{currentDao?.name || 'My Groups'}</p>
-              <p className="text-xs text-gray-500">{daos.length} groups</p>
+              <p className="font-semibold text-sm">{triggerTitle}</p>
+              <p className="text-xs text-gray-500">
+                {membershipState.status === 'error' ? 'Retry needed' : `${daos.length} groups`}
+              </p>
             </div>
           </div>
           <ChevronDown className="w-4 h-4" />
@@ -47,8 +75,15 @@ export default function DaoSwitcher() {
         </SheetHeader>
 
         <div className="mt-6 space-y-2">
-          {isLoading ? (
+          {membershipState.status === 'loading' ? (
             <div className="text-center py-8 text-gray-500">Loading groups...</div>
+          ) : membershipState.status === 'error' ? (
+            <div className="text-center py-8 text-red-500 space-y-3">
+              <p className="text-sm">{membershipState.error}</p>
+              <Button onClick={() => void refreshDaos()} size="sm" variant="outline">
+                Retry
+              </Button>
+            </div>
           ) : daos.length === 0 ? (
             <div className="text-center py-8 text-gray-500">
               <Users className="w-12 h-12 mx-auto mb-2 opacity-50" />

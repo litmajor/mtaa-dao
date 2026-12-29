@@ -16,7 +16,7 @@ export interface ConfirmSheetProps {
   onOpenChange: (open: boolean) => void;
   title: string;
   description: string;
-  amount: string | number;
+  amount: string | number | null | undefined;
   currency?: string;
   recipientLabel?: string;
   recipientValue?: string;
@@ -32,7 +32,7 @@ export function ConfirmSheet({
   title,
   description,
   amount,
-  currency = 'CELO',
+  currency,
   recipientLabel = 'Recipient',
   recipientValue,
   feeText,

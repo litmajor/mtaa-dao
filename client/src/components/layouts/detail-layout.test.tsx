@@ -6,8 +6,8 @@ import {
   DetailSection,
   DetailField,
   DetailRow,
-  DetailAction,
-  TabDefinition,
+  type DetailAction,
+  type TabDefinition,
 } from './detail-layout';
 
 describe('DetailLayout', () => {

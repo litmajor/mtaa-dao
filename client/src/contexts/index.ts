@@ -8,7 +8,7 @@ export {
   useUserRole,
 } from './auth-context';
 
-export type { AuthUser, AuthContextType } from './auth-context';
+export type { AuthUser, AuthContextType, IdentityTransitionState } from './auth-context';
 
 // Navigation Context
 export {

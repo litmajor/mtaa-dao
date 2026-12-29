@@ -211,6 +211,7 @@ const VaultAnalyticsDashboardLazy = lazy(() => import('./pages/analytics/vault_a
 const DaoMembersLazy = lazy(() => import('./pages/dao/[id]/members'));
 const DaoOverviewLazy = lazy(() => import('./pages/dao/[id]/overview'));
 const DaoIdTreasuryLazy = lazy(() => import('./pages/dao/[id]/treasury'));
+const DaoContributionsLazy = lazy(() => import('./pages/dao/[id]/contributions'));
 const DaoGovernanceLazy = lazy(() => import('./pages/dao/[id]/governance'));
 const DaoIdSettingsLazy = lazy(() => import('./pages/dao/[id]/settings'));
 const DaoChatLazy = lazy(() => import('./pages/dao/[id]/chat'));
@@ -308,6 +309,27 @@ function App() {
       return <VaultDetailPageLazy vaultId={vaultId} /> as any;
     };
 
+    // Preserve ?ref=CODE or /r/:code referral attribution and forward to registration
+    const JoinReferralRedirect: React.FC = () => {
+      const { code } = useParams() as { code?: string };
+      const location = useLocation();
+      const queryRef = new URLSearchParams(location.search).get('ref');
+      const refCode = (code || queryRef || '').trim();
+      if (refCode && typeof window !== 'undefined') {
+        try {
+          sessionStorage.setItem('mtaa_referral_code', refCode);
+        } catch {
+          // ignore storage errors in restricted contexts
+        }
+      }
+      return (
+        <Navigate
+          to={refCode ? `/register?ref=${encodeURIComponent(refCode)}` : '/register'}
+          replace
+        />
+      );
+    };
+
     return (
       <NavigationProvider>
         <ThemeProvider>
@@ -335,13 +357,23 @@ function App() {
                     {/* WEEK 1 UPDATE: Use new GlobalNav */}
                     {isAuthenticated && <Suspense fallback={null}><GlobalNav /></Suspense>}
 
-                    <main id="main-content" className={isAuthenticated ? "pt-16 pb-24 lg:pt-4 lg:pb-0" : "w-full"} role="main">
+                    <main
+                      id="main-content"
+                      className={
+                        isAuthenticated
+                          ? "pt-[calc(3.5rem+env(safe-area-inset-top))] pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pt-4 md:pb-0"
+                          : "w-full"
+                      }
+                      role="main"
+                    >
                       <Routes>
                         {/* Public routes - Authentication & Info Pages */}
                         <Route path="/" element={<PublicRoute><Landing /></PublicRoute>} />
                         <Route path="/maonovault" element={<Suspense fallback={<PageLoading />}><MaonoVaultLandingLazy /></Suspense>} />
                         <Route path="/login" element={<Suspense fallback={<PageLoading message="Loading..." />}><LoginLazy /></Suspense>} />
                         <Route path="/register" element={<Suspense fallback={<PageLoading message="Loading..." />}><RegisterLazy /></Suspense>} />
+                        <Route path="/join" element={<JoinReferralRedirect />} />
+                        <Route path="/r/:code" element={<JoinReferralRedirect />} />
                         {/* Admin Authentication Routes - Dedicated Admin Pages */}
                         <Route path="/admin-login" element={<Suspense fallback={<PageLoading />}><AdminLoginLazy /></Suspense>} />
                         <Route path="/admin-register" element={<Suspense fallback={<PageLoading />}><AdminRegisterLazy /></Suspense>} />
@@ -609,6 +641,8 @@ function App() {
                             <Route index element={<Suspense fallback={<PageLoading />}><DaoOverviewLazy /></Suspense>} />
                             <Route path="overview" element={<Navigate to=".." relative="path" replace />} />
                             <Route path="treasury" element={<Suspense fallback={<PageLoading />}><DaoIdTreasuryLazy /></Suspense>} />
+                            <Route path="contributions" element={<Suspense fallback={<PageLoading />}><DaoContributionsLazy /></Suspense>} />
+                            <Route path="my-contributions" element={<Suspense fallback={<PageLoading />}><DaoContributionsLazy /></Suspense>} />
                             <Route path="governance" element={<Suspense fallback={<PageLoading />}><DaoGovernanceLazy /></Suspense>} />
                             <Route path="settings" element={<Suspense fallback={<PageLoading />}><DaoIdSettingsLazy /></Suspense>} />
                             <Route path="chat" element={<Suspense fallback={<PageLoading />}><DaoChatLazy /></Suspense>} />

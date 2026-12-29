@@ -13,6 +13,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 // Icons replaced with lightweight emoji fallbacks to avoid lucide-react type issues
 import { formatDistanceToNow } from "date-fns/formatDistanceToNow";
 import { MorioFAB } from '@/components/morio/MorioFAB';
+import ConfirmDialog from '@/components/ConfirmDialog';
+import { ErrorState } from '@/components/ui/fintech-states';
+import { toast } from 'sonner';
 
 interface Message {
   id: string;
@@ -60,6 +63,7 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [messageToDelete, setMessageToDelete] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const longPressTimer = useRef<number | null>(null);
   const [longPressMenu, setLongPressMenu] = useState<{ visible: boolean; x: number; y: number; message?: Message | null }>({ visible: false, x: 0, y: 0, message: null });
@@ -126,9 +130,16 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
   };
 
   const handleDeleteMessage = (messageId: string) => {
-    if (confirm("Are you sure you want to delete this message?")) {
-      remove(messageId).catch(() => {});
-    }
+    setMessageToDelete(messageId);
+  };
+
+  const confirmDeleteMessage = () => {
+    if (!messageToDelete) return;
+    const targetId = messageToDelete;
+    setMessageToDelete(null);
+    remove(targetId).catch(() => {
+      toast.error('Failed to delete message');
+    });
   };
 
   const isMessageFromCurrentUser = (message: Message) => {
@@ -139,7 +150,7 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
     const file = event.target.files?.[0];
     if (file) {
       if (file.size > 10 * 1024 * 1024) { // 10MB limit
-        alert('File size must be less than 10MB');
+        toast.error('File size must be less than 10MB');
         return;
       }
       setSelectedFile(file);
@@ -178,32 +189,32 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
 
   if (!currentUserId) {
     return (
-      <Card className="border border-gray-200 shadow-sm">
-          <CardContent className="p-8 text-center">
-          <div className="w-12 h-12 mx-auto mb-4 text-gray-300 text-4xl">💬</div>
-          <h3 className="text-lg font-medium text-gray-900 mb-2">Join the Conversation</h3>
-          <p className="text-gray-500">Please log in to participate in the DAO chat.</p>
+      <Card className="border border-border shadow-sm">
+        <CardContent className="p-8 text-center">
+          <div className="w-12 h-12 mx-auto mb-4 text-muted-foreground text-4xl">💬</div>
+          <h3 className="text-lg font-medium text-foreground mb-2">Join the Conversation</h3>
+          <p className="text-muted-foreground">Please log in to participate in community chat.</p>
         </CardContent>
       </Card>
     );
   }
 
   return (
-    <Card className="border-none shadow-md h-[600px] flex flex-col overflow-hidden">
-      {/* WhatsApp-style Header */}
-      <CardHeader className="pb-3 bg-[#075E54] dark:bg-[#1F2C34] text-white border-none">
+    <Card className="border border-border shadow-sm h-[600px] flex flex-col overflow-hidden">
+      {/* Okedi Chat Header */}
+      <CardHeader className="pb-3 bg-card text-card-foreground border-b border-border">
         <CardTitle className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 bg-white/20 dark:bg-white/10 rounded-full flex items-center justify-center text-white">💬</div>
+            <div className="w-10 h-10 bg-primary/15 text-primary rounded-full flex items-center justify-center">💬</div>
             <div>
-              <div className="text-base font-medium text-white">{daoName} Chat</div>
+              <div className="text-base font-medium text-foreground">{daoName} Chat</div>
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                          <div className="flex items-center space-x-1.5 cursor-pointer">
-                            <div className="w-2 h-2 bg-[#25D366] dark:bg-green-500 rounded-full animate-pulse" />
-                            <span className="text-xs text-white/80 dark:text-white/70">{onlineUsers.length} online</span>
-                          </div>
+                    <div className="flex items-center space-x-1.5 cursor-pointer">
+                      <div className="w-2 h-2 bg-emerald-500 rounded-full motion-safe:animate-pulse" />
+                      <span className="text-xs text-muted-foreground">{onlineUsers.length} online</span>
+                    </div>
                   </TooltipTrigger>
                   <TooltipContent>
                     <div className="text-sm">
@@ -223,16 +234,18 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
             <Button
               variant="ghost"
               size="icon"
+              aria-label="Search messages"
               onClick={() => setShowSearch(!showSearch)}
-              className="h-9 w-9 text-white hover:bg-white/10 dark:hover:bg-white/5"
+              className="h-10 w-10 text-muted-foreground hover:text-foreground"
             >
               <span className="w-4 h-4 inline-block text-lg">🔍</span>
             </Button>
             <Button
               variant="ghost"
               size="icon"
+              aria-label={soundEnabled ? "Mute chat notifications" : "Unmute chat notifications"}
               onClick={() => setSoundEnabled(!soundEnabled)}
-              className="h-9 w-9 text-white hover:bg-white/10 dark:hover:bg-white/5"
+              className="h-10 w-10 text-muted-foreground hover:text-foreground"
             >
               {soundEnabled ? <span className="text-lg">🔊</span> : <span className="text-lg">🔈</span>}
             </Button>
@@ -244,6 +257,7 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
           <div className="mt-3">
             <Input
               placeholder="Search messages..."
+              aria-label="Search messages"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="text-sm"
@@ -253,17 +267,18 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
         
         {/* Reply Banner */}
         {replyingTo && (
-          <div className="mt-3 p-3 bg-gray-50 rounded-lg border-l-4 border-mtaa-purple">
+          <div className="mt-3 p-3 bg-muted rounded-lg border-l-4 border-primary">
             <div className="flex items-center justify-between">
-              <div className="flex-1">
-                <p className="text-xs text-gray-500 mb-1">Replying to {replyingTo.userName}</p>
-                <p className="text-sm text-gray-700 truncate">{replyingTo.content}</p>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs text-muted-foreground mb-1">Replying to {replyingTo.userName}</p>
+                <p className="text-sm text-foreground truncate">{replyingTo.content}</p>
               </div>
               <Button
                 variant="ghost"
                 size="sm"
+                aria-label="Cancel reply"
                 onClick={() => setReplyingTo(null)}
-                className="h-6 w-6 p-0"
+                className="h-8 w-8 p-0"
               >
                 ×
               </Button>
@@ -272,25 +287,29 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
         )}
       </CardHeader>
 
-      {/* Messages Container - WhatsApp style */}
-      <CardContent className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#E5DDD5] dark:bg-[#0B141A]"
-        style={{backgroundImage: 'url("data:image/svg+xml,%3Csvg width=\'100\' height=\'100\' xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cg fill=\'%23D9D9D9\' fill-opacity=\'0.05\'%3E%3Cpath d=\'M0 0h50v50H0zm50 50h50v50H50z\'/%3E%3C/g%3E%3C/svg%3E")'}}>
+      {/* Messages Container */}
+      <CardContent className="flex-1 overflow-y-auto p-4 space-y-3 bg-muted/30">
         {isLoading ? (
           <div className="space-y-4">
             {[1, 2, 3].map((i) => (
               <div key={i} className="animate-pulse flex items-start space-x-3">
-                <div className="w-8 h-8 bg-gray-300 rounded-full"></div>
+                <div className="w-8 h-8 bg-muted rounded-full"></div>
                 <div className="flex-1">
-                  <div className="h-4 bg-gray-300 rounded w-1/4 mb-2"></div>
-                  <div className="h-3 bg-gray-200 rounded w-3/4"></div>
+                  <div className="h-4 bg-muted rounded w-1/4 mb-2"></div>
+                  <div className="h-3 bg-muted rounded w-3/4"></div>
                 </div>
               </div>
             ))}
           </div>
+        ) : error ? (
+          <ErrorState
+            title="Community chat unavailable"
+            message={error instanceof Error ? error.message : 'Unable to connect to community chat.'}
+          />
         ) : messages.length === 0 ? (
-          <div className="text-center py-8 text-gray-600 dark:text-gray-400">
-            <div className="w-12 h-12 mx-auto mb-3 text-gray-400 text-4xl">💬</div>
-            <p className="text-lg font-medium">No messages yet</p>
+          <div className="text-center py-8 text-muted-foreground">
+            <div className="w-12 h-12 mx-auto mb-3 text-4xl">💬</div>
+            <p className="text-lg font-medium text-foreground">No messages yet</p>
             <p className="text-sm">Start the conversation!</p>
           </div>
         ) : (
@@ -554,7 +573,7 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
               {longPressMenu.message.userId === currentUserId && (
                 <>
                   <button className="text-left text-sm px-2 py-1 hover:bg-gray-100 rounded" onClick={() => { handleEditMessage(longPressMenu.message!); handleLongPressClose(); }}>Edit</button>
-                  <button className="text-left text-sm px-2 py-1 text-red-600 hover:bg-gray-100 rounded" onClick={() => { if (confirm('Delete this message?')) { handleDeleteMessage(longPressMenu.message!.id); } handleLongPressClose(); }}>Delete</button>
+                  <button className="text-left text-sm px-2 py-1 text-destructive hover:bg-muted rounded" onClick={() => { handleDeleteMessage(longPressMenu.message!.id); handleLongPressClose(); }}>Delete</button>
                 </>
               )}
               <button className="text-left text-sm px-2 py-1 hover:bg-gray-100 rounded" onClick={() => handleLongPressClose()}>Close</button>
@@ -658,6 +677,15 @@ export default function DaoChat({ daoId, daoName = "DAO", currentUserId }: DaoCh
       </div>
       {/* Morio floating assistant */}
       <MorioFAB userId={currentUserId || ''} daoId={daoId} />
+      <ConfirmDialog
+        open={Boolean(messageToDelete)}
+        onClose={() => setMessageToDelete(null)}
+        title="Delete message"
+        description="Are you sure you want to delete this message?"
+        confirmLabel="Delete"
+        cancelLabel="Cancel"
+        onConfirm={confirmDeleteMessage}
+      />
     </Card>
   );
 }

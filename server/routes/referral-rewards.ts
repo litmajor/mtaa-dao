@@ -429,6 +429,177 @@ router.post("/claim/:rewardId", authenticate, async (req, res) => {
   }
 });
 
+// POST /api/referral-rewards/claim/:rewardId/voucher
+// Non-custodial EIP-712 claim voucher: server signs an off-chain voucher; user's own wallet pays gas & calls claimWithVoucher()
+router.post("/claim/:rewardId/voucher", authenticate, async (req, res) => {
+  try {
+    const userId = req.user!.id;
+    const rewardId = req.params.rewardId;
+    const { claimAmount } = req.body || {};
+
+    const signerKey = process.env.REWARDS_DISTRIBUTOR_PRIVATE_KEY || process.env.PRIVATE_KEY;
+    if (!signerKey) {
+      return res.status(503).json({ error: 'Reward voucher signer is not configured' });
+    }
+
+    const { ethers } = await import('ethers');
+    const voucherWallet = new ethers.Wallet(signerKey.startsWith('0x') ? signerKey : `0x${signerKey}`);
+    const claimId = randomUUID();
+    const deadline = Math.floor(Date.now() / 1000) + 3600; // 1 hour validity
+    const chainId = Number(process.env.CHAIN_ID || process.env.CELO_CHAIN_ID || 42220);
+    const verifyingContract =
+      process.env.MTAA_CONTRACT_ADDR ||
+      process.env.MTAA_CLAIM_CONTRACT_ADDR ||
+      ethers.ZeroAddress;
+
+    let recipient = '';
+    let actualClaimAmount = 0;
+
+    await db.transaction(async (tx) => {
+      const rewardRow = await tx.execute(sql`
+        SELECT * FROM referral_rewards
+        WHERE id = ${rewardId}
+          AND "userId" = ${userId}
+        FOR UPDATE
+      `);
+      if (!rewardRow.rows.length) {
+        throw { status: 404, message: 'Reward not found' };
+      }
+
+      const rewardData = rewardRow.rows[0] as any;
+      if (rewardData.status === 'claimed') {
+        throw { status: 400, message: 'Reward already fully claimed' };
+      }
+
+      const now = new Date();
+      const createdAt = new Date(rewardData.createdAt);
+      const daysSinceCreation = Math.floor((now.getTime() - createdAt.getTime()) / (1000 * 60 * 60 * 24));
+      const vestedPercentage =
+        daysSinceCreation >= 90 ? 100 : daysSinceCreation >= 60 ? 75 : daysSinceCreation >= 30 ? 50 : 25;
+
+      const totalReward = parseFloat(rewardData.totalReward);
+      const claimedAmountDb = parseFloat(rewardData.claimedAmount || '0');
+      const availableAmount = (totalReward * vestedPercentage) / 100 - claimedAmountDb;
+
+      if (availableAmount <= 0) {
+        throw { status: 400, message: 'No tokens available to claim yet' };
+      }
+
+      actualClaimAmount = claimAmount ? Number(claimAmount) : availableAmount;
+      if (isNaN(actualClaimAmount) || actualClaimAmount <= 0 || actualClaimAmount > availableAmount) {
+        throw { status: 400, message: 'Invalid claim amount or exceeds available vested amount' };
+      }
+
+      const walletRow = await tx.execute(sql`SELECT wallet_address FROM users WHERE id = ${userId} LIMIT 1`);
+      recipient = String(walletRow.rows[0]?.wallet_address || '');
+      if (!recipient || !/^0x[a-fA-F0-9]{40}$/.test(recipient)) {
+        throw { status: 400, message: 'Connect a valid self-custody EVM wallet before claiming' };
+      }
+
+      await tx.execute(sql`
+        UPDATE referral_rewards
+        SET
+          "claimedAmount" = "claimedAmount" + ${actualClaimAmount},
+          status = CASE
+            WHEN ("claimedAmount" + ${actualClaimAmount}) >= "totalReward" THEN 'claimed'
+            ELSE 'vesting'
+          END,
+          "updatedAt" = NOW()
+        WHERE id = ${rewardId}
+      `);
+
+      await tx.execute(sql`
+        INSERT INTO reward_claims (id, reward_id, amount, claimed_at, metadata)
+        VALUES (
+          ${claimId},
+          ${rewardId},
+          ${actualClaimAmount},
+          NOW(),
+          ${JSON.stringify({ mode: 'eip712_voucher', recipient, deadline, chainId, verifyingContract })}::jsonb
+        )
+      `);
+    });
+
+    const amountWei = ethers.parseUnits(actualClaimAmount.toFixed(6), 18).toString();
+    const nonce = ethers.keccak256(ethers.toUtf8Bytes(claimId));
+    const domain = {
+      name: 'MtaaDAO Referral Rewards',
+      version: '1',
+      chainId,
+      verifyingContract,
+    };
+    const types = {
+      ReferralRewardClaim: [
+        { name: 'claimId', type: 'bytes32' },
+        { name: 'recipient', type: 'address' },
+        { name: 'amount', type: 'uint256' },
+        { name: 'nonce', type: 'bytes32' },
+        { name: 'deadline', type: 'uint256' },
+      ],
+    };
+    const voucher = {
+      claimId: nonce,
+      recipient,
+      amount: amountWei,
+      nonce,
+      deadline,
+    };
+    const signature = await voucherWallet.signTypedData(domain, types, voucher);
+
+    return res.json({
+      success: true,
+      mode: 'eip712_voucher',
+      claimRecordId: claimId,
+      amount: actualClaimAmount,
+      contractAddress: verifyingContract !== ethers.ZeroAddress ? verifyingContract : null,
+      domain,
+      types,
+      primaryType: 'ReferralRewardClaim',
+      voucher,
+      signature,
+    });
+  } catch (error) {
+    logger.error('Error issuing EIP-712 reward voucher:', error);
+    if (error && (error as any).status) {
+      const e = error as any;
+      return res.status(e.status).json({ error: e.message });
+    }
+    return res.status(500).json({ error: 'Failed to issue claim voucher' });
+  }
+});
+
+// POST /api/referral-rewards/claim/:rewardId/confirm-tx
+// Records the user-submitted on-chain claim transaction hash
+router.post("/claim/:rewardId/confirm-tx", authenticate, async (req, res) => {
+  try {
+    const userId = req.user!.id;
+    const { rewardId } = req.params;
+    const { claimRecordId, transactionHash } = req.body || {};
+
+    if (!claimRecordId || typeof transactionHash !== 'string' || !/^0x[a-fA-F0-9]{64}$/.test(transactionHash)) {
+      return res.status(400).json({ error: 'claimRecordId and valid transactionHash are required' });
+    }
+
+    const owned = await db.execute(sql`
+      SELECT id FROM referral_rewards WHERE id = ${rewardId} AND "userId" = ${userId} LIMIT 1
+    `);
+    if (!owned.rows.length) {
+      return res.status(404).json({ error: 'Reward not found' });
+    }
+
+    await db.execute(sql`
+      UPDATE reward_claims
+      SET transaction_hash = ${transactionHash}
+      WHERE id = ${claimRecordId} AND reward_id = ${rewardId}
+    `);
+
+    return res.json({ success: true, transactionHash });
+  } catch (error) {
+    logger.error('Error confirming user-wallet claim tx:', error);
+    return res.status(500).json({ error: 'Failed to confirm claim transaction' });
+  }
+});
+
 // POST /api/referral-rewards/distribute - Admin: Distribute weekly rewards
 router.post("/distribute", authenticate, requireAdmin, async (req, res) => {
   try {

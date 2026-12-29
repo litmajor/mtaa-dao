@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from './auth-context';
 import { authClient } from '@/utils/authClient';
+import { buildEnvironmentUrl } from '@/utils/environmentRoutes';
 
 /**
  * Persona/Subprofile Context
@@ -55,26 +57,78 @@ interface PersonaContextType {
 
 const PersonaContext = createContext<PersonaContextType | undefined>(undefined);
 
-const SUBPROFILE_STORAGE_KEY = 'mtaa_dao_active_subprofile';const SUBPROFILE_PREFERENCES_KEY = 'mtaa_dao_subprofile_preferences'; // New: preferences storage key
-const SUBPROFILE_DETAILS_KEY = 'mtaa_dao_subprofile_details';
+const SUBPROFILE_STORAGE_KEY_PREFIX = 'mtaa_dao_active_subprofile:v1:';
+const SUBPROFILE_PREFERENCES_KEY_PREFIX = 'mtaa_dao_subprofile_preferences:v1:';
+const SUBPROFILE_DETAILS_KEY_PREFIX = 'mtaa_dao_subprofile_details:v1:';
+
+export function getSubprofileStorageKey(userId: string): string {
+  return `${SUBPROFILE_STORAGE_KEY_PREFIX}${encodeURIComponent(userId)}`;
+}
+
+export function getSubprofileDetailsStorageKey(userId: string): string {
+  return `${SUBPROFILE_DETAILS_KEY_PREFIX}${encodeURIComponent(userId)}`;
+}
+
+export function getSubprofilePreferencesStorageKey(userId: string, subprofile: SubprofileType): string {
+  return `${SUBPROFILE_PREFERENCES_KEY_PREFIX}${encodeURIComponent(userId)}:${subprofile}`;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
 /**
  * PersonaProvider Component
  * Wraps app to provide subprofile context to all children
  */
 export function PersonaProvider({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isAuthenticated && isTransitionSettled ? userId : null;
+
   const [activeSubprofile, setActiveSubprofile] = useState<SubprofileType | null>(null);
   const [subprofileDetails, setSubprofileDetails] = useState<SubprofileDetails | null>(null);
   const [preferences, setPreferences] = useState<SubprofilePreferences>({});
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const switchAbortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
+  const latestIdentityRef = useRef({
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+  });
+  latestIdentityRef.current = {
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+  };
+
+  const isCurrentIdentity = useCallback(
+    (capturedUserId: string, capturedGeneration: number, signal?: AbortSignal) => {
+      const latest = latestIdentityRef.current;
+      return (
+        !signal?.aborted &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration
+      );
+    },
+    []
+  );
+
   /**
    * Load preferences for a specific subprofile
    */
-  const loadPreferencesForProfile = useCallback((subprofile: SubprofileType) => {
+  const loadPreferencesForProfile = useCallback((targetUserId: string | null, subprofile: SubprofileType) => {
+    if (!targetUserId) return {};
     try {
-      const stored = localStorage.getItem(`${SUBPROFILE_PREFERENCES_KEY}_${subprofile}`);
+      const stored = localStorage.getItem(getSubprofilePreferencesStorageKey(targetUserId, subprofile));
       return stored ? JSON.parse(stored) : {};
     } catch (err) {
       console.error(`Failed to load preferences for ${subprofile}:`, err);
@@ -85,9 +139,10 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
   /**
    * Save preferences for a specific subprofile
    */
-  const savePreferencesForProfile = useCallback((subprofile: SubprofileType, prefs: SubprofilePreferences) => {
+  const savePreferencesForProfile = useCallback((targetUserId: string | null, subprofile: SubprofileType, prefs: SubprofilePreferences) => {
+    if (!targetUserId) return;
     try {
-      localStorage.setItem(`${SUBPROFILE_PREFERENCES_KEY}_${subprofile}`, JSON.stringify(prefs));
+      localStorage.setItem(getSubprofilePreferencesStorageKey(targetUserId, subprofile), JSON.stringify(prefs));
     } catch (err) {
       console.error(`Failed to save preferences for ${subprofile}:`, err);
     }
@@ -100,12 +155,12 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
     setPreferences((prev) => {
       const updated = { ...prev, [key]: value };
       // Save to localStorage immediately
-      if (activeSubprofile) {
-        savePreferencesForProfile(activeSubprofile, updated);
+      if (activeSubprofile && effectiveUserId) {
+        savePreferencesForProfile(effectiveUserId, activeSubprofile, updated);
       }
       return updated;
     });
-  }, [activeSubprofile, savePreferencesForProfile]);
+  }, [activeSubprofile, effectiveUserId, savePreferencesForProfile]);
 
   /**
    * Get a specific preference value
@@ -118,7 +173,12 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
    * Fetch current active subprofile from backend
    */
   const refreshSubprofile = useCallback(async () => {
-    if (!isAuthenticated) {
+    refreshAbortRef.current?.abort();
+    refreshAbortRef.current = null;
+    requestIdRef.current += 1;
+    const capturedRequestId = requestIdRef.current;
+
+    if (!effectiveUserId) {
       setActiveSubprofile(null);
       setSubprofileDetails(null);
       setPreferences({});
@@ -127,6 +187,11 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    const capturedUserId = effectiveUserId;
+    const capturedGeneration = identityGeneration;
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+
     try {
       setIsLoading(true);
       setError(null);
@@ -134,52 +199,88 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
       const data = await authClient.get<{
         activeSubprofile: SubprofileType | null;
         details: SubprofileDetails | null;
-      }>('/api/personas/subprofile/active');
-      
-      // Store in localStorage for immediate availability
+      }>('/api/personas/subprofile/active', {
+        signal: controller.signal,
+      });
+
+      if (
+        !isCurrentIdentity(capturedUserId, capturedGeneration, controller.signal) ||
+        requestIdRef.current !== capturedRequestId
+      ) {
+        return;
+      }
+
+      const subprofileKey = getSubprofileStorageKey(capturedUserId);
+      const detailsKey = getSubprofileDetailsStorageKey(capturedUserId);
+
+      // Store in user-scoped localStorage for immediate availability
       if (data.activeSubprofile) {
-        localStorage.setItem(SUBPROFILE_STORAGE_KEY, data.activeSubprofile);
+        localStorage.setItem(subprofileKey, data.activeSubprofile);
       } else {
-        localStorage.removeItem(SUBPROFILE_STORAGE_KEY);
+        localStorage.removeItem(subprofileKey);
       }
       setActiveSubprofile(data.activeSubprofile);
       if (data.details) {
-        localStorage.setItem(SUBPROFILE_DETAILS_KEY, JSON.stringify(data.details));
+        localStorage.setItem(detailsKey, JSON.stringify(data.details));
       } else {
-        localStorage.removeItem(SUBPROFILE_DETAILS_KEY);
+        localStorage.removeItem(detailsKey);
       }
       setSubprofileDetails(data.details);
-      setPreferences(data.activeSubprofile ? loadPreferencesForProfile(data.activeSubprofile) : {});
+      setPreferences(
+        data.activeSubprofile ? loadPreferencesForProfile(capturedUserId, data.activeSubprofile) : {}
+      );
     } catch (err) {
+      if (
+        isAbortError(err) ||
+        !isCurrentIdentity(capturedUserId, capturedGeneration, controller.signal) ||
+        requestIdRef.current !== capturedRequestId
+      ) {
+        return;
+      }
+
       const errorMessage = err instanceof Error ? err.message : 'Failed to refresh subprofile';
       setError(errorMessage);
       console.error('Subprofile refresh error:', err);
-      
-      // Fall back to localStorage
-      const stored = localStorage.getItem(SUBPROFILE_STORAGE_KEY);
+
+      // Fall back to current user's namespaced localStorage only
+      const stored = localStorage.getItem(getSubprofileStorageKey(capturedUserId));
       if (stored) {
         setActiveSubprofile(stored as SubprofileType);
-        const storedDetails = localStorage.getItem(SUBPROFILE_DETAILS_KEY);
+        const storedDetails = localStorage.getItem(getSubprofileDetailsStorageKey(capturedUserId));
         if (storedDetails) {
           setSubprofileDetails(JSON.parse(storedDetails));
         }
       }
     } finally {
-      setIsLoading(false);
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+      }
+      if (
+        isCurrentIdentity(capturedUserId, capturedGeneration, controller.signal) &&
+        requestIdRef.current === capturedRequestId
+      ) {
+        setIsLoading(false);
+      }
     }
-  }, [isAuthenticated, loadPreferencesForProfile]);
+  }, [effectiveUserId, identityGeneration, isCurrentIdentity, loadPreferencesForProfile]);
 
   /**
    * Switch to a different subprofile
    */
   const switchSubprofile = useCallback(
     async (subprofile: SubprofileType) => {
-      if (!isAuthenticated) {
+      if (!effectiveUserId) {
         const authError = new Error('Sign in to switch personas');
         setError(authError.message);
         throw authError;
       }
       if (activeSubprofile === subprofile) return;
+
+      switchAbortRef.current?.abort();
+      const capturedUserId = effectiveUserId;
+      const capturedGeneration = identityGeneration;
+      const controller = new AbortController();
+      switchAbortRef.current = controller;
 
       setIsLoading(true);
       setError(null);
@@ -187,13 +288,23 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
         const response = await authClient.fetch('/api/personas/subprofile/switch', {
           method: 'POST',
           body: JSON.stringify({ subprofile }),
+          signal: controller.signal,
         });
+
+        if (!isCurrentIdentity(capturedUserId, capturedGeneration, controller.signal)) {
+          return;
+        }
 
         const data = await response.json().catch(() => undefined) as {
           activeSubprofile?: SubprofileType;
           details?: SubprofileDetails | null;
           error?: string | { message?: string };
         } | undefined;
+
+        if (!isCurrentIdentity(capturedUserId, capturedGeneration, controller.signal)) {
+          return;
+        }
+
         if (!response.ok) {
           const message = typeof data?.error === 'string' ? data.error : data?.error?.message;
           throw new Error(message || `Failed to switch persona: ${response.statusText}`);
@@ -203,25 +314,36 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
         }
 
         setActiveSubprofile(subprofile);
-        setPreferences(loadPreferencesForProfile(subprofile));
-        localStorage.setItem(SUBPROFILE_STORAGE_KEY, subprofile);
+        setPreferences(loadPreferencesForProfile(capturedUserId, subprofile));
+        localStorage.setItem(getSubprofileStorageKey(capturedUserId), subprofile);
         if (data.details) {
-          localStorage.setItem(SUBPROFILE_DETAILS_KEY, JSON.stringify(data.details));
+          localStorage.setItem(getSubprofileDetailsStorageKey(capturedUserId), JSON.stringify(data.details));
           setSubprofileDetails(data.details);
         }
 
         // Trigger dashboard reorganization
         window.dispatchEvent(new CustomEvent('subprofile-changed', { detail: { subprofile } }));
       } catch (err) {
+        if (
+          isAbortError(err) ||
+          !isCurrentIdentity(capturedUserId, capturedGeneration, controller.signal)
+        ) {
+          return;
+        }
         const errorMessage = err instanceof Error ? err.message : 'Failed to switch subprofile';
         setError(errorMessage);
         console.error('Subprofile switch error:', err);
         throw err;
       } finally {
-        setIsLoading(false);
+        if (switchAbortRef.current === controller) {
+          switchAbortRef.current = null;
+        }
+        if (isCurrentIdentity(capturedUserId, capturedGeneration, controller.signal)) {
+          setIsLoading(false);
+        }
       }
     },
-    [isAuthenticated, activeSubprofile, loadPreferencesForProfile]
+    [effectiveUserId, identityGeneration, activeSubprofile, isCurrentIdentity, loadPreferencesForProfile]
   );
 
   /**
@@ -232,10 +354,13 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   /**
-   * Load subprofile on mount
+   * Load subprofile on mount and identity transitions
    */
   useEffect(() => {
-    if (!isAuthenticated) {
+    switchAbortRef.current?.abort();
+
+    if (!effectiveUserId) {
+      refreshAbortRef.current?.abort();
       setActiveSubprofile(null);
       setSubprofileDetails(null);
       setPreferences({});
@@ -244,9 +369,9 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Check localStorage first for immediate load
-    const storedSubprofile = localStorage.getItem(SUBPROFILE_STORAGE_KEY) as SubprofileType | null;
-    const storedDetails = localStorage.getItem(SUBPROFILE_DETAILS_KEY);
+    // Check current user's namespaced localStorage first for immediate load
+    const storedSubprofile = localStorage.getItem(getSubprofileStorageKey(effectiveUserId)) as SubprofileType | null;
+    const storedDetails = localStorage.getItem(getSubprofileDetailsStorageKey(effectiveUserId));
 
     if (storedSubprofile) {
       setActiveSubprofile(storedSubprofile);
@@ -254,13 +379,22 @@ export function PersonaProvider({ children }: { children: React.ReactNode }) {
         setSubprofileDetails(JSON.parse(storedDetails));
       }
       // Load preferences for this profile
-      const profilePrefs = loadPreferencesForProfile(storedSubprofile);
+      const profilePrefs = loadPreferencesForProfile(effectiveUserId, storedSubprofile);
       setPreferences(profilePrefs);
+    } else {
+      setActiveSubprofile(null);
+      setSubprofileDetails(null);
+      setPreferences({});
     }
 
     // Then sync with backend
-    refreshSubprofile();
-  }, [isAuthenticated, refreshSubprofile, loadPreferencesForProfile]);
+    void refreshSubprofile();
+
+    return () => {
+      refreshAbortRef.current?.abort();
+      switchAbortRef.current?.abort();
+    };
+  }, [effectiveUserId, identityGeneration, refreshSubprofile, loadPreferencesForProfile]);
 
   const value: PersonaContextType = {
     activeSubprofile,
@@ -342,5 +476,36 @@ export function useSubprofilePreferences() {
     getSelectedTab: () => {
       return preferences.selectedTab;
     },
+  };
+}
+
+/**
+ * Shared explicit environment switch action:
+ * persists the server subprofile preference and navigates to the canonical
+ * environment URL only after server confirmation.
+ */
+export function useEnvironmentSwitch() {
+  const { switchSubprofile, isLoading, error } = usePersona();
+  const navigate = useNavigate();
+
+  const switchEnvironment = useCallback(
+    async (
+      environment: SubprofileType,
+      options?: { replace?: boolean; navigate?: boolean },
+    ) => {
+      await switchSubprofile(environment);
+      if (options?.navigate !== false) {
+        navigate(buildEnvironmentUrl(environment), {
+          replace: options?.replace ?? false,
+        });
+      }
+    },
+    [navigate, switchSubprofile],
+  );
+
+  return {
+    switchEnvironment,
+    isSwitching: isLoading,
+    error,
   };
 }

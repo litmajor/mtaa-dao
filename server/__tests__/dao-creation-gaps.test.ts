@@ -1,16 +1,16 @@
 import { describe, expect, test, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { Wallet } from 'ethers';
 import { v4 as uuidv4 } from 'uuid';
 import type { Request, Response } from 'express';
 import { db } from '../db';
-import { daoInvitations, daoMemberships, daos, multisigSigners, multisigWallets, users, vaults, wallets, daoTreasuryDeployments } from '../../shared/schema';
+import { daoCreationTracker, daoInvitations, daoMemberships, daos, multisigSigners, multisigWallets, users, vaults, wallets, daoTreasuryDeployments } from '../../shared/schema';
 import { daoDeployHandler } from '../api/dao_deploy';
 import { updateWalletAddressHandler, walletChallengeHandler } from '../api/user_profile';
 
 async function makeUser(extra: Record<string, unknown> = {}) {
   const id = uuidv4();
-  await db.insert(users).values({ id, username: `u-${id}`, password: 'x', ...extra } as any);
+  await db.insert(users).values({ id, username: `u-${id}`, password: 'x', phoneVerified: true, ...extra } as any);
   return id;
 }
 
@@ -21,9 +21,14 @@ function fakeRes() {
   return res;
 }
 
-async function deploy(userId: string, body: Record<string, unknown>) {
+async function deploy(userId: string, body: Record<string, unknown>, internalDaoSpawnReference?: string) {
   const res = fakeRes();
-  await daoDeployHandler({ body, user: { id: userId }, headers: {} } as unknown as Request, res as Response);
+  await daoDeployHandler({
+    body,
+    user: { id: userId },
+    headers: {},
+    internalDaoSpawnReference,
+  } as unknown as Request, res as Response);
   return { status: res.status.mock.calls[0]?.[0] as number, body: res.json.mock.calls[0]?.[0] };
 }
 
@@ -108,11 +113,12 @@ describe('inviting people without accounts', () => {
 
   test('a registered and an unregistered member produce the same response shape', async () => {
     const founder = await makeUser();
+    const secondFounder = await makeUser();
     const elder = await makeUser();
     const phone = randomPhone();
     await makeUser({ phone });
     const known = await deploy(founder, daoBody({ selectedElders: [elder], invitedMembers: [`+${phone}`] }));
-    const unknown = await deploy(founder, daoBody({ selectedElders: [elder], invitedMembers: [`+${randomPhone()}`] }));
+    const unknown = await deploy(secondFounder, daoBody({ selectedElders: [elder], invitedMembers: [`+${randomPhone()}`] }));
     expect(known.status).toBe(unknown.status);
     expect(Object.keys(known.body).sort()).toEqual(Object.keys(unknown.body).sort());
   });
@@ -144,6 +150,41 @@ describe('creation is all or nothing', () => {
     const [ms] = await db.select().from(multisigWallets).where(eq(multisigWallets.daoId, id));
     const signers = await db.select().from(multisigSigners).where(eq(multisigSigners.multisigWalletId, ms.id));
     expect(signers.map((s) => s.userId).sort()).toEqual([founder, elder].sort());
+    const creationRecords = await db.select().from(daoCreationTracker).where(eq(daoCreationTracker.daoId, id));
+    expect(creationRecords).toHaveLength(1);
+    expect(creationRecords[0].userId).toBe(founder);
+  });
+
+  test('unverified founder cannot bypass eligibility through the deployment API', async () => {
+    const founder = await makeUser({ phoneVerified: false, walletAddress: null });
+    const elder = await makeUser();
+    const body = daoBody({ selectedElders: [elder] });
+
+    const result = await deploy(founder, body);
+
+    expect(result.status).toBe(403);
+    expect(result.body.code).toBe('dao_creation_ineligible');
+    expect(await db.select().from(daos).where(eq(daos.name, (body.daoData as any).name))).toHaveLength(0);
+    expect(await db.select().from(daoCreationTracker).where(eq(daoCreationTracker.userId, founder))).toHaveLength(0);
+  });
+
+  test('payment-saga retries return the existing DAO without duplicating its creation record', async () => {
+    const founder = await makeUser();
+    const elder = await makeUser();
+    const body = daoBody({ selectedElders: [elder] });
+    const spawnReference = `payment-reference-${uuidv4()}`;
+
+    const first = await deploy(founder, body, spawnReference);
+    expect(await db.select().from(daoCreationTracker).where(and(
+      eq(daoCreationTracker.userId, founder),
+      eq(daoCreationTracker.spawnReference, spawnReference),
+    ))).toHaveLength(1);
+    const retry = await deploy(founder, body, spawnReference);
+
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    expect(retry.status, JSON.stringify(retry.body)).toBe(201);
+    expect(retry.body.daoId).toBe(first.body.daoId);
+    expect(await db.select().from(daoCreationTracker).where(eq(daoCreationTracker.daoId, first.body.daoId))).toHaveLength(1);
   });
 
   test('a name clash is rejected before anything is written', async () => {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { usePersona } from '../contexts/persona-context';
+import { useEnvironmentSwitch, usePersona } from '../contexts/persona-context';
 import type { SubprofileType } from '../contexts/persona-context';
 import { Mic, Wrench, DollarSign, Check } from 'lucide-react';
  
@@ -327,7 +327,8 @@ export function PersonaModeSelector({
   onChanged,
   disabled = false,
 }: PersonaModeSelectorProps) {
-  const { activeSubprofile, isLoading, switchSubprofile, error } = usePersona();
+  const { activeSubprofile, isLoading, error } = usePersona();
+  const { switchEnvironment, isSwitching } = useEnvironmentSwitch();
   const [localError, setLocalError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -335,9 +336,9 @@ export function PersonaModeSelector({
   }, [error]);
 
   const handleSwitch = async (subprofile: SubprofileType) => {
-    if (disabled || isLoading) return;
+    if (disabled || isLoading || isSwitching) return;
     try {
-      await switchSubprofile(subprofile);
+      await switchEnvironment(subprofile);
       setLocalError(null);
       onChanged?.(subprofile);
     } catch (err: any) {

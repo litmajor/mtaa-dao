@@ -99,6 +99,10 @@ export default {
           DEFAULT: "var(--semantic-card)",
           foreground: "var(--semantic-card-foreground)",
         },
+        surface: {
+          DEFAULT: "var(--semantic-surface)",
+          foreground: "var(--semantic-surface-foreground)",
+        },
         popover: {
           DEFAULT: "var(--semantic-popover)",
           foreground: "var(--semantic-popover-foreground)",
@@ -125,6 +129,28 @@ export default {
         destructive: {
           DEFAULT: "var(--semantic-destructive)",
           foreground: "var(--semantic-destructive-foreground)",
+        },
+        success: {
+          DEFAULT: "var(--semantic-success)",
+          foreground: "var(--semantic-success-foreground)",
+        },
+        warning: {
+          DEFAULT: "var(--semantic-warning)",
+          foreground: "var(--semantic-warning-foreground)",
+        },
+        danger: {
+          DEFAULT: "var(--semantic-danger)",
+          foreground: "var(--semantic-danger-foreground)",
+        },
+        info: {
+          DEFAULT: "var(--semantic-info)",
+          foreground: "var(--semantic-info-foreground)",
+        },
+        environment: {
+          DEFAULT: "var(--environment-accent)",
+          foreground: "var(--environment-accent-foreground)",
+          muted: "var(--environment-accent-muted)",
+          border: "var(--environment-accent-border)",
         },
         border: "var(--semantic-border)",
         input: "var(--semantic-input)",

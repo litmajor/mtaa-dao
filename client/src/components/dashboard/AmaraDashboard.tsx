@@ -4,7 +4,15 @@ import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  UnauthorizedState,
+} from '@/components/ui/fintech-states';
+import { WorkspaceHeader } from '@/components/layouts/WorkspaceHeader';
 import { authClient } from '@/utils/authClient';
+import { useAuth } from '@/contexts/auth-context';
 import {
   TrendingUp,
   ShieldAlert,
@@ -14,6 +22,7 @@ import {
   Activity,
   ArrowUpRight,
   Compass,
+  RefreshCw,
 } from 'lucide-react';
 
 /**
@@ -39,114 +48,233 @@ interface DashboardData {
 type RiskProfile = 'conservative' | 'balanced' | 'growth';
 
 export function AmaraDashboard({ data }: { data: DashboardData }) {
+  const { identityTransition: { userId, isTransitionSettled } } = useAuth();
+  const isIdentityReady = isTransitionSettled && Boolean(userId);
   const [riskProfile, setRiskProfile] = useState<RiskProfile>('balanced');
   const [monthlyDca, setMonthlyDca] = useState<number>(250);
 
-  const { data: portfolioRes } = useQuery({
-    queryKey: ['/api/dashboard/portfolio'],
-    queryFn: () => authClient.get('/api/dashboard/portfolio'),
+  const portfolioQuery = useQuery({
+    queryKey: ['identity', userId, 'amara', 'portfolio'],
+    enabled: isIdentityReady,
+    queryFn: ({ signal }) => authClient.get<any>('/api/dashboard/portfolio', { signal }),
   });
 
-  const { data: exposuresRes } = useQuery({
-    queryKey: ['/api/dashboard/exposures'],
-    queryFn: () => authClient.get('/api/dashboard/exposures'),
+  const exposuresQuery = useQuery({
+    queryKey: ['identity', userId, 'amara', 'exposures'],
+    enabled: isIdentityReady,
+    queryFn: ({ signal }) => authClient.get<any>('/api/dashboard/exposures', { signal }),
   });
 
-  const { data: risksRes } = useQuery({
-    queryKey: ['/api/dashboard/risks'],
-    queryFn: () => authClient.get('/api/dashboard/risks'),
+  const risksQuery = useQuery({
+    queryKey: ['identity', userId, 'amara', 'risks'],
+    enabled: isIdentityReady,
+    queryFn: ({ signal }) => authClient.get<any>('/api/dashboard/risks', { signal }),
   });
 
-  const { data: yieldsRes } = useQuery({
-    queryKey: ['/api/dashboard/yields'],
-    queryFn: () => authClient.get('/api/dashboard/yields'),
+  const yieldsQuery = useQuery({
+    queryKey: ['identity', userId, 'amara', 'yields'],
+    enabled: isIdentityReady,
+    queryFn: ({ signal }) => authClient.get<any>('/api/dashboard/yields', { signal }),
   });
 
-  const { data: vaultsPoolsRes } = useQuery({
-    queryKey: ['/api/dashboard/vaults-pools'],
-    queryFn: () => authClient.get('/api/dashboard/vaults-pools'),
+  const vaultsPoolsQuery = useQuery({
+    queryKey: ['identity', userId, 'amara', 'vaults-pools'],
+    enabled: isIdentityReady,
+    queryFn: ({ signal }) => authClient.get<any>('/api/dashboard/vaults-pools', { signal }),
   });
 
-  const { data: forecastRes, isLoading: forecastLoading } = useQuery({
-    queryKey: ['/api/dashboard/forecast', riskProfile, monthlyDca],
-    queryFn: () =>
-      authClient.get(
-        `/api/dashboard/forecast?riskProfile=${riskProfile}&monthlyContributionUsd=${monthlyDca}`
+  const forecastQuery = useQuery({
+    queryKey: ['identity', userId, 'amara', 'forecast', riskProfile, monthlyDca],
+    enabled: isIdentityReady,
+    queryFn: ({ signal }) =>
+      authClient.get<any>(
+        `/api/dashboard/forecast?riskProfile=${riskProfile}&monthlyContributionUsd=${monthlyDca}`,
+        { signal }
       ),
   });
 
-  const portfolio = portfolioRes?.data;
-  const exposures: any[] = exposuresRes?.exposures || [];
-  const risks = risksRes;
-  const yields = yieldsRes;
-  const vaultsPools = vaultsPoolsRes?.data;
-  const forecast = forecastRes?.data;
+  // authClient.get unwraps top-level { data } payloads automatically
+  const portfolio = portfolioQuery.data;
+  const exposures: any[] = Array.isArray(exposuresQuery.data?.exposures)
+    ? exposuresQuery.data.exposures
+    : [];
+  const risks = risksQuery.data;
+  const yields = yieldsQuery.data;
+  const vaultsPools = vaultsPoolsQuery.data;
+  const forecast = forecastQuery.data;
+  const forecastLoading = forecastQuery.isLoading;
 
-  const displayNav =
-    forecast?.currentNavUsd && forecast.currentNavUsd > 0
-      ? forecast.currentNavUsd
-      : portfolio?.sections?.overview?.totalValueUSD ?? data?.portfolioValue ?? 0;
+  const resourceQueries = [portfolioQuery, exposuresQuery, risksQuery, yieldsQuery, vaultsPoolsQuery, forecastQuery];
+  const hasPartialFailure =
+    resourceQueries.some((q) => q.isError) && resourceQueries.some((q) => q.isSuccess);
+  const isAnyStale = resourceQueries.some((q) => q.isStale);
 
-  const displayApy =
-    forecast?.weightedApyPct ?? portfolio?.sections?.overview?.yieldAPY ?? 0;
+  const observedNav = portfolio?.sections?.overview?.totalValueUSD ?? data?.portfolioValue;
+  const hasPortfolioData = portfolioQuery.isSuccess && typeof observedNav === 'number';
+  const isZeroPortfolio = hasPortfolioData && observedNav === 0;
+  const displayApy = portfolio?.sections?.overview?.yieldAPY;
+  const riskScore = risks?.summary?.riskScore ?? portfolio?.sections?.overview?.riskScore;
 
-  const roiYtd = data?.roiYtd ?? 0;
-  const gainsSinceStart = data?.gainsSinceStart ?? 0;
-  const riskScore = risks?.summary?.riskScore ?? portfolio?.sections?.overview?.riskScore ?? 0;
+  const roiYtd = data?.roiYtd;
+  const gainsSinceStart = data?.gainsSinceStart;
 
-  const maonoVaults: any[] = vaultsPools?.maonoVaults || [];
-  const investmentPools: any[] = vaultsPools?.investmentPools || [];
+  const maonoVaults: any[] = Array.isArray(vaultsPools?.maonoVaults) ? vaultsPools.maonoVaults : [];
+  const investmentPools: any[] = Array.isArray(vaultsPools?.investmentPools) ? vaultsPools.investmentPools : [];
+  const yieldPositions: any[] = Array.isArray(yields?.yields?.positions) ? yields.yields.positions : [];
+
+  if (!isIdentityReady) {
+    return (
+      <div data-environment="amara" className="space-y-6">
+        <WorkspaceHeader
+          environment="amara"
+          title="Amara Portfolio Intelligence"
+          description="Observed portfolio analytics and clearly separated forecasts."
+        />
+        {!isTransitionSettled ? (
+          <LoadingState label="Confirming account before loading portfolio data" />
+        ) : (
+          <UnauthorizedState
+            title="Amara access requires an account"
+            message="Sign in before viewing portfolio holdings, risks, or forecasts."
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      {/* Portfolio ROI & Long-Term Conviction Header */}
-      <div className="bg-gradient-to-r from-emerald-700 via-green-700 to-teal-800 rounded-xl p-6 text-white shadow-lg">
-        <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
-          <div>
-            <p className="text-emerald-100 text-xs uppercase tracking-wider mb-1">
-              Amara Investor Portfolio NAV
-            </p>
-            <h2 className="text-4xl font-bold">
-              $
-              {Number(displayNav).toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </h2>
-            <p className="text-emerald-100 text-xs mt-1">
-              {gainsSinceStart >= 0 ? '+' : '-'}$
-              {Math.abs(gainsSinceStart).toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}{' '}
-              realized &amp; unrealized P&amp;L since start
-            </p>
-          </div>
+    <div data-environment="amara" className="space-y-6">
+      <WorkspaceHeader
+        environment="amara"
+        title="Amara Portfolio Intelligence"
+        description="Editorial analysis of observed holdings, risk and yields, with forecasts kept separate from measured portfolio data."
+        context={
+          <span className="text-xs text-muted-foreground">
+            Observed data and projections are reported separately
+          </span>
+        }
+        actions={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={resourceQueries.some((query) => query.isFetching)}
+            onClick={() => {
+              void Promise.all(resourceQueries.map((query) => query.refetch()));
+            }}
+          >
+            <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            Refresh analysis
+          </Button>
+        }
+      />
 
-          <div className="flex gap-6 text-right">
+      {(hasPartialFailure || isAnyStale) && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+          <span>
+            {hasPartialFailure
+              ? 'Partial data: one or more Amara analytics feeds failed to load.'
+              : 'Showing cached portfolio analytics (stale).'}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            onClick={() => {
+              void Promise.all(resourceQueries.map((q) => q.refetch()));
+            }}
+          >
+            <RefreshCw className="w-3 h-3 mr-1" /> Refresh
+          </Button>
+        </div>
+      )}
+
+      {/* Portfolio ROI & Long-Term Conviction Header (Observed Holdings Only) */}
+      <div className="bg-gradient-to-r from-emerald-700 via-green-700 to-teal-800 rounded-xl p-6 text-white shadow-lg">
+        {portfolioQuery.isLoading ? (
+          <p className="text-sm text-emerald-100">Loading observed portfolio NAV...</p>
+        ) : portfolioQuery.isError ? (
+          <ErrorState
+            title="Portfolio unavailable"
+            message={
+              portfolioQuery.error instanceof Error
+                ? portfolioQuery.error.message
+                : 'Could not load portfolio holdings.'
+            }
+            onRetry={() => void portfolioQuery.refetch()}
+          />
+        ) : (
+          <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
             <div>
-              <p className="text-emerald-100 text-xs">ROI (YTD)</p>
-              <h3
-                className={`text-2xl font-bold ${
-                  roiYtd >= 0 ? 'text-emerald-200' : 'text-red-200'
-                }`}
-              >
-                {roiYtd >= 0 ? '+' : ''}
-                {roiYtd.toFixed(2)}%
-              </h3>
+              <div className="flex items-center gap-2 mb-1">
+                <p className="text-emerald-100 text-xs uppercase tracking-wider">
+                  Amara Observed Portfolio NAV
+                </p>
+                {isZeroPortfolio && (
+                  <Badge className="bg-emerald-900/70 text-emerald-100 border-emerald-400/30 text-[11px]">
+                    No holdings yet
+                  </Badge>
+                )}
+              </div>
+              <h2 className="text-4xl font-bold">
+                {typeof observedNav === 'number'
+                  ? `$${observedNav.toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}`
+                  : 'NAV unavailable'}
+              </h2>
+              {typeof gainsSinceStart === 'number' && (
+                <p className="text-emerald-100 text-xs mt-1">
+                  {gainsSinceStart >= 0 ? '+' : '-'}$
+                  {Math.abs(gainsSinceStart).toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}{' '}
+                  realized &amp; unrealized P&amp;L since start
+                </p>
+              )}
             </div>
-            <div>
-              <p className="text-emerald-100 text-xs">Blended APY</p>
-              <h3 className="text-2xl font-bold text-teal-100">
-                {Number(displayApy).toFixed(2)}%
-              </h3>
-            </div>
-            <div>
-              <p className="text-emerald-100 text-xs">Risk Score</p>
-              <h3 className="text-2xl font-bold text-amber-200">{riskScore}/100</h3>
+
+            <div className="flex gap-6 text-right">
+              <div>
+                <p className="text-emerald-100 text-xs">ROI (YTD)</p>
+                <h3
+                  className={`text-2xl font-bold ${
+                    typeof roiYtd !== 'number'
+                      ? 'text-slate-200'
+                      : roiYtd >= 0
+                        ? 'text-emerald-200'
+                        : 'text-red-200'
+                  }`}
+                >
+                  {typeof roiYtd === 'number'
+                    ? `${roiYtd >= 0 ? '+' : ''}${roiYtd.toFixed(2)}%`
+                    : '—'}
+                </h3>
+              </div>
+              <div>
+                <p className="text-emerald-100 text-xs">Observed Yield APY</p>
+                <h3 className="text-2xl font-bold text-teal-100">
+                  {yieldsQuery.isError
+                    ? 'Unavailable'
+                    : typeof displayApy === 'number'
+                      ? `${displayApy.toFixed(2)}%`
+                      : yields?.yields?.summary?.blendedAPY ?? '—'}
+                </h3>
+              </div>
+              <div>
+                <p className="text-emerald-100 text-xs">Risk Score</p>
+                <h3 className="text-2xl font-bold text-amber-200">
+                  {risksQuery.isError
+                    ? 'Unavailable'
+                    : typeof riskScore === 'number'
+                      ? `${riskScore}/100`
+                      : '—'}
+                </h3>
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Main Investor Workspace Tabs */}
@@ -212,34 +340,78 @@ export function AmaraDashboard({ data }: { data: DashboardData }) {
 
             {forecastLoading ? (
               <p className="text-sm text-slate-400">Calculating multi-horizon forecast...</p>
+            ) : forecastQuery.isError ? (
+              <ErrorState
+                title="Forecast unavailable"
+                message={
+                  forecastQuery.error instanceof Error
+                    ? forecastQuery.error.message
+                    : 'Could not compute portfolio forecast.'
+                }
+                onRetry={() => void forecastQuery.refetch()}
+              />
             ) : (
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                {(forecast?.horizons || []).map((h: any) => (
-                  <div
-                    key={h.label}
-                    className="bg-slate-900/70 rounded-lg p-4 border border-slate-700"
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-semibold text-emerald-400">
-                        {h.label} Horizon
+              <div className="space-y-4">
+                <div className="rounded-lg border border-slate-700 bg-slate-900/50 p-3 text-xs text-slate-300 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge className="bg-blue-500/20 text-blue-300 border-blue-500/30 text-[11px]">
+                      Estimated / Projected
+                    </Badge>
+                    <span>
+                      Profile: <strong className="text-white capitalize">{forecast?.riskProfile ?? riskProfile}</strong>
+                    </span>
+                    <span>
+                      · Monthly DCA: <strong className="text-white">${forecast?.monthlyContributionUsd ?? monthlyDca}</strong>
+                    </span>
+                    <span>
+                      · Assumed APY: <strong className="text-white">{typeof forecast?.weightedApyPct === 'number' ? `${forecast.weightedApyPct}%` : 'Unknown'}</strong>
+                    </span>
+                    {forecastQuery.dataUpdatedAt ? (
+                      <span className="text-slate-400">
+                        · Generated {new Date(forecastQuery.dataUpdatedAt).toLocaleTimeString()}
                       </span>
-                      <span className="text-[11px] text-slate-400">
-                        {h.horizonMonths}m
-                      </span>
-                    </div>
-                    <p className="text-xl font-bold text-white">
-                      ${Number(h.baseUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Bear: ${Number(h.conservativeUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })} · Bull: $
-                      {Number(h.bullUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                    </p>
-                    <p className="text-[11px] text-teal-400 mt-0.5">
-                      Est. Yield: +$
-                      {Number(h.projectedYieldUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                    </p>
+                    ) : null}
                   </div>
-                ))}
+                  <p className="text-[11px] text-slate-400">
+                    Model assumptions: projections compound from observed NAV (${Number(forecast?.currentNavUsd ?? 0).toLocaleString()}) using current weighted APY. Fees, slippage, and tax costs are not modeled by the forecast endpoint.
+                  </p>
+                </div>
+
+                {(forecast?.horizons || []).length === 0 ? (
+                  <EmptyState
+                    title="No forecast horizons available"
+                    description="Add holdings or select a monthly contribution to model future horizons."
+                  />
+                ) : (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {(forecast?.horizons || []).map((h: any) => (
+                      <div
+                        key={h.label}
+                        className="bg-slate-900/70 rounded-lg p-4 border border-slate-700"
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-semibold text-emerald-400">
+                            {h.label} Horizon (Est.)
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            {h.horizonMonths}m
+                          </span>
+                        </div>
+                        <p className="text-xl font-bold text-white">
+                          ${Number(h.baseUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          Bear: ${Number(h.conservativeUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })} · Bull: $
+                          {Number(h.bullUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                        </p>
+                        <p className="text-[11px] text-teal-400 mt-0.5">
+                          Est. Yield: +$
+                          {Number(h.projectedYieldUsd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -303,7 +475,15 @@ export function AmaraDashboard({ data }: { data: DashboardData }) {
                   </Button>
                 </Link>
               </div>
-              {maonoVaults.length === 0 ? (
+              {vaultsPoolsQuery.isLoading ? (
+                <p className="text-sm text-slate-400">Loading Maono Vaults...</p>
+              ) : vaultsPoolsQuery.isError ? (
+                <ErrorState
+                  title="Vaults unavailable"
+                  message="Could not load Maono Vaults."
+                  onRetry={() => void vaultsPoolsQuery.refetch()}
+                />
+              ) : maonoVaults.length === 0 ? (
                 <p className="text-sm text-slate-400">
                   No active Maono Vault positions yet. Create a savings or yield vault to compound returns.
                 </p>
@@ -339,7 +519,15 @@ export function AmaraDashboard({ data }: { data: DashboardData }) {
                   </Button>
                 </Link>
               </div>
-              {investmentPools.length === 0 ? (
+              {vaultsPoolsQuery.isLoading ? (
+                <p className="text-sm text-slate-400">Loading Investment Pools...</p>
+              ) : vaultsPoolsQuery.isError ? (
+                <ErrorState
+                  title="Investment pools unavailable"
+                  message="Could not load Investment Pools."
+                  onRetry={() => void vaultsPoolsQuery.refetch()}
+                />
+              ) : investmentPools.length === 0 ? (
                 <p className="text-sm text-slate-400">
                   No investment pool shares held yet. Allocate into multi-asset DAO pools for diversified exposure.
                 </p>
@@ -383,7 +571,15 @@ export function AmaraDashboard({ data }: { data: DashboardData }) {
               <Activity className="w-4 h-4 text-purple-400" />
               Composite Net Asset Exposures
             </h3>
-            {exposures.length === 0 ? (
+            {exposuresQuery.isLoading ? (
+              <p className="text-sm text-slate-400">Loading asset exposures...</p>
+            ) : exposuresQuery.isError ? (
+              <ErrorState
+                title="Exposures unavailable"
+                message="Could not load composite asset exposures."
+                onRetry={() => void exposuresQuery.refetch()}
+              />
+            ) : exposures.length === 0 ? (
               <p className="text-sm text-slate-400">
                 No on-chain or protocol asset exposures indexed yet.
               </p>
@@ -409,19 +605,25 @@ export function AmaraDashboard({ data }: { data: DashboardData }) {
               </div>
             )}
 
-            {yields?.earned && yields.earned.length > 0 && (
+            {yieldsQuery.isError ? (
+              <ErrorState
+                title="Yield positions unavailable"
+                message="Could not load yield tracking."
+                onRetry={() => void yieldsQuery.refetch()}
+              />
+            ) : yieldPositions.length > 0 && (
               <div className="pt-3 border-t border-slate-700">
                 <h4 className="text-sm font-semibold text-slate-200 mb-2">
                   Active Yield Positions
                 </h4>
                 <div className="grid sm:grid-cols-3 gap-2">
-                  {yields.earned.map((y: any, idx: number) => (
-                    <div key={idx} className="bg-slate-900/60 rounded-lg p-2.5 text-xs">
+                  {yieldPositions.map((y: any, idx: number) => (
+                    <div key={y.nodeId || idx} className="bg-slate-900/60 rounded-lg p-2.5 text-xs">
                       <p className="text-white font-medium">
                         {y.symbol} ({y.protocol})
                       </p>
                       <p className="text-emerald-400">
-                        {y.apy}% APY · +${Number(y.projected || 0).toFixed(2)}/yr
+                        {y.apy} APY · +{y.yearlyYield}/yr
                       </p>
                     </div>
                   ))}

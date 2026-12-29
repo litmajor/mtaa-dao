@@ -403,15 +403,15 @@ export const detectReferrerAnomalies = async (
     const statsResult = await db.execute(sql`
       SELECT 
         COUNT(*) as total_referrals,
-        COUNT(CASE WHEN r.is_active = true THEN 1 END) as active_referrals,
+        COUNT(CASE WHEN r."isActive" = true THEN 1 END) as active_referrals,
         COUNT(DISTINCT SUBSTRING(u.email FROM '@(.*)')) as unique_email_domains,
         COUNT(DISTINCT u.phone) as unique_phones,
-        COUNT(CASE WHEN r.created_at > NOW() - INTERVAL '${timeWindowHours} hours' THEN 1 END) as referrals_recent,
+        COUNT(CASE WHEN r."createdAt" > NOW() - INTERVAL '${timeWindowHours} hours' THEN 1 END) as referrals_recent,
         MIN(u.created_at) as oldest_referral_age,
         MAX(u.created_at) as newest_referral_age
       FROM referrals r
-      JOIN users u ON r.referred_user_id = u.id
-      WHERE r.referrer_id = ${referrerId}
+      JOIN users u ON r."referredUserId" = u.id
+      WHERE r."referrerId" = ${referrerId}
     `);
 
     const stats = statsResult.rows[0] as any;
@@ -436,8 +436,8 @@ export const detectReferrerAnomalies = async (
         SELECT 
           COUNT(DISTINCT SUBSTRING(u.phone FROM 1 FOR 3)) as unique_area_codes
         FROM referrals r
-        JOIN users u ON r.referred_user_id = u.id
-        WHERE r.referrer_id = ${referrerId}
+        JOIN users u ON r."referredUserId" = u.id
+        WHERE r."referrerId" = ${referrerId}
           AND u.phone IS NOT NULL
       `);
 
@@ -455,7 +455,7 @@ export const detectReferrerAnomalies = async (
         COUNT(*) as total
       FROM referral_signup_context rsc
       JOIN referrals r ON rsc.referral_id = r.id
-      WHERE r.referrer_id = ${referrerId}
+      WHERE r."referrerId" = ${referrerId}
     `);
 
     const ipStats = ipResult.rows[0] as any;
@@ -467,11 +467,11 @@ export const detectReferrerAnomalies = async (
     // FLAG 5: Unusual referral timing (all created within hours)
     const timingResult = await db.execute(sql`
       SELECT
-        EXTRACT(EPOCH FROM (MAX(r.created_at) - MIN(r.created_at))) / 3600 as age_range_hours,
+        EXTRACT(EPOCH FROM (MAX(r."createdAt") - MIN(r."createdAt"))) / 3600 as age_range_hours,
         COUNT(*) as total
       FROM referrals r
-      WHERE r.referrer_id = ${referrerId}
-        AND r.created_at > NOW() - INTERVAL '${timeWindowHours} hours'
+      WHERE r."referrerId" = ${referrerId}
+        AND r."createdAt" > NOW() - INTERVAL '${timeWindowHours} hours'
     `);
 
     const timingStats = timingResult.rows[0] as any;

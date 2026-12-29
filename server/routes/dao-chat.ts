@@ -6,11 +6,13 @@ import { logger } from '../utils/logger';
 import { daoMessages, users, daos, messageReactions, messageAttachments } from '../../shared/schema';
 import { eq, desc, and, like, inArray, sql } from 'drizzle-orm';
 import { chatService } from '../services/chatService';
+import { isAuthenticated } from '../auth';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 
 const router = Router();
+router.use('/dao/:daoId', isAuthenticated);
 
 // File upload configuration with enhanced validation
 const storage = multer.diskStorage({

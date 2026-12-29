@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useFormPersistence } from '@/hooks/useFormPersistence';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Slider } from '@/components/ui/slider';
@@ -18,9 +18,13 @@ import { ShortTermDaoExtension } from '@/components/ShortTermDaoExtension';
 import { FreeTierLimitWarning } from '@/components/FreeTierLimitWarning';
 import { authClient } from '@/utils/authClient';
 import { useDaoContext } from '@/contexts/dao-context';
+import { useAuth } from '@/contexts/auth-context';
 
 export default function DaoSettings({ daoName = "Your DAO" }) {
-  const { selectedDaoId, selectedDao, daos } = useDaoContext();
+  const { identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isTransitionSettled ? userId : null;
+  const { selectedDaoId, selectedDao, daos, selectionState } = useDaoContext();
   // Platform-set constants
   const disbursementFee = 2;
   const withdrawalFee = 2;
@@ -28,7 +32,19 @@ export default function DaoSettings({ daoName = "Your DAO" }) {
   const [isLoading, setIsLoading] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  const daoId = selectedDaoId || '';
+  const daoId = selectionState.status === 'authorized' ? selectedDaoId || '' : '';
+  const latestScopeRef = useRef({
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+    daoId,
+  });
+  latestScopeRef.current = {
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+    daoId,
+  };
   const dao = {
     daoType: selectedDao?.type || "short_term",
     plan: "initial",
@@ -114,23 +130,43 @@ export default function DaoSettings({ daoName = "Your DAO" }) {
 
   // Fetch user's role for selected DAO and load server settings if permitted
   useEffect(() => {
+    if (!isTransitionSettled || !effectiveUserId || !daoId) {
+      setUserRole(null);
+      setCanEdit(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const capturedUserId = effectiveUserId;
+    const capturedGeneration = identityGeneration;
+    const capturedDaoId = daoId;
+
+    const isStillCurrent = () => {
+      const latest = latestScopeRef.current;
+      return (
+        !controller.signal.aborted &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration &&
+        latest.daoId === capturedDaoId
+      );
+    };
+
     (async () => {
       try {
-        if (!daoId) {
-          setUserRole(null);
-          setCanEdit(false);
-          return;
-        }
-
-        const found = daos.find((d: any) => d.id === daoId) || selectedDao;
+        const found = daos.find((d: any) => d.id === capturedDaoId) || selectedDao;
         const role = found?.role || null;
+        if (!isStillCurrent()) return;
         setUserRole(role);
         setCanEdit(role === 'admin' || role === 'elder');
 
         if (role === 'admin' || role === 'elder') {
           // Load server-side settings to pre-fill the form
           try {
-            const res = await authClient.get(`/api/dao/${daoId}/settings`);
+            const res = await authClient.get(`/api/dao/${capturedDaoId}/settings`, {
+              signal: controller.signal,
+            });
+            if (!isStillCurrent()) return;
             if (res?.settings?.governance) {
               setDraft((prev: any) => ({
                 ...prev,
@@ -140,6 +176,13 @@ export default function DaoSettings({ daoName = "Your DAO" }) {
               }));
             }
           } catch (err) {
+            if (
+              (err instanceof DOMException && err.name === 'AbortError') ||
+              (err instanceof Error && err.name === 'AbortError') ||
+              !isStillCurrent()
+            ) {
+              return;
+            }
             // Ignore load errors here; server enforces same role
             console.warn('Could not load DAO settings from server', err);
           }
@@ -148,7 +191,11 @@ export default function DaoSettings({ daoName = "Your DAO" }) {
         console.warn('Failed to determine DAO role', err);
       }
     })();
-  }, [daoId, daos, selectedDao, setDraft]);
+
+    return () => {
+      controller.abort();
+    };
+  }, [daoId, daos, effectiveUserId, identityGeneration, isTransitionSettled, selectedDao, setDraft]);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 p-4 flex items-center justify-center">

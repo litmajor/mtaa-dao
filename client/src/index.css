@@ -66,16 +66,17 @@
 
   /* High contrast mode */
   .high-contrast {
-    --background: #000000;
-    --foreground: #ffffff;
-    --muted: #333333;
-    --muted-foreground: #cccccc;
-    --border: #ffffff;
-    --input: #333333;
-    --primary: #ffff00;
-    --primary-foreground: #000000;
-    --secondary: #ffffff;
-    --secondary-foreground: #000000;
+    --semantic-background: #000000;
+    --semantic-foreground: #ffffff;
+    --semantic-muted: #333333;
+    --semantic-muted-foreground: #cccccc;
+    --semantic-border: #ffffff;
+    --semantic-input: #333333;
+    --semantic-primary: #ffff00;
+    --semantic-primary-foreground: #000000;
+    --semantic-secondary: #ffffff;
+    --semantic-secondary-foreground: #000000;
+    --semantic-focus-ring: #ffff00;
   }
 
   /* Font size preferences */
@@ -104,7 +105,7 @@
   }
 
   .focus-visible-only:focus-visible {
-    outline: 2px solid #3b82f6; /* was theme('colors.blue.500') */
+    outline: 2px solid var(--semantic-focus-ring);
     outline-offset: 2px;
   }
 
@@ -115,7 +116,7 @@
   textarea:focus-visible,
   a:focus-visible,
   [tabindex]:focus-visible {
-    outline: 2px solid #3b82f6; /* was theme('colors.blue.500') */
+    outline: 2px solid var(--semantic-focus-ring);
     outline-offset: 2px;
     border-radius: 4px;
   }

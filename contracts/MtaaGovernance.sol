@@ -78,7 +78,7 @@ contract MTAARewardsManager is Ownable, ReentrancyGuard, Pausable {
     // === STATE VARIABLES ===
 
     MTAAToken public immutable mtaaToken;
-    MaonoVaultFactory_Phase1B public vaultFactory;
+    MaonoVaultFactory public vaultFactory;
     address public daoTreasury;
 
     // Reward rates (MTAA tokens) - mutable for flexibility
@@ -205,7 +205,7 @@ contract MTAARewardsManager is Ownable, ReentrancyGuard, Pausable {
         if (_mtaaToken == address(0) || _vaultFactory == address(0)) revert ZeroAddress();
 
         mtaaToken = MTAAToken(_mtaaToken);
-        vaultFactory = MaonoVaultFactory_Phase1B(_vaultFactory);
+        vaultFactory = MaonoVaultFactory(_vaultFactory);
         daoTreasury = msg.sender;
 
         // Initialize milestone rewards and list
@@ -254,7 +254,7 @@ contract MTAARewardsManager is Ownable, ReentrancyGuard, Pausable {
      */
     function setVaultFactory(address _vaultFactory) external onlyOwner {
         if (_vaultFactory == address(0)) revert ZeroAddress();
-        vaultFactory = MaonoVaultFactory_Phase1B(_vaultFactory);
+        vaultFactory = MaonoVaultFactory(_vaultFactory);
     }
 
     // === REWARD DISTRIBUTION CORE ===
@@ -964,7 +964,7 @@ contract MTAARewardsManager is Ownable, ReentrancyGuard, Pausable {
 
     function _isValidVault(address vault) internal view returns (bool) {
         // Try the typed external call first (Phase1A compatible)
-        try vaultFactory.getVaultDetails(vault) returns (MaonoVaultFactory_Phase1B.VaultInfo memory info) {
+        try vaultFactory.getVaultDetails(vault) returns (MaonoVaultFactory.VaultInfo memory info) {
             return info.isActive;
         } catch {
             // Fallback: attempt low-level staticcall to vaultInfo getter and try to decode

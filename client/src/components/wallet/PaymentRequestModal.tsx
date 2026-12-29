@@ -18,11 +18,12 @@ interface PaymentRequestModalProps {
   userAddress: string;
 }
 
-const SUPPORTED_CURRENCIES = ['CELO', 'cUSD', 'cEUR', 'cREAL', 'USDC', 'ETH', 'BTC', 'USDT'];
+const SUPPORTED_CURRENCIES = ['KES', 'cUSD', 'USDC', 'USDT', 'CELO', 'cEUR', 'cREAL', 'ETH', 'BTC'];
 
 export default function PaymentRequestModal({ isOpen, onClose, userAddress }: PaymentRequestModalProps) {
   const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState('cUSD');
+  const [currency, setCurrency] = useState('');
+  const [kesPerUsd, setKesPerUsd] = useState<number | null>(null);
   const [description, setDescription] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
   const [expiryHours, setExpiryHours] = useState('24');
@@ -33,7 +34,24 @@ export default function PaymentRequestModal({ isOpen, onClose, userAddress }: Pa
   const { toast } = useToast();
   const actions = useWalletActions();
 
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch('/api/v1/wallets/inflows/rates', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        const rate = Number(payload?.data?.rates?.KES);
+        if (Number.isFinite(rate) && rate > 0) setKesPerUsd(rate);
+      })
+      .catch(() => {
+        // rate preview is optional
+      });
+  }, [isOpen]);
+
   const generatePaymentRequest = async () => {
+    if (!currency) {
+      toast({ title: 'Error', description: 'Please choose a currency first', variant: 'destructive' });
+      return;
+    }
     if (!amount || parseFloat(amount) <= 0) {
       toast({ title: 'Error', description: 'Please enter a valid amount', variant: 'destructive' });
       return;
@@ -41,8 +59,14 @@ export default function PaymentRequestModal({ isOpen, onClose, userAddress }: Pa
 
     setIsGenerating(true);
     try {
-      // Generate Celo payment URI
-      const uri = `celo://pay?address=${userAddress}&amount=${amount}&token=${currency}&memo=${encodeURIComponent(description || 'Payment Request')}`;
+      const settlementToken = currency === 'KES' ? 'cUSD' : currency;
+      const settlementAmount =
+        currency === 'KES'
+          ? (parseFloat(amount) / (kesPerUsd || 130)).toFixed(2)
+          : amount;
+
+      // Generate Celo payment URI (settles on-chain in cUSD when requested in KES)
+      const uri = `celo://pay?address=${userAddress}&amount=${settlementAmount}&token=${settlementToken}&memo=${encodeURIComponent(description || 'Payment Request')}`;
       setCeloUri(uri);
 
       // Generate QR code
@@ -60,7 +84,21 @@ export default function PaymentRequestModal({ isOpen, onClose, userAddress }: Pa
       const expiresAt = new Date();
       expiresAt.setHours(expiresAt.getHours() + parseInt(expiryHours));
       // Use centralized action to create a payment link/request record
-      const res = await actions.createPaymentLink({ amount: parseFloat(amount), currency, description, expiresAt: expiresAt.toISOString(), metadata: { celoUri: uri, qrCode: qrDataUrl, recipientEmail, creatorAddress: userAddress } });
+      const res = await actions.createPaymentLink({
+        amount: parseFloat(settlementAmount),
+        currency: settlementToken,
+        description,
+        expiresAt: expiresAt.toISOString(),
+        metadata: {
+          celoUri: uri,
+          qrCode: qrDataUrl,
+          recipientEmail,
+          creatorAddress: userAddress,
+          displayCurrency: currency,
+          displayAmount: amount,
+          ...(currency === 'KES' && kesPerUsd ? { kesPerUsd } : {}),
+        },
+      });
       if (!res.success) throw new Error(res.error || 'Failed to create payment request');
 
       const payload = res.res || res;
@@ -124,7 +162,7 @@ export default function PaymentRequestModal({ isOpen, onClose, userAddress }: Pa
               <Label htmlFor="currency">Currency</Label>
               <Select value={currency} onValueChange={setCurrency}>
                 <SelectTrigger>
-                  <SelectValue />
+                  <SelectValue placeholder="Select currency" />
                 </SelectTrigger>
                 <SelectContent>
                   {SUPPORTED_CURRENCIES.map((curr) => (
@@ -136,6 +174,14 @@ export default function PaymentRequestModal({ isOpen, onClose, userAddress }: Pa
               </Select>
             </div>
           </div>
+
+          {currency === 'KES' && (
+            <p className="text-xs text-muted-foreground">
+              {amount && kesPerUsd
+                ? `≈ ${(parseFloat(amount) / kesPerUsd).toFixed(2)} cUSD — settles directly to your self-custody wallet.`
+                : 'Enter amount in KES; payment link settles in cUSD to your self-custody wallet.'}
+            </p>
+          )}
 
           <div>
             <Label htmlFor="description">Description (Optional)</Label>

@@ -6,6 +6,9 @@
 import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { authenticateToken } from "../middleware/auth";
+import { db } from "../db";
+import { users } from "../../shared/schema";
+import { eq } from "drizzle-orm";
 import {
   createDAO,
   getDAO,
@@ -368,13 +371,35 @@ router.put("/proposals/:id/execute", authenticateToken, async (req: Request, res
  */
 router.post("/proposals/:id/votes", authenticateToken, async (req: Request, res: Response) => {
   try {
-    const { voter_wallet_id, vote_choice, voting_power_used, vote_reason } = req.body;
+    const userId = (req as any).user?.id as string | undefined;
+    if (!userId) return res.status(401).json({ error: "Authentication required" });
+    const [account] = await db.select({
+      walletAddress: users.walletAddress,
+      walletVerifiedAt: users.walletVerifiedAt,
+    }).from(users).where(eq(users.id, userId)).limit(1);
+    if (!account?.walletAddress || !account.walletVerifiedAt) {
+      return res.status(403).json({ error: "A verified wallet is required to vote" });
+    }
+
+    const proposal = await getProposal(req.params.id);
+    const walletId = account.walletAddress.toLowerCase();
+    const requestedWallet = req.body?.voter_wallet_id;
+    if (requestedWallet && String(requestedWallet).toLowerCase() !== walletId) {
+      return res.status(403).json({ error: "Votes can only be cast for the authenticated account" });
+    }
+    const member = (await getDAOMembers(proposal.daoId))
+      .find((candidate: any) =>
+        String(candidate.walletId).toLowerCase() === walletId &&
+        candidate.memberStatus === "active");
+    if (!member) return res.status(403).json({ error: "Active DAO membership is required to vote" });
+
+    const { vote_choice, vote_reason } = req.body;
 
     const vote = await castVote(
       req.params.id,
-      voter_wallet_id,
+      walletId,
       vote_choice,
-      voting_power_used,
+      member.votingPower,
       vote_reason
     );
 
@@ -399,10 +424,19 @@ router.get("/proposals/:id/votes", async (req: Request, res: Response) => {
 /**
  * GET /governance/members/:id/votes - Get member votes
  */
-router.get("/members/:id/votes", async (req: Request, res: Response) => {
+router.get("/members/:id/votes", authenticateToken, async (req: Request, res: Response) => {
   try {
-    const member = await getMember(req.params.id);
-    const memberVotes = await getMemberVotes(member.walletId);
+    const userId = (req as any).user?.id as string | undefined;
+    if (!userId) return res.status(401).json({ error: "Authentication required" });
+    const [account] = await db.select({
+      walletAddress: users.walletAddress,
+      walletVerifiedAt: users.walletVerifiedAt,
+    }).from(users).where(eq(users.id, userId)).limit(1);
+    if (!account?.walletAddress || !account.walletVerifiedAt ||
+        account.walletAddress.toLowerCase() !== req.params.id.toLowerCase()) {
+      return res.status(403).json({ error: "Votes can only be viewed for the authenticated account" });
+    }
+    const memberVotes = await getMemberVotes(account.walletAddress.toLowerCase());
     res.json({ success: true, data: memberVotes });
   } catch (error: any) {
     res.status(400).json({ error: error.message });

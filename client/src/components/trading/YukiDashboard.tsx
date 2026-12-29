@@ -9,8 +9,13 @@
  * 5. Risk & Guardrails (DB-enforced limits, Asset Allowlist, Emergency Kill Switch)
  */
 
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { Shield, Power, RefreshCw, AlertTriangle, Trash2, Plus, ArrowRightLeft } from 'lucide-react';
+import { ErrorState, EmptyState } from '@/components/ui/fintech-states';
+import { LoadingState, PartialState } from '@/components/ui/fintech-states';
+import { Button } from '@/components/ui/button';
+import { WorkspaceHeader } from '@/components/layouts/WorkspaceHeader';
+import { useAuth } from '@/contexts/auth-context';
 import CexManager from './CexManager';
 import StrategyMarketplace from './StrategyMarketplace';
 import type { OpportunityData as Opportunity } from '../../types/opportunities';
@@ -41,9 +46,23 @@ export default function YukiDashboard() {
   const [automationTab, setAutomationTab] = useState<'algo' | 'strategies' | 'rebalance'>('algo');
   const [intelTab, setIntelTab] = useState<'scanner' | 'arbitrage' | 'universe' | 'watchlist' | 'alerts'>('scanner');
 
+  const { identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const isIdentityReady = isTransitionSettled && Boolean(userId);
+  const latestScopeRef = useRef({ userId, identityGeneration, isTransitionSettled });
+  latestScopeRef.current = { userId, identityGeneration, isTransitionSettled };
+
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
+  const [opportunitiesLoading, setOpportunitiesLoading] = useState(true);
+  const [opportunitiesError, setOpportunitiesError] = useState<string | null>(null);
   const [portfolioData, setPortfolioData] = useState<any>(null);
+  const [portfolioLoading, setPortfolioLoading] = useState(true);
+  const [portfolioError, setPortfolioError] = useState<string | null>(null);
+  const [portfolioUpdatedAt, setPortfolioUpdatedAt] = useState<number | null>(null);
+  const [isPortfolioStale, setIsPortfolioStale] = useState(false);
   const [killSwitchActive, setKillSwitchActive] = useState(false);
+  const [riskSettingsLoading, setRiskSettingsLoading] = useState(true);
+  const [riskSettingsError, setRiskSettingsError] = useState<string | null>(null);
   const [togglingKillSwitch, setTogglingKillSwitch] = useState(false);
   const [stakingModalOpen, setStakingModalOpen] = useState(false);
   const [inspectedAsset, setInspectedAsset] = useState<string | null>(null);
@@ -60,16 +79,44 @@ export default function YukiDashboard() {
     'auto'
   );
 
-  const refreshGlobalState = async () => {
+  const refreshGlobalState = useCallback(async (signal?: AbortSignal) => {
+    if (!isTransitionSettled || !userId) {
+      return;
+    }
+
+    const capturedUserId = userId;
+    const capturedGeneration = identityGeneration;
+    const isScopeCurrent = () => {
+      const latest = latestScopeRef.current;
+      return (
+        !signal?.aborted &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration
+      );
+    };
+
+    setPortfolioLoading(true);
+    setOpportunitiesLoading(true);
+    setRiskSettingsLoading(true);
+    setRiskSettingsError(null);
     const [opsResult, portfolioResult, riskResult] = await Promise.allSettled([
       yukiApi.fetchOpportunities(),
       yukiApi.getPortfolio(),
       yukiApi.getRiskSettings(),
     ]);
 
+    if (!isScopeCurrent()) {
+      return;
+    }
+
     if (opsResult.status === 'fulfilled') {
       const rawOps: any = opsResult.value;
-      const items = Array.isArray(rawOps) ? rawOps : rawOps?.data ?? [];
+      const items = Array.isArray(rawOps)
+        ? rawOps
+        : Array.isArray(rawOps?.data)
+          ? rawOps.data
+          : null;
       if (Array.isArray(items)) {
         setOpportunities(
           items.map((item: any) => ({
@@ -90,32 +137,97 @@ export default function YukiDashboard() {
             risk: item.risk === 'high' || item.risk === 'medium' ? item.risk : 'low',
           }))
         );
+        setOpportunitiesError(null);
+      } else {
+        setOpportunitiesError('The opportunity feed returned an unexpected response.');
       }
+    } else {
+      setOpportunitiesError(
+        opsResult.reason instanceof Error
+          ? opsResult.reason.message
+          : 'Failed to load market opportunities.',
+      );
     }
+    setOpportunitiesLoading(false);
 
     if (portfolioResult.status === 'fulfilled' && portfolioResult.value) {
       const pData: any = (portfolioResult.value as any)?.data ?? portfolioResult.value;
       setPortfolioData(pData);
+      setPortfolioError(null);
+      setPortfolioUpdatedAt(Date.now());
+      setIsPortfolioStale(false);
+    } else if (portfolioResult.status === 'rejected') {
+      const msg =
+        portfolioResult.reason instanceof Error
+          ? portfolioResult.reason.message
+          : 'Failed to load exchange portfolio';
+      setPortfolioError(msg);
+      setPortfolioData((prev: any) => {
+        if (prev) {
+          setIsPortfolioStale(true);
+        }
+        return prev;
+      });
     }
+    setPortfolioLoading(false);
 
     if (riskResult.status === 'fulfilled' && riskResult.value) {
       const rData: any = (riskResult.value as any)?.data ?? riskResult.value;
-      setKillSwitchActive(Boolean(rData?.killSwitchActive));
+      if (typeof rData?.killSwitchActive === 'boolean') {
+        setKillSwitchActive(rData.killSwitchActive);
+        setRiskSettingsError(null);
+      } else {
+        setRiskSettingsError('Risk settings did not confirm the kill-switch state.');
+      }
+    } else {
+      setRiskSettingsError(
+        riskResult.status === 'rejected' && riskResult.reason instanceof Error
+          ? riskResult.reason.message
+          : 'Risk settings are unavailable.',
+      );
     }
-  };
+    setRiskSettingsLoading(false);
+  }, [identityGeneration, isTransitionSettled, userId]);
 
   useEffect(() => {
-    void refreshGlobalState();
-  }, []);
+    setOpportunities([]);
+    setOpportunitiesError(null);
+    setOpportunitiesLoading(!isTransitionSettled);
+    setPortfolioData(null);
+    setPortfolioError(null);
+    setPortfolioUpdatedAt(null);
+    setIsPortfolioStale(false);
+    setRiskSettingsError(null);
+    setRiskSettingsLoading(!isTransitionSettled);
+
+    if (!isIdentityReady) {
+      setPortfolioLoading(!isTransitionSettled);
+      return;
+    }
+
+    const controller = new AbortController();
+    void refreshGlobalState(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [isIdentityReady, isTransitionSettled, refreshGlobalState]);
 
   const handleToggleKillSwitch = async () => {
+    if (riskSettingsLoading || riskSettingsError) return;
     setTogglingKillSwitch(true);
     try {
       const res: any = await yukiApi.setRiskKillSwitch(!killSwitchActive);
-      const next = Boolean(res?.data?.killSwitchActive ?? !killSwitchActive);
+      const next = res?.data?.killSwitchActive ?? res?.killSwitchActive;
+      if (typeof next !== 'boolean') {
+        throw new Error('Risk service did not confirm the kill-switch state.');
+      }
       setKillSwitchActive(next);
+      setRiskSettingsError(null);
     } catch (err) {
       console.error('Kill switch toggle failed:', err);
+      setRiskSettingsError(
+        err instanceof Error ? err.message : 'Could not confirm the kill-switch state.',
+      );
     } finally {
       setTogglingKillSwitch(false);
     }
@@ -148,71 +260,108 @@ export default function YukiDashboard() {
       : workspace === 'automation' && automationTab === 'rebalance'
         ? { label: 'Non-Custodial Prepare', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' }
         : { label: 'CEX Delegated (API Key)', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/40' };
+  const connectedAccounts =
+    typeof portfolioData?.performance?.connectedAccounts === 'number'
+        ? portfolioData.performance.connectedAccounts
+        : Array.isArray(portfolioData?.accounts)
+          ? portfolioData.accounts.length
+          : null;
+  const openPositionCount =
+    typeof portfolioData?.performance?.openPositionCount === 'number'
+        ? portfolioData.performance.openPositionCount
+        : Array.isArray(portfolioData?.openPositions)
+          ? portfolioData.openPositions.length
+          : null;
+  const cexNavLabel =
+    portfolioLoading && !portfolioData
+        ? 'Loading'
+        : portfolioError && !portfolioData
+          ? 'Unavailable'
+          : connectedAccounts === 0
+            ? 'No exchange connected'
+            : typeof portfolioData?.totalValueUsd === 'number'
+              && Number.isFinite(portfolioData.totalValueUsd)
+              ? `$${portfolioData.totalValueUsd.toLocaleString()}`
+              : 'Unavailable';
 
   return (
     <YukiProvider>
-      <div className="min-h-screen bg-slate-900 text-white p-4 md:p-6">
-        <div className="max-w-7xl mx-auto space-y-4">
-          {/* PERSISTENT GLOBAL SAFETY & CONTEXT STRIP */}
-          <div className="sticky top-4 z-40 bg-slate-800/95 backdrop-blur rounded-xl border border-slate-700 p-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold">YUKI Trading Hub</h2>
-                  <span className={`text-[11px] px-2 py-0.5 rounded border font-medium ${custodyBadge.cls}`}>
+        <div data-environment="yuki" className="min-h-screen bg-background p-4 text-foreground md:p-6">
+          <div className="mx-auto max-w-7xl space-y-4">
+            <WorkspaceHeader
+              environment="yuki"
+              title="Yuki Markets & Operations"
+              description="A dense operational workspace for exchange, portfolio, automation, market intelligence, and risk controls."
+              className="lg:sticky lg:top-20 z-30"
+              context={
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span>
+                    CEX NAV: <strong className="text-foreground">{cexNavLabel}</strong>
+                    {isPortfolioStale && <span className="ml-1">(Stale)</span>}
+                  </span>
+                  <span>Accounts: <strong className="text-foreground">{connectedAccounts ?? 'Unavailable'}</strong></span>
+                  <span>Positions: <strong className="text-foreground">{openPositionCount ?? 'Unavailable'}</strong></span>
+                  <span>
+                    Opportunities:{' '}
+                    <strong className="text-foreground">
+                      {opportunitiesLoading ? 'Loading' : opportunitiesError ? 'Unavailable' : opportunities.length}
+                    </strong>
+                  </span>
+                  <span className={`rounded border px-2 py-0.5 font-medium ${custodyBadge.cls}`}>
                     {custodyBadge.label}
                   </span>
                 </div>
-                <p className="text-xs text-slate-400">
-                  CEX Spot/Futures • Non-Custodial DEX • Strategy Automation • Symbol Universe
-                </p>
-              </div>
-              <div className="hidden md:flex items-center gap-5 ml-4 text-sm text-slate-300">
-                <div>
-                  CEX NAV:{' '}
-                  <span className="font-semibold text-emerald-300">
-                    ${Number(portfolioData?.totalValueUsd ?? 0).toLocaleString()}
-                  </span>
-                </div>
-                <div>
-                  Accounts: <span className="font-semibold">{portfolioData?.performance?.connectedAccounts ?? 0}</span>
-                </div>
-                <div>
-                  Positions: <span className="font-semibold">{portfolioData?.performance?.openPositionCount ?? 0}</span>
-                </div>
-                <div>
-                  Ops: <span className="font-semibold text-amber-300">{opportunities.length}</span>
-                </div>
-              </div>
-            </div>
+              }
+              actions={
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void refreshGlobalState()}
+                    disabled={portfolioLoading || opportunitiesLoading || riskSettingsLoading}
+                  >
+                    <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                    Refresh
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={killSwitchActive ? 'destructive' : 'outline'}
+                    onClick={handleToggleKillSwitch}
+                    disabled={togglingKillSwitch || riskSettingsLoading || Boolean(riskSettingsError)}
+                    aria-pressed={riskSettingsLoading || riskSettingsError ? undefined : killSwitchActive}
+                    aria-label={
+                      riskSettingsLoading
+                        ? 'Kill switch state loading'
+                        : riskSettingsError
+                          ? 'Kill switch state unavailable'
+                          : `Kill switch ${killSwitchActive ? 'active' : 'inactive'}`
+                    }
+                  >
+                    <Power className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                    {riskSettingsLoading
+                      ? 'Checking guardrails'
+                      : riskSettingsError
+                        ? 'Guardrails unavailable'
+                        : killSwitchActive
+                          ? 'KILL SWITCH: ON'
+                          : 'Kill Switch'}
+                  </Button>
+                  <Button type="button" size="sm" onClick={() => setWorkspace('risk')}>
+                    <Shield className="mr-1.5 h-4 w-4" aria-hidden="true" /> Risk Limits
+                  </Button>
+                </>
+              }
+            />
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={refreshGlobalState}
-                className="px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-xs font-medium flex items-center gap-1.5"
-              >
-                <RefreshCw className="h-3.5 w-3.5" /> Refresh
-              </button>
-              <button
-                onClick={handleToggleKillSwitch}
-                disabled={togglingKillSwitch}
-                className={`px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 border ${
-                  killSwitchActive
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'
-                    : 'bg-slate-900 hover:bg-slate-700 text-rose-300 border-rose-500/40'
-                }`}
-              >
-                <Power className="h-3.5 w-3.5" />
-                {killSwitchActive ? 'KILL SWITCH: ON' : 'Kill Switch'}
-              </button>
-              <button
-                onClick={() => setWorkspace('risk')}
-                className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Shield className="h-3.5 w-3.5" /> Risk Limits
-              </button>
-            </div>
-          </div>
+            {riskSettingsError && (
+              <PartialState
+                title="Risk guardrails unavailable"
+                message={`${riskSettingsError} Do not assume the kill switch is active or inactive.`}
+                onRetry={() => void refreshGlobalState()}
+              />
+            )}
 
           {killSwitchActive && (
             <div className="bg-rose-950/70 border border-rose-500/60 rounded-xl p-3 flex items-center justify-between text-xs text-rose-200">
@@ -322,8 +471,16 @@ export default function YukiDashboard() {
               {workspace === 'portfolio' && (
                 <PortfolioWorkspace
                   portfolioData={portfolioData}
+                  portfolioLoading={portfolioLoading}
+                  portfolioError={portfolioError}
+                  isPortfolioStale={isPortfolioStale}
+                  portfolioUpdatedAt={portfolioUpdatedAt}
                   watchlists={watchlists}
-                  onRefresh={refreshGlobalState}
+                  onRefresh={() => void refreshGlobalState()}
+                  onConnectExchange={() => {
+                    setWorkspace('terminal');
+                    setTerminalTab('cex');
+                  }}
                   onInspectAsset={setInspectedAsset}
                 />
               )}
@@ -400,7 +557,15 @@ export default function YukiDashboard() {
               <div className="bg-slate-800/60 rounded-xl border border-slate-700 p-4 text-sm">
                 <h4 className="font-semibold mb-2">Opportunity Feed</h4>
                 <div className="space-y-2">
-                  {opportunities.length > 0 ? (
+                  {opportunitiesLoading ? (
+                    <LoadingState label="Loading market opportunities" />
+                  ) : opportunitiesError ? (
+                    <ErrorState
+                      title="Opportunity feed unavailable"
+                      message={opportunitiesError}
+                      onRetry={() => void refreshGlobalState()}
+                    />
+                  ) : opportunities.length > 0 ? (
                     opportunities.slice(0, 6).map((op, idx) => (
                       <button
                         key={idx}
@@ -423,7 +588,10 @@ export default function YukiDashboard() {
                       </button>
                     ))
                   ) : (
-                    <div className="text-xs text-slate-400">No opportunities detected — scanner idle.</div>
+                    <EmptyState
+                      title="No opportunities detected"
+                      description="The market opportunity feed returned no current results."
+                    />
                   )}
                 </div>
               </div>
@@ -456,25 +624,100 @@ export default function YukiDashboard() {
 
 const PortfolioWorkspace = ({
   portfolioData,
+  portfolioLoading,
+  portfolioError,
+  isPortfolioStale,
+  portfolioUpdatedAt,
   watchlists,
   onRefresh,
+  onConnectExchange,
   onInspectAsset,
 }: {
   portfolioData: any;
+  portfolioLoading: boolean;
+  portfolioError: string | null;
+  isPortfolioStale: boolean;
+  portfolioUpdatedAt: number | null;
   watchlists: ReturnType<typeof useWatchlist>['watchlists'];
   onRefresh: () => void;
+  onConnectExchange: () => void;
   onInspectAsset: (symbol: string) => void;
 }) => {
   const assets = Array.isArray(portfolioData?.assets) ? portfolioData.assets : [];
   const openPositions = Array.isArray(portfolioData?.openPositions) ? portfolioData.openPositions : [];
+  const warnings: any[] = Array.isArray(portfolioData?.warnings) ? portfolioData.warnings : [];
+  const connectedAccounts =
+    typeof portfolioData?.performance?.connectedAccounts === 'number'
+      ? portfolioData.performance.connectedAccounts
+      : Array.isArray(portfolioData?.accounts)
+        ? portfolioData.accounts.length
+        : null;
   const allWatchlistItems = watchlists.flatMap((w) => w.items);
+
+  if (portfolioLoading && !portfolioData) {
+    return (
+      <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 text-sm text-slate-300">
+        Loading connected exchange accounts and positions...
+      </div>
+    );
+  }
+
+  if (portfolioError && !portfolioData) {
+    return (
+      <ErrorState
+        title="Exchange portfolio unavailable"
+        message={portfolioError}
+        onRetry={onRefresh}
+      />
+    );
+  }
+
+  if (!portfolioError && connectedAccounts === 0) {
+    return (
+      <div className="space-y-4">
+        <EmptyState
+          title="No exchange account connected"
+          description="Connect a CEX API key in the Terminal → CEX tab to view live exchange balances and open futures positions. Non-custodial DEX swaps and charts remain available."
+          actionLabel="Connect Exchange"
+          onAction={onConnectExchange}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
+      {isPortfolioStale && portfolioError && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+          <span>
+            Stale exchange data{portfolioUpdatedAt ? ` (last synced ${new Date(portfolioUpdatedAt).toLocaleTimeString()})` : ''}: refresh failed ({portfolioError}).
+          </span>
+          <button onClick={onRefresh} className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white">
+            Retry
+          </button>
+        </div>
+      )}
+      {warnings.length > 0 && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
+          Partial exchange sync: {warnings.map((w: any) => (typeof w === 'string' ? w : `${w.exchange || 'Exchange'}: ${w.error || 'failed'}`)).join(' · ')}
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-slate-800 p-4 rounded-xl border border-slate-700">
-          <p className="text-xs text-slate-400">Aggregated CEX NAV</p>
-          <p className="text-2xl font-bold mt-1">${Number(portfolioData?.totalValueUsd ?? 0).toLocaleString()}</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-slate-400">Aggregated CEX NAV</p>
+            <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+              Temporary Liquidity
+            </span>
+          </div>
+          <p className="text-2xl font-bold mt-1">
+            {typeof portfolioData?.totalValueUsd === 'number' && Number.isFinite(portfolioData.totalValueUsd)
+              ? `$${portfolioData.totalValueUsd.toLocaleString()}`
+              : 'Unavailable'}
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            Treat exchange balances as temporary bridges — sweep settled funds to your self-custody wallet or Chama treasury.
+          </p>
         </div>
         <div className="bg-slate-800 p-4 rounded-xl border border-slate-700">
           <p className="text-xs text-slate-400">Unrealized Futures PnL</p>
@@ -494,7 +737,28 @@ const PortfolioWorkspace = ({
       </div>
 
       <div className="bg-slate-800 rounded-xl border border-slate-700 p-5 space-y-3">
-        <h3 className="text-sm font-semibold text-slate-200 uppercase tracking-wider">CEX Asset Allocation</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-200 uppercase tracking-wider">CEX Asset Allocation</h3>
+            <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+              Temporary Liquidity
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href="/wallet"
+              className="rounded-md bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+            >
+              Move to My Wallet
+            </a>
+            <a
+              href="/daos"
+              className="rounded-md border border-slate-600 bg-slate-900 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors"
+            >
+              Send to Chama Treasury
+            </a>
+          </div>
+        </div>
         {assets.length === 0 ? (
           <p className="text-xs text-slate-400">No CEX balances found across active credentials.</p>
         ) : (
@@ -584,8 +848,13 @@ const KesRampCard = () => {
     <div className="bg-slate-800 rounded-xl border border-slate-700 p-5 space-y-3 text-xs">
       <div className="flex flex-wrap justify-between items-center gap-2">
         <div>
-          <h3 className="text-sm font-semibold text-white">KES ↔ USDC / USDT / cUSD (Fund & Cash Out)</h3>
-          <p className="text-slate-400">Direct M-Pesa ↔ Celo cUSD via KotaniPay or multi-step route to Base/USDC/USDT.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-white">KES ↔ USDC / USDT / cUSD (Fund & Cash Out)</h3>
+            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
+              Self-Custody Vault Destination
+            </span>
+          </div>
+          <p className="text-slate-400 mt-0.5">Direct M-Pesa ↔ Celo cUSD via KotaniPay settles straight to your 0x self-custody wallet or Chama treasury.</p>
         </div>
         <div className="flex gap-1">
           {(['fund', 'cashout'] as const).map((d) => (
@@ -661,12 +930,26 @@ const KesRampCard = () => {
             {quoteRes.estimatedKes ? `• Est. Payout: KES ${quoteRes.estimatedKes}` : ''}
           </div>
           {quoteRes.quote?.referenceId && (
-            <button
-              onClick={() => yukiApi.initiateKesRamp(quoteRes.quote.referenceId)}
-              className="mt-1 px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold"
-            >
-              Initiate M-Pesa ({quoteRes.quote.referenceId.slice(0, 8)})
-            </button>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                onClick={() => yukiApi.initiateKesRamp(quoteRes.quote.referenceId)}
+                className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold"
+              >
+                Initiate M-Pesa ({quoteRes.quote.referenceId.slice(0, 8)})
+              </button>
+              <a
+                href="/wallet"
+                className="px-3 py-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 font-semibold"
+              >
+                Verify in Self-Custody Wallet
+              </a>
+              <a
+                href="/daos"
+                className="px-3 py-1.5 rounded border border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700 font-semibold"
+              >
+                Send to Chama Treasury
+              </a>
+            </div>
           )}
         </div>
       )}

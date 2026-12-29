@@ -5,8 +5,9 @@
  * Minimizable, shows unread count, integrates with gating system
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { MessageCircle, X } from 'lucide-react';
+import { useAuth } from '@/contexts/auth-context';
 
 interface Message {
   id: string;
@@ -15,56 +16,122 @@ interface Message {
   timestamp: Date;
 }
 
+const MORIO_MESSAGES_KEY_PREFIX = 'mtaa_dao_morio_messages:v1:';
+
+export function getMorioMessagesStorageKey(userId: string): string {
+  return `${MORIO_MESSAGES_KEY_PREFIX}${encodeURIComponent(userId)}`;
+}
+
+function createInitialGreeting(): Message {
+  return {
+    id: '1',
+    role: 'assistant',
+    content: 'Hi there! 👋 I\'m Morio, your AI guide. What can I help you with today?',
+    timestamp: new Date(),
+  };
+}
+
 export default function MorioFloatingChat() {
+  const { isAuthenticated, identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isAuthenticated && isTransitionSettled ? userId : null;
+
   const [isOpen, setIsOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: '1',
-      role: 'assistant',
-      content: 'Hi there! 👋 I\'m Morio, your AI guide. What can I help you with today?',
-      timestamp: new Date()
-    }
-  ]);
+  const [messages, setMessages] = useState<Message[]>(() => [createInitialGreeting()]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  // Load chat history on mount
+  const requestAbortRef = useRef<AbortController | null>(null);
+  const latestIdentityRef = useRef({
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+  });
+  latestIdentityRef.current = {
+    userId: effectiveUserId,
+    identityGeneration,
+    isTransitionSettled,
+  };
+
+  // Load user-scoped chat history on identity settle; reset and abort on transition/logout
   useEffect(() => {
-    const savedMessages = localStorage.getItem('morio_messages');
+    requestAbortRef.current?.abort();
+    requestAbortRef.current = null;
+    setIsLoading(false);
+    setInputValue('');
+    setUnreadCount(0);
+
+    if (!effectiveUserId) {
+      setIsOpen(false);
+      setMessages([createInitialGreeting()]);
+      return;
+    }
+
+    const storageKey = getMorioMessagesStorageKey(effectiveUserId);
+    const savedMessages = localStorage.getItem(storageKey);
     if (savedMessages) {
       try {
         const parsed = JSON.parse(savedMessages);
-        setMessages(parsed.map((msg: any) => ({
-          ...msg,
-          timestamp: new Date(msg.timestamp)
-        })));
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setMessages(parsed.map((msg: any) => ({
+            ...msg,
+            timestamp: new Date(msg.timestamp),
+          })));
+          return;
+        }
       } catch (e) {
         console.error('Failed to load chat history:', e);
       }
     }
-  }, []);
 
-  // Save messages to localStorage
-  const saveMessages = (msgs: Message[]) => {
-    localStorage.setItem('morio_messages', JSON.stringify(msgs));
-  };
+    setMessages([createInitialGreeting()]);
+
+    return () => {
+      requestAbortRef.current?.abort();
+      requestAbortRef.current = null;
+    };
+  }, [effectiveUserId, identityGeneration]);
+
+  // Save messages to user-scoped localStorage
+  const saveMessages = useCallback((targetUserId: string | null, msgs: Message[]) => {
+    if (!targetUserId) return;
+    localStorage.setItem(getMorioMessagesStorageKey(targetUserId), JSON.stringify(msgs));
+  }, []);
 
   // Handle sending message
   const handleSendMessage = async () => {
-    if (!inputValue.trim()) return;
+    if (!effectiveUserId || !inputValue.trim()) return;
+
+    const capturedUserId = effectiveUserId;
+    const capturedGeneration = identityGeneration;
+    const messageText = inputValue;
+
+    const isStillCurrent = (signal: AbortSignal) => {
+      const latest = latestIdentityRef.current;
+      return (
+        !signal.aborted &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration
+      );
+    };
+
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
 
     // Add user message
     const userMessage: Message = {
       id: Date.now().toString(),
       role: 'user',
-      content: inputValue,
+      content: messageText,
       timestamp: new Date()
     };
 
     const updatedMessages = [...messages, userMessage];
     setMessages(updatedMessages);
-    saveMessages(updatedMessages);
+    saveMessages(capturedUserId, updatedMessages);
     setInputValue('');
     setIsLoading(true);
 
@@ -73,10 +140,14 @@ export default function MorioFloatingChat() {
       const response = await fetch('/api/morio/respond', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: inputValue })
+        credentials: 'include',
+        body: JSON.stringify({ message: messageText }),
+        signal: controller.signal,
       });
 
+      if (!isStillCurrent(controller.signal)) return;
       const data = await response.json();
+      if (!isStillCurrent(controller.signal)) return;
 
       // Add assistant response
       const assistantMessage: Message = {
@@ -88,8 +159,15 @@ export default function MorioFloatingChat() {
 
       const finalMessages = [...updatedMessages, assistantMessage];
       setMessages(finalMessages);
-      saveMessages(finalMessages);
+      saveMessages(capturedUserId, finalMessages);
     } catch (error) {
+      if (
+        (error instanceof DOMException && error.name === 'AbortError') ||
+        (error instanceof Error && error.name === 'AbortError') ||
+        !isStillCurrent(controller.signal)
+      ) {
+        return;
+      }
       console.error('Failed to send message:', error);
       const errorMessage: Message = {
         id: (Date.now() + 1).toString(),
@@ -99,9 +177,14 @@ export default function MorioFloatingChat() {
       };
       const errorMessages = [...updatedMessages, errorMessage];
       setMessages(errorMessages);
-      saveMessages(errorMessages);
+      saveMessages(capturedUserId, errorMessages);
     } finally {
-      setIsLoading(false);
+      if (requestAbortRef.current === controller) {
+        requestAbortRef.current = null;
+      }
+      if (isStillCurrent(controller.signal)) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -111,6 +194,10 @@ export default function MorioFloatingChat() {
       setUnreadCount(0);
     }
   }, [isOpen]);
+
+  if (!effectiveUserId) {
+    return null;
+  }
 
   return (
     <div className="fixed bottom-20 right-4 lg:bottom-6 lg:right-6 z-40 font-sans">

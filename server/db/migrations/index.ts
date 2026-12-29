@@ -112,9 +112,15 @@ import { migrateTreasurySignerChanges } from './072-treasury-signer-changes';
 import { migratePayoutConfirmation } from './073-payout-confirmation';
 import { migrateRotationLive } from './075-rotation-live';
 import { migratePayoutAnomalies } from './074-payout-anomalies';
+import { migrateVoteIntegrity } from './076-vote-integrity';
+import { migrateDaoCreationIntegrity } from './078-dao-creation-and-contribution-integrity';
+import { migrateContributionIdempotency } from './079-contribution-idempotency';
+import { migrateDaoSpawnIdempotency } from './080-dao-spawn-idempotency';
+import { migrateRetireLegacyKeyTables } from './081-retire-legacy-key-tables';
+import { migrateEnsureReferralsTable } from './082-ensure-referrals-table';
 
 // Bump this when adding or changing migrations in this runner.
-const CURRENT_MIGRATION_REVISION = '073';
+const CURRENT_MIGRATION_REVISION = '081';
 
 export interface MigrationResult {
   success: boolean;
@@ -561,6 +567,48 @@ export async function runAllMigrations(): Promise<MigrationResult> {
       await migratePayoutAnomalies();
     } catch (err: any) {
       errors.push(`Treasury activations migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateVoteIntegrity();
+    } catch (err: any) {
+      errors.push(`Vote integrity migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateDaoCreationIntegrity();
+    } catch (err: any) {
+      errors.push(`DAO creation eligibility migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateContributionIdempotency();
+    } catch (err: any) {
+      errors.push(`Contribution idempotency migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateDaoSpawnIdempotency();
+    } catch (err: any) {
+      errors.push(`DAO spawn idempotency migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateRetireLegacyKeyTables();
+    } catch (err: any) {
+      errors.push(`Retire legacy key tables migration failed: ${err.message}`);
+      throw err;
+    }
+
+    try {
+      await migrateEnsureReferralsTable();
+    } catch (err: any) {
+      errors.push(`Ensure referrals table migration failed: ${err.message}`);
       throw err;
     }
 

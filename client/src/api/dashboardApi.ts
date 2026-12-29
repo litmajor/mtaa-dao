@@ -71,7 +71,7 @@ export interface OkediDashboardData {
   governanceScore: number;
   governanceActivity?: Array<{ title?: string; summary?: string; timestamp?: string }>;
   daoCount: number;
-  memberCount: number;
+  memberCount?: number;
   strategies: Strategy[];
   strategyStatuses: { [key: string]: 'active' | 'inactive' };
   treasuryAlerts?: Array<{ title?: string; message?: string; summary?: string; timestamp?: string }>;
@@ -153,10 +153,10 @@ export interface DAOInfo {
 export interface ProposalInfo {
   id: string;
   title: string;
-  status: 'draft' | 'active' | 'passed' | 'failed' | 'executed' | 'voting' | 'pending';
-  votesFor: number;
-  votesAgainst: number;
-  deadline: string;
+  status: 'draft' | 'active' | 'passed' | 'failed' | 'executed' | 'expired' | 'voting' | 'pending';
+  votesFor?: number;
+  votesAgainst?: number;
+  deadline?: string;
   daoName?: string;
   currentVotes?: number;
   votesRequired?: number;
@@ -167,6 +167,7 @@ export interface ProposalInfo {
   daoId?: string;
   createdAt?: string | Date;
   updatedAt?: string | Date;
+  votingStartsAt?: string | Date;
   votingEndsAt?: string | Date;
   currentVotesBreakdown?: { for: number; against: number; abstain: number };
   userVotingPower?: number;
@@ -238,16 +239,23 @@ export interface DashboardResponse<T> {
 
 export type OkediDashboardDataT = OkediDashboardData;
 
+export interface OkediDashboardOptions {
+  daoId?: string | null;
+  signal?: AbortSignal;
+}
+
 /**
  * Fetch Okedi (beginner) dashboard data
  * GET /api/dashboard/okedi
  */
-export async function getOkediDashboard(): Promise<OkediDashboardDataT> {
+export async function getOkediDashboard(options?: OkediDashboardOptions): Promise<OkediDashboardDataT> {
   try {
-    const res = await fetch('/api/v1/dashboard/okedi', {
+    const query = options?.daoId ? `?daoId=${encodeURIComponent(options.daoId)}` : '';
+    const res = await fetch(`/api/v1/dashboard/okedi${query}`, {
       method: 'GET',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include', // Include auth cookies
+      signal: options?.signal,
     });
     
     if (!res.ok) {

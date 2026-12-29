@@ -4,14 +4,15 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { 
+  ArrowRight,
   Wallet, 
   Shield, 
   Users, 
   Lock, 
   TrendingUp, 
   Globe,
-  ArrowRight 
 } from 'lucide-react';
+import { getVaultArchitectureMeta } from '@shared/vaultArchitecture';
 
 interface VaultType {
   id: string;
@@ -38,9 +39,9 @@ const vaultTypes: VaultType[] = [
   {
     id: 'maono',
     name: 'MaonoVault',
-    description: 'Professional managed DeFi vault with yield strategies',
+    description: 'On-chain ERC-4626 smart contract vault with yield strategies',
     icon: TrendingUp,
-    features: ['ERC4626 Shares', 'Yield Strategies', 'Professional Management', 'Risk Assessment'],
+    features: ['ERC4626 Shares', 'On-Chain Contract', 'Yield Strategies', 'Risk Assessment'],
     status: 'active',
     path: '/vault',
     color: 'purple'
@@ -48,19 +49,19 @@ const vaultTypes: VaultType[] = [
   {
     id: 'community',
     name: 'Community Vaults',
-    description: 'DAO treasury management with governance voting',
+    description: 'Canonical DAO treasury management with governance voting',
     icon: Users,
-    features: ['Governance Voting', 'Proposal System', 'Multi-sig Security', 'Transparent Treasury'],
+    features: ['Governance Voting', 'Proposal System', 'Multi-sig Security', 'Canonical Treasury'],
     status: 'active',
     path: '/dao/treasury',
     color: 'green'
   },
   {
     id: 'locked',
-    name: 'Locked Savings',
-    description: 'Time-locked personal savings with goals',
+    name: 'Savings Goal Container',
+    description: 'Personal savings goal & target date tracker (funds remain in your wallet)',
     icon: Lock,
-    features: ['Savings Goals', 'Time Locks', 'Interest Earning', 'Goal Tracking'],
+    features: ['Savings Goals', 'Target Date Tracking', 'Self-Custody (No Lockup)', 'Goal Progress'],
     status: 'beta',
     path: '/wallet#locked-savings',
     color: 'orange'
@@ -68,9 +69,9 @@ const vaultTypes: VaultType[] = [
   {
     id: 'factory',
     name: 'Vault Factory',
-    description: 'Deploy and manage custom vault instances',
+    description: 'Deploy and manage custom MaonoVault smart contracts',
     icon: Shield,
-    features: ['Custom Deployment', 'Multi-Asset Support', 'Factory Management'],
+    features: ['Custom Contract Deployment', 'Multi-Asset Support', 'Factory Management'],
     status: 'active',
     path: '/vault/factory',
     color: 'indigo'
@@ -78,9 +79,9 @@ const vaultTypes: VaultType[] = [
   {
     id: 'crosschain',
     name: 'Cross-Chain Vaults',
-    description: 'Multi-blockchain asset management (Coming Soon)',
+    description: 'Multi-blockchain asset management (Not Yet Implemented)',
     icon: Globe,
-    features: ['Multi-Chain Support', 'Bridged Assets', 'Universal Access'],
+    features: ['Planned Architecture', 'Not Yet Available'],
     status: 'planned',
     path: '/maonovault-web3',
     color: 'cyan'
@@ -144,45 +145,59 @@ export function VaultTypeSelector({ onSelect, showPlanned = true }: VaultTypeSel
   return (
     <div className="space-y-6">
       <div className="text-center">
-        <h2 className="text-3xl font-bold text-gray-900 mb-2">Choose Your Vault Type</h2>
-        <p className="text-gray-600 max-w-2xl mx-auto">
-          MtaaDAO offers different vault types for various use cases. Select the one that best fits your needs.
+        <h2 className="text-3xl font-bold text-foreground mb-2">Choose Your Vault Type</h2>
+        <p className="text-muted-foreground max-w-2xl mx-auto">
+          MtaaDAO separates on-chain smart contract vaults, personal self-custody goal containers, and canonical DAO treasuries.
         </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredVaults.map((vault) => {
           const Icon = vault.icon;
+          const archType =
+            vault.id === 'maono' || vault.id === 'factory'
+              ? 'yield'
+              : vault.id === 'community'
+                ? 'dao_treasury'
+                : vault.id === 'locked'
+                  ? 'locked_savings'
+                  : 'regular';
+          const arch = getVaultArchitectureMeta(archType);
           return (
             <Card 
               key={vault.id}
-              className={`p-6 cursor-pointer transition-all duration-200 ${getCardColor(vault.color)} ${
+              className={`p-6 transition-all duration-200 border-border ${
                 vault.status === 'planned' 
                   ? 'opacity-60 cursor-not-allowed' 
-                  : 'hover:shadow-lg hover:scale-105'
+                  : 'cursor-pointer hover:shadow-lg hover:border-primary/40'
               }`}
               onClick={() => handleCardClick(vault)}
             >
-              <div className="flex items-start justify-between mb-4">
-                <div className={`p-3 rounded-lg bg-gray-50`}>
+              <div className="flex items-start justify-between gap-2 mb-4">
+                <div className="p-3 rounded-lg bg-muted">
                   <Icon className={`h-6 w-6 ${getIconColor(vault.color)}`} />
                 </div>
-                <Badge className={getStatusColor(vault.status)}>
-                  {vault.status}
-                </Badge>
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  <Badge variant="outline" className="text-[11px]">
+                    {vault.status === 'planned' ? 'Planned' : arch.badgeLabel}
+                  </Badge>
+                  <Badge className={getStatusColor(vault.status)}>
+                    {vault.status}
+                  </Badge>
+                </div>
               </div>
 
-              <h3 className="text-xl font-semibold text-gray-900 mb-2">
+              <h3 className="text-xl font-semibold text-foreground mb-2">
                 {vault.name}
               </h3>
               
-              <p className="text-gray-600 mb-4 text-sm">
+              <p className="text-muted-foreground mb-4 text-sm">
                 {vault.description}
               </p>
 
               <div className="space-y-2 mb-4">
                 {vault.features.map((feature, index) => (
-                  <div key={index} className="flex items-center text-sm text-gray-500">
+                  <div key={index} className="flex items-center text-sm text-muted-foreground">
                     <div className="w-1.5 h-1.5 rounded-full bg-gray-400 mr-2" />
                     {feature}
                   </div>

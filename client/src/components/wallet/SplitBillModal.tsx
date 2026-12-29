@@ -1,5 +1,5 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -23,12 +23,27 @@ interface SplitBillModalProps {
 export default function SplitBillModal({ isOpen, onClose, userAddress }: SplitBillModalProps) {
   const actions = useWalletActions();
   const [totalAmount, setTotalAmount] = useState('');
+  const [currency, setCurrency] = useState<'KES' | 'cUSD' | ''>('');
+  const [kesPerUsd, setKesPerUsd] = useState<number | null>(null);
   const [description, setDescription] = useState('');
   const [participants, setParticipants] = useState<Participant[]>([
     { id: '1', username: '', share: '' }
   ]);
   const [isLoading, setIsLoading] = useState(false);
   const { toast } = useToast();
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch('/api/v1/wallets/inflows/rates', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        const rate = Number(payload?.data?.rates?.KES);
+        if (Number.isFinite(rate) && rate > 0) setKesPerUsd(rate);
+      })
+      .catch(() => {
+        // rate preview is optional
+      });
+  }, [isOpen]);
 
   const addParticipant = () => {
     setParticipants([...participants, { id: Date.now().toString(), username: '', share: '' }]);
@@ -53,6 +68,10 @@ export default function SplitBillModal({ isOpen, onClose, userAddress }: SplitBi
   };
 
   const handleCreateSplit = async () => {
+    if (!currency) {
+      toast({ title: 'Error', description: 'Please choose a currency first', variant: 'destructive' });
+      return;
+    }
     if (!totalAmount || parseFloat(totalAmount) <= 0) {
       toast({ title: 'Error', description: 'Please enter valid total amount', variant: 'destructive' });
       return;
@@ -66,8 +85,25 @@ export default function SplitBillModal({ isOpen, onClose, userAddress }: SplitBi
 
     setIsLoading(true);
     try {
-      const payloadParticipants = validParticipants.map(p => ({ id: p.username, amount: p.share }));
-      const res = await actions.splitBill({ title: description || 'Split Bill', participants: payloadParticipants, currency: 'cUSD', totalAmount, metadata: { creatorAddress: userAddress } });
+      const rate = currency === 'KES' ? (kesPerUsd || 130) : 1;
+      const toCusd = (val: string) => (parseFloat(val) / rate).toFixed(2);
+      const settlementTotal = currency === 'KES' ? toCusd(totalAmount) : totalAmount;
+      const payloadParticipants = validParticipants.map((p) => ({
+        id: p.username,
+        amount: currency === 'KES' ? toCusd(p.share) : p.share,
+      }));
+      const res = await actions.splitBill({
+        title: description || 'Split Bill',
+        participants: payloadParticipants,
+        currency: 'cUSD',
+        totalAmount: settlementTotal,
+        metadata: {
+          creatorAddress: userAddress,
+          displayCurrency: currency,
+          displayTotalAmount: totalAmount,
+          ...(currency === 'KES' && kesPerUsd ? { kesPerUsd } : {}),
+        },
+      });
       if (!res.success) throw new Error(res.error || 'Failed to create split bill');
 
       toast({ title: 'Split Bill Created', description: `Payment requests sent to ${validParticipants.length} participants` });
@@ -104,14 +140,27 @@ export default function SplitBillModal({ isOpen, onClose, userAddress }: SplitBi
             />
           </div>
 
-          <div className="flex gap-2">
-            <div className="flex-1">
-              <Label htmlFor="total">Total Amount</Label>
+          <div className="flex flex-wrap gap-2">
+            <div className="w-36">
+              <Label htmlFor="split-currency">Currency</Label>
+              <select
+                id="split-currency"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as 'KES' | 'cUSD' | '')}
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+              >
+                <option value="">Select currency</option>
+                <option value="KES">KES</option>
+                <option value="cUSD">cUSD</option>
+              </select>
+            </div>
+            <div className="flex-1 min-w-[140px]">
+              <Label htmlFor="total">Total Amount{currency ? ` (${currency})` : ''}</Label>
               <Input
                 id="total"
                 type="number"
                 step="0.01"
-                placeholder="100.00"
+                placeholder={currency === 'KES' ? '1500.00' : '100.00'}
                 value={totalAmount}
                 onChange={(e) => setTotalAmount(e.target.value)}
               />
@@ -162,17 +211,27 @@ export default function SplitBillModal({ isOpen, onClose, userAddress }: SplitBi
             ))}
           </div>
 
-          <div className="bg-gray-50 dark:bg-gray-800 p-3 rounded-lg">
+          <div className="bg-muted/50 border border-border p-3 rounded-lg space-y-1">
             <div className="flex justify-between text-sm">
               <span>Total:</span>
-              <span className="font-medium">{totalAmount || '0.00'} cUSD</span>
+              <span className="font-medium">
+                {totalAmount || '0.00'} {currency}
+                {currency === 'KES' && kesPerUsd && totalAmount
+                  ? ` (≈ ${(parseFloat(totalAmount) / kesPerUsd).toFixed(2)} cUSD)`
+                  : ''}
+              </span>
             </div>
             <div className="flex justify-between text-sm">
               <span>Allocated:</span>
               <span className="font-medium">
-                {participants.reduce((sum, p) => sum + (parseFloat(p.share) || 0), 0).toFixed(2)} cUSD
+                {participants.reduce((sum, p) => sum + (parseFloat(p.share) || 0), 0).toFixed(2)} {currency}
               </span>
             </div>
+            {currency === 'KES' && (
+              <p className="text-xs text-muted-foreground pt-1">
+                Settles wallet-to-wallet in cUSD at the live rate (no custodial KES balance held).
+              </p>
+            )}
           </div>
 
           <Button onClick={handleCreateSplit} disabled={isLoading} className="w-full">

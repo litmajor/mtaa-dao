@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { getKotaniRampAssetPair, getKotaniRampAssetPairById } from '../../../../shared/kotaniRampAssets';
 import {
   connectWallet,
   currentNetwork,
@@ -50,6 +51,7 @@ interface RampAvailability {
   enabled: boolean;
   chain: string;
   token: string;
+  assets: Array<{ assetId: string; chain: string; token: string }>;
 }
 
 interface InjectedEthereumProvider {
@@ -71,6 +73,7 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
   const selectedAsset = getStablecoinAsset(selectedAssetId);
   const selectedNetwork = getWalletNetwork(selectedAsset.chainId);
   if (!selectedNetwork) throw new Error(`No wallet network is configured for ${selectedAsset.chainName}.`);
+  const rampAsset = getKotaniRampAssetPairById(selectedAsset.id);
   const balanceRequestId = useRef(0);
   const [balance, setBalance] = useState<string>();
   const [nativeBalance, setNativeBalance] = useState<string>();
@@ -81,6 +84,7 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
   const [destination, setDestination] = useState('');
   const [transactionHash, setTransactionHash] = useState<string>();
   const [offrampTransactionHash, setOfframpTransactionHash] = useState<string>();
+  const [offrampSubmissionRecorded, setOfframpSubmissionRecorded] = useState(false);
   const [walletError, setWalletError] = useState<string>();
   const [rampPhone, setRampPhone] = useState('');
   const [rampAmount, setRampAmount] = useState('');
@@ -206,6 +210,13 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
     if (rampStatusQuery.data && !rampQuote) setRampQuote(rampStatusQuery.data);
   }, [rampQuote, rampStatusQuery.data]);
 
+  useEffect(() => {
+    const transaction = rampStatusQuery.data ?? rampQuote;
+    if (!transaction) return;
+    const asset = getKotaniRampAssetPair(transaction.chain, transaction.token);
+    if (asset) setSelectedAssetId(asset.assetId);
+  }, [rampQuote, rampStatusQuery.data]);
+
   const connect = async () => {
     try {
       setWalletError(undefined);
@@ -268,23 +279,21 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
   const quoteRampMutation = useMutation({
     mutationFn: async () => {
       if (!walletAddress) throw new Error('Connect your wallet first.');
-      if (chainId !== 42220 || selectedAsset.id !== 'celo-mainnet-cusd') {
-        throw new Error('KotaniPay M-Pesa ramps currently support cUSD on Celo Mainnet only.');
-      }
-      if (currentNetwork.id !== 42220) throw new Error('This app build is not configured for Celo Mainnet ramps.');
+      if (!rampAsset) throw new Error('KotaniPay does not support this stablecoin and network pair.');
+      if (chainId !== selectedAsset.chainId) throw new Error(`Switch to ${selectedAsset.chainName} before requesting a quote.`);
       if (!/^\+?[1-9]\d{7,14}$/.test(rampPhone)) throw new Error('Enter your M-Pesa phone number in international format.');
       const amountPattern = mode === 'receive'
         ? /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/
-        : /^(?:0|[1-9]\d*)(?:\.\d{1,18})?$/;
+        : new RegExp(`^(?:0|[1-9]\\d*)(?:\\.\\d{1,${rampAsset.decimals}})?$`);
       if (!amountPattern.test(rampAmount) || Number(rampAmount) <= 0) {
         throw new Error(mode === 'receive'
           ? 'Enter a positive KES amount with up to 2 decimal places.'
-          : 'Enter a positive cUSD amount with up to 18 decimal places.');
+          : `Enter a positive ${selectedAsset.symbol} amount with up to ${rampAsset.decimals} decimal places.`);
       }
       const endpoint = mode === 'receive' ? 'onramp' : 'offramp';
       const payload = mode === 'receive'
-        ? { phoneNumber: rampPhone, walletAddress, fiatAmount: rampAmount }
-        : { phoneNumber: rampPhone, walletAddress, cryptoAmount: rampAmount };
+        ? { phoneNumber: rampPhone, walletAddress, fiatAmount: rampAmount, chain: rampAsset.chain, token: rampAsset.token }
+        : { phoneNumber: rampPhone, walletAddress, cryptoAmount: rampAmount, chain: rampAsset.chain, token: rampAsset.token };
       return authClient.post<RampTransaction>(
         `/api/v1/wallets/self-custody-ramps/${endpoint}/quote`,
         payload,
@@ -311,12 +320,20 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
       if (transaction.status === 'completed') {
         toast.success('Ramp settled successfully.');
       } else if (transaction.status === 'pending' || transaction.status === 'processing') {
-        toast.success(mode === 'receive' ? 'M-Pesa payment initiated. Complete the STK prompt on your phone.' : 'Cash-out request created. Send the exact cUSD amount to the provided address.');
+        toast.success(mode === 'receive'
+          ? 'M-Pesa payment initiated. Complete the STK prompt on your phone.'
+          : `Cash-out request created. Send the exact ${selectedAsset.symbol} amount to the provided address.`);
       } else {
         toast.error(`Ramp requires attention. Current status: ${transaction.status}. Reference: ${transaction.referenceId}`);
       }
     },
     onError: (error) => {
+       if (error instanceof AuthApiError && error.code === 'PROVIDER_REJECTED') {
+         setRampQuote(undefined);
+         setRampReferenceId(undefined);
+         toast.error(`${error.message} Select a different asset/network or confirm eligibility with KotaniPay.`);
+         return;
+       }
       if (error instanceof AuthApiError && error.code !== 'INITIATION_UNKNOWN') {
         toast.error(error.message);
         return;
@@ -328,17 +345,17 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
 
   const sendToOfframpMutation = useMutation({
     mutationFn: async () => {
-      if (!rampQuote?.depositAddress || !rampQuote.referenceId || !walletAddress) {
+      if (!rampQuote?.depositAddress || !rampQuote.referenceId || !walletAddress || !rampAsset) {
         throw new Error('Create a valid offramp request first.');
       }
-      if (chainId !== 42220 || selectedAsset.id !== 'celo-mainnet-cusd') {
-        throw new Error('KotaniPay offramp only accepts cUSD on Celo Mainnet.');
-      }
       if (chainId !== selectedAsset.chainId) throw new Error(`Switch to ${selectedAsset.chainName} before sending.`);
-      if (balance === undefined || parseUnits(rampQuote.cryptoAmount, 18) > parseUnits(balance, 18)) {
-        throw new Error('Insufficient or unavailable on-chain cUSD balance.');
+      if (rampQuote.chain?.toUpperCase() !== rampAsset.chain || rampQuote.token?.toUpperCase() !== rampAsset.token) {
+        throw new Error('The saved KotaniPay quote does not match the selected stablecoin and network.');
       }
-      const hash = await sendStablecoin(rampQuote.depositAddress, rampQuote.cryptoAmount, 'celo-mainnet-cusd', walletAddress);
+      if (balance === undefined || parseUnits(rampQuote.cryptoAmount, selectedAsset.decimals) > parseUnits(balance, selectedAsset.decimals)) {
+        throw new Error(`Insufficient or unavailable on-chain ${selectedAsset.symbol} balance.`);
+      }
+      const hash = await sendStablecoin(rampQuote.depositAddress, rampQuote.cryptoAmount, selectedAsset.id, walletAddress);
       try {
         await authClient.post(
           `/api/v1/wallets/self-custody-ramps/${rampQuote.referenceId}/transaction`,
@@ -353,7 +370,8 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
       setTransactionHash(hash);
       setOfframpTransactionHash(hash);
       if (recorded) {
-        toast.success('cUSD transfer submitted. KotaniPay must confirm the on-chain and M-Pesa legs.');
+        setOfframpSubmissionRecorded(true);
+        toast.success(`${selectedAsset.symbol} transfer submitted. KotaniPay must confirm the on-chain and M-Pesa legs.`);
       } else {
         toast.error(`Your wallet submitted the transfer (${hash}), but we could not record it: ${recordError}. Do not send again; check the status or contact support.`);
       }
@@ -363,10 +381,10 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
 
   const explorerBase = selectedAsset.explorerUrl;
   const rampStatus = rampStatusQuery.data;
-  const rampAvailable = rampAvailabilityQuery.data?.enabled === true
-    && currentNetwork.id === 42220
-    && chainId === 42220
-    && selectedAsset.id === 'celo-mainnet-cusd';
+  const rampPairAvailable = Boolean(rampAsset
+    && rampAvailabilityQuery.data?.assets?.some((asset) =>
+      asset.chain === rampAsset.chain && asset.token === rampAsset.token,
+    ));
 
   return (
     <Card>
@@ -414,12 +432,16 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
             id={`stablecoin-asset-${mode}`}
             className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
             value={selectedAsset.id}
-            disabled={Boolean(rampReferenceId)}
-            onChange={(event) => setSelectedAssetId(event.target.value)}
+            disabled={Boolean(rampQuote || rampReferenceId || quoteRampMutation.isPending)}
+            onChange={(event) => {
+              setSelectedAssetId(event.target.value);
+              setTransactionHash(undefined);
+            }}
           >
             {SUPPORTED_STABLECOIN_ASSETS.map((asset) => (
               <option key={asset.id} value={asset.id}>
                 {asset.symbol} · {asset.chainName}
+                {getKotaniRampAssetPairById(asset.id) ? '' : ' · on-chain only'}
               </option>
             ))}
           </select>
@@ -467,7 +489,9 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
         {walletAddress && (
           <div className="space-y-3 border-t pt-4">
             <h3 className="font-medium">
-              {mode === 'receive' ? 'M-Pesa → your on-chain wallet' : 'Your on-chain wallet → M-Pesa'}
+              {mode === 'receive'
+                ? `M-Pesa → ${selectedAsset.symbol} on ${selectedAsset.chainName}`
+                : `${selectedAsset.symbol} on ${selectedAsset.chainName} → M-Pesa`}
             </h3>
             {rampAvailabilityQuery.isLoading ? (
               <p className="text-sm text-muted-foreground">Checking provider ramp availability…</p>
@@ -479,21 +503,35 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                   <Button className="ml-2" variant="outline" size="sm" onClick={() => void rampAvailabilityQuery.refetch()}>Retry</Button>
                 </AlertDescription>
               </Alert>
-            ) : !rampAvailable ? (
+            ) : !rampAvailabilityQuery.data?.enabled ? (
               <Alert>
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
-                  {selectedAsset.id !== 'celo-mainnet-cusd'
-                    ? 'M-Pesa ramps currently support only cUSD on Celo Mainnet. Choose that exact stablecoin/network pair; USDC and USDT are not accepted by this cash-out route.'
-                    : currentNetwork.id !== 42220
-                      ? 'This app build selects Alfajores for the ramp configuration. Do not start a cash-in or cash-out against a testnet wallet.'
-                      : chainId !== 42220
-                        ? 'Switch the connected wallet to Celo Mainnet before starting the cUSD M-Pesa ramp.'
-                        : 'KotaniPay self-custody ramps are not enabled on this deployment. Direct wallet transfers remain available; no platform-ledger balance is used here.'}
+                  KotaniPay self-custody ramps are not enabled on this deployment. Direct wallet transfers remain available; no platform-ledger balance is used here.
+                </AlertDescription>
+              </Alert>
+            ) : !rampAsset || !rampPairAvailable ? (
+              <Alert>
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  This stablecoin/network pair is not enabled for the KotaniPay ramp. Choose a supported pair; direct on-chain transfers remain available.
+                </AlertDescription>
+              </Alert>
+            ) : chainId !== selectedAsset.chainId ? (
+              <Alert>
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  Switch your connected wallet to {selectedAsset.chainName} before requesting a quote or sending.
+                  <Button className="ml-2" type="button" variant="outline" size="sm" onClick={() => void switchNetwork()}>
+                    Switch network
+                  </Button>
                 </AlertDescription>
               </Alert>
             ) : (
               <>
+                <p className="text-xs text-muted-foreground">
+                  KotaniPay availability can vary by account and corridor. The live quote confirms eligibility before any transfer.
+                </p>
                 <div className="space-y-2">
                   <label className="text-sm font-medium" htmlFor={`ramp-phone-${mode}`}>M-Pesa phone number</label>
                   <Input
@@ -507,7 +545,7 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                 </div>
                 <div className="space-y-2">
                   <label className="text-sm font-medium" htmlFor={`ramp-amount-${mode}`}>
-                    {mode === 'receive' ? 'Amount to pay (KES)' : 'cUSD to cash out'}
+                    {mode === 'receive' ? 'Amount to pay (KES)' : `${selectedAsset.symbol} to cash out`}
                   </label>
                   <Input
                     id={`ramp-amount-${mode}`}
@@ -522,7 +560,7 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={quoteRampMutation.isPending || chainId !== 42220 || currentNetwork.id !== 42220}
+                    disabled={quoteRampMutation.isPending || chainId !== selectedAsset.chainId || !rampAsset}
                     onClick={() => quoteRampMutation.mutate()}
                   >
                     {quoteRampMutation.isPending ? 'Getting provider quote…' : 'Get live KotaniPay quote'}
@@ -534,12 +572,12 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                       Review provider quote
                       {rampQuote.quoteExpiresAt
                         ? ` · expires at ${new Date(rampQuote.quoteExpiresAt).toLocaleTimeString()}`
-                        : ' · valid for about 10 minutes'}
+                        : ' · valid for about 60 seconds'}
                     </p>
                     {mode === 'receive' ? (
-                      <p className="text-sm">Pay {rampQuote.fiatAmount} KES; estimated delivery {rampQuote.cryptoAmount} {rampQuote.token} to your wallet.</p>
+                      <p className="text-sm">Pay {rampQuote.fiatAmount} KES; estimated delivery {rampQuote.cryptoAmount} {selectedAsset.symbol} to your wallet.</p>
                     ) : (
-                      <p className="text-sm">Send exactly {rampQuote.cryptoAmount} {rampQuote.token}; estimated payout {rampQuote.fiatAmount} {rampQuote.fiatCurrency} to {rampPhone}.</p>
+                      <p className="text-sm">Send exactly {rampQuote.cryptoAmount} {selectedAsset.symbol}; estimated payout {rampQuote.fiatAmount} {rampQuote.fiatCurrency} to {rampPhone}.</p>
                     )}
                     <p className="text-xs text-muted-foreground">Final settlement depends on provider and network confirmation. The platform balance is not involved.</p>
                     <div className="flex flex-wrap gap-2">
@@ -558,9 +596,18 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                     <Button
                       type="button"
                       onClick={() => sendToOfframpMutation.mutate()}
-                      disabled={sendToOfframpMutation.isPending || Boolean(offrampTransactionHash) || chainId !== 42220 || currentNetwork.id !== 42220}
+                      disabled={
+                        sendToOfframpMutation.isPending ||
+                        offrampSubmissionRecorded ||
+                        Boolean(offrampTransactionHash) ||
+                        chainId !== selectedAsset.chainId
+                      }
                     >
-                      {sendToOfframpMutation.isPending ? 'Waiting for wallet…' : offrampTransactionHash ? 'Transfer submitted' : 'Send exact cUSD from my wallet'}
+                      {sendToOfframpMutation.isPending
+                        ? 'Waiting for wallet…'
+                        : offrampSubmissionRecorded || offrampTransactionHash
+                          ? 'Transfer submitted'
+                          : `Send exact ${selectedAsset.symbol} from my wallet`}
                     </Button>
                     {offrampTransactionHash && (
                       <p className="break-all text-xs text-muted-foreground">
@@ -572,13 +619,13 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                   </div>
                 )}
                 {rampReferenceId && (
-                  <div className="space-y-1 text-sm" aria-live="polite">
+                  <div className="space-y-1 text-sm" role="status" aria-live="polite" aria-atomic="true">
                     <p>Ramp status: <strong>{rampStatus?.status ?? 'pending'}</strong></p>
                     {rampStatusQuery.isError && <p role="alert" className="text-destructive">Could not refresh status: {(rampStatusQuery.error as Error).message}</p>}
                     {rampStatus?.status === 'completed' && (
                       <p className="text-green-700">
                         {mode === 'receive'
-                          ? `On-chain delivery confirmed: ${rampStatus.cryptoAmountSettled ?? rampQuote?.cryptoAmount ?? ''} cUSD.`
+                          ? `On-chain delivery confirmed: ${rampStatus.cryptoAmountSettled ?? rampQuote?.cryptoAmount ?? ''} ${selectedAsset.symbol}.`
                           : `Provider reports the M-Pesa cash-out settled: ${rampStatus.fiatAmountSettled ?? rampQuote?.fiatAmount ?? ''} KES.`}
                       </p>
                     )}
@@ -588,19 +635,19 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                       </p>
                     )}
                     {rampStatus?.status === 'refund_pending' && (
-                      <p role="status" className="text-amber-700">M-Pesa payout did not complete; KotaniPay reports the cUSD refund is pending. Do not retry until the refund status is resolved.</p>
+                      <p role="status" className="text-amber-700">M-Pesa payout did not complete; KotaniPay reports the {selectedAsset.symbol} refund is pending. Do not retry until the refund status is resolved.</p>
                     )}
                     {rampStatus?.status === 'initiation_unknown' && (
                       <p role="alert" className="text-amber-700">Provider acceptance could not be confirmed. Do not retry or create a duplicate; contact support with reference {rampReferenceId}.</p>
                     )}
                     {rampStatus?.status === 'refund_failed' && (
-                      <p role="alert" className="text-destructive">KotaniPay reports the cUSD refund failed. Contact support with reference {rampReferenceId} before retrying.</p>
+                      <p role="alert" className="text-destructive">KotaniPay reports the {selectedAsset.symbol} refund failed. Contact support with reference {rampReferenceId} before retrying.</p>
                     )}
                     {rampStatus?.status === 'failed' && (
                       <p role="alert" className="text-destructive">Provider reported the ramp did not complete. Check the provider status before starting another transaction.</p>
                     )}
                     {rampStatus?.status === 'refunded' && (
-                      <p role="status">KotaniPay confirmed the cUSD refund to your wallet. Verify it with the on-chain transaction link below before continuing.</p>
+                      <p role="status">KotaniPay confirmed the {selectedAsset.symbol} refund to your wallet. Verify it with the on-chain transaction link below before continuing.</p>
                     )}
                     {['completed', 'failed', 'refunded'].includes(rampStatus?.status ?? '') && (
                       <Button
@@ -611,7 +658,9 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                           setRampReferenceId(undefined);
                           setRampQuote(undefined);
                           setRampAmount('');
+                          setTransactionHash(undefined);
                           setOfframpTransactionHash(undefined);
+                          setOfframpSubmissionRecorded(false);
                         }}
                       >
                         Start another ramp
@@ -624,7 +673,7 @@ export default function StablecoinWalletPanel({ mode }: StablecoinWalletPanelPro
                     )}
                     {rampStatus?.refundTransactionHash && explorerBase && (
                       <a className="underline" href={`${explorerBase}/tx/${rampStatus.refundTransactionHash}`} target="_blank" rel="noreferrer">
-                        View confirmed cUSD refund
+                        View confirmed {selectedAsset.symbol} refund
                       </a>
                     )}
                   </div>

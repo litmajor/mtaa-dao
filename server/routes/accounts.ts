@@ -30,6 +30,60 @@ import { z } from "zod";
 
 const router = Router();
 
+/**
+ * GET /api/accounts
+ * Get all accounts for the authenticated user
+ */
+router.get("/", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+    const userAccounts = await getUserAccounts(userId);
+    res.json({ success: true, data: userAccounts });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /api/accounts/bootstrap-subprofiles
+ * Idempotently provision default Okedi, Yuki, and Amara subprofile accounts
+ * so new users can transfer funds across subprofiles immediately.
+ */
+router.post("/bootstrap-subprofiles", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+
+    const existing = await getUserAccounts(userId);
+    const existingTypes = new Set(existing.map((a: any) => String(a.accountType || '').toLowerCase()));
+    const defaults = [
+      { accountType: 'wallet' as const, currency: 'cUSD' },
+      { accountType: 'trading' as const, currency: 'cUSD' },
+      { accountType: 'vault' as const, currency: 'cUSD' },
+    ];
+
+    for (const def of defaults) {
+      if (!existingTypes.has(def.accountType)) {
+        await createAccount({
+          userId,
+          accountType: def.accountType,
+          currency: def.currency,
+        });
+      }
+    }
+
+    const updated = await getUserAccounts(userId);
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Request validation schemas
 const createAccountSchema = z.object({
   userId: z.string().min(1),

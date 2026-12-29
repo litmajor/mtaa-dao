@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/hooks/useAuth';
-import { apiRequest } from '@/lib/queryClient';
 
 export type DashboardPersona = 'okedi' | 'yuki' | 'amara';
 
@@ -19,21 +18,54 @@ export interface PersonaData {
  * Based on account age, balance, DAO role, and feature adoption
  */
 export function useDashboardPersona() {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isTransitionSettled ? (userId ?? user?.id ?? null) : null;
+
   const [persona, setPersona] = useState<DashboardPersona>('okedi');
   const [personaData, setPersonaData] = useState<PersonaData | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const latestIdentityRef = useRef({ effectiveUserId, identityGeneration, isTransitionSettled });
+  latestIdentityRef.current = { effectiveUserId, identityGeneration, isTransitionSettled };
+
   useEffect(() => {
-    if (isLoading || !user?.id) {
+    if (isLoading || !isTransitionSettled || !effectiveUserId) {
+      setPersona('okedi');
+      setPersonaData(null);
+      setLoading(isLoading || !isTransitionSettled);
       return;
     }
 
+    const controller = new AbortController();
+    const capturedUserId = effectiveUserId;
+    const capturedGeneration = identityGeneration;
+
+    const isStillCurrent = () => {
+      const latest = latestIdentityRef.current;
+      return (
+        !controller.signal.aborted &&
+        latest.isTransitionSettled &&
+        latest.effectiveUserId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration
+      );
+    };
+
     const detectPersona = async () => {
       try {
+        setLoading(true);
         // Fetch persona detection data
-        const response = await apiRequest('GET', '/api/users/persona-data');
+        const response = await fetch('/api/users/persona-data', {
+          method: 'GET',
+          credentials: 'include',
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw new Error(`${response.status}: ${response.statusText}`);
+        }
         const payload = await response.json();
+
+        if (!isStillCurrent()) return;
         
         if (!payload || typeof payload !== 'object') {
           console.error('Invalid persona data response');
@@ -82,15 +114,28 @@ export function useDashboardPersona() {
 
         setPersona(detectedPersona);
       } catch (error) {
+        if (
+          (error instanceof DOMException && error.name === 'AbortError') ||
+          (error instanceof Error && error.name === 'AbortError') ||
+          !isStillCurrent()
+        ) {
+          return;
+        }
         console.error('Failed to detect persona:', error);
         setPersona('okedi');
       } finally {
-        setLoading(false);
+        if (isStillCurrent()) {
+          setLoading(false);
+        }
       }
     };
 
-    detectPersona();
-  }, [user?.id, isLoading]);
+    void detectPersona();
+
+    return () => {
+      controller.abort();
+    };
+  }, [effectiveUserId, identityGeneration, isLoading, isTransitionSettled]);
 
   return {
     persona,

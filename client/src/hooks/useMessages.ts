@@ -1,37 +1,33 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { authClient } from '@/utils/authClient';
 
 export function useMessages(daoId: string) {
   const queryClient = useQueryClient();
 
   const query = useQuery({
     queryKey: [`/api/dao/${daoId}/messages`],
+    enabled: Boolean(daoId),
     queryFn: async () => {
-      const res = await fetch(`/api/dao/${daoId}/messages?limit=200`);
-      if (!res.ok) throw new Error('Failed to fetch messages');
-      return (await res.json()).messages || [];
+      const data = await authClient.get<{ messages?: any[] }>(`/api/dao/${encodeURIComponent(daoId)}/messages?limit=200`);
+      return data?.messages || [];
     },
     refetchInterval: 5000
   });
 
   const create = async (payload: any) => {
-    const res = await fetch(`/api/dao/${daoId}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    if (!res.ok) throw new Error('Failed to create message');
-    const data = await res.json();
+    const data = await authClient.post(`/api/dao/${encodeURIComponent(daoId)}/messages`, payload);
     try { await queryClient.invalidateQueries({ queryKey: [`/api/dao/${daoId}/messages`] }); } catch {}
     return data;
   };
 
   const update = async ({ messageId, content }: { messageId: string; content: string }) => {
-    const res = await fetch(`/api/messages/${messageId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content }) });
-    if (!res.ok) throw new Error('Failed to update message');
-    const data = await res.json();
+    const data = await authClient.patch(`/api/dao/${encodeURIComponent(daoId)}/messages/${encodeURIComponent(messageId)}`, { content });
     try { await queryClient.invalidateQueries({ queryKey: [`/api/dao/${daoId}/messages`] }); } catch {}
     return data;
   };
 
   const remove = async (messageId: string) => {
-    const res = await fetch(`/api/messages/${messageId}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to delete message');
+    await authClient.delete(`/api/dao/${encodeURIComponent(daoId)}/messages/${encodeURIComponent(messageId)}`);
     try { await queryClient.invalidateQueries({ queryKey: [`/api/dao/${daoId}/messages`] }); } catch {}
   };
 

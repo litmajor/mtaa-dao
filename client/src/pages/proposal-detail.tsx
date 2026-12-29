@@ -129,13 +129,13 @@ export default function ProposalDetail() {
   return (
     <div className="max-w-4xl mx-auto px-4 py-8 space-y-8">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Button 
           onClick={() => navigate("/proposals")} 
           variant="ghost" 
-          className="text-gray-600 hover:text-gray-800"
+          className="text-muted-foreground hover:text-foreground"
         >
-          <ArrowLeft className="w-4 h-4 mr-2" />
+          <ArrowLeft className="w-4 h-4 mr-2" aria-hidden="true" />
           Back to Proposals
         </Button>
         <div className="flex items-center space-x-3">
@@ -184,43 +184,43 @@ export default function ProposalDetail() {
       </div>
 
       {/* Main Proposal Card */}
-      <Card className="border border-gray-200 shadow-lg">
+      <Card className="border border-border shadow-sm">
         <CardHeader className="pb-4">
           <div className="flex items-start justify-between">
-            <div className="flex-1">
-              <div className="flex items-center space-x-3 mb-3">
+            <div className="flex-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-3 mb-3">
                 {getStatusBadge(status)}
-                <div className="flex items-center space-x-2 text-sm text-gray-500">
-                  <Calendar className="w-4 h-4" />
+                <div className="flex items-center space-x-2 text-sm text-muted-foreground">
+                  <Calendar className="w-4 h-4" aria-hidden="true" />
                   <span>Created {formatDistanceToNow(new Date(createdAt), { addSuffix: true })}</span>
                 </div>
               </div>
-              <CardTitle className="text-2xl font-bold text-gray-900 mb-3 leading-tight">
+              <CardTitle className="text-2xl font-bold text-foreground mb-3 leading-tight">
                 {title}
               </CardTitle>
             </div>
           </div>
           
           {/* Proposal Meta Info */}
-          <div className="flex items-center space-x-6 text-sm text-gray-600">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
             <div className="flex items-center space-x-2">
-              <User className="w-4 h-4" />
+              <User className="w-4 h-4" aria-hidden="true" />
               <span>Proposed by {proposerId.slice(0, 8)}...</span>
             </div>
             <div className="flex items-center space-x-2">
-              <Clock className="w-4 h-4" />
+              <Clock className="w-4 h-4" aria-hidden="true" />
               <span className={`font-medium ${
-                daysLeft <= 1 && status === "active" 
-                  ? "text-red-500 font-bold" 
-                  : daysLeft <= 3 && status === "active" 
-                    ? "text-orange-500" 
-                    : "text-gray-700"
+                daysLeft <= 1 && status === "active"
+                  ? "text-danger font-bold"
+                  : daysLeft <= 3 && status === "active"
+                    ? "text-warning"
+                    : "text-foreground"
               }`}>
                 {daysLeft > 0 ? `${daysLeft} days left` : "Voting ended"}
               </span>
             </div>
             <div className="flex items-center space-x-2">
-              <TrendingUp className="w-4 h-4" />
+              <TrendingUp className="w-4 h-4" aria-hidden="true" />
               <span>Quorum: {totalVotes}/{quorumRequired}</span>
             </div>
           </div>
@@ -229,50 +229,50 @@ export default function ProposalDetail() {
         <CardContent className="space-y-6">
           {/* Proposal Description */}
           <div>
-            <h3 className="text-lg font-semibold mb-3">Description</h3>
-            <div className="prose prose-gray max-w-none">
-              <p className="text-gray-700 leading-relaxed whitespace-pre-wrap">
+            <h3 className="text-lg font-semibold text-foreground mb-3">Description</h3>
+            <div className="max-w-none">
+              <p className="text-muted-foreground leading-relaxed whitespace-pre-wrap">
                 {description}
               </p>
             </div>
           </div>
 
           {/* Voting Results */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 bg-gray-50 rounded-lg">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 bg-muted/60 border border-border rounded-lg">
             <div className="text-center">
-              <div className="text-2xl font-bold text-green-600 mb-1">{yesVotes}</div>
-              <div className="text-sm text-gray-600 mb-2">Yes Votes</div>
-              <div className="w-full bg-gray-200 rounded-full h-2">
+              <div className="text-2xl font-bold text-success mb-1">{yesVotes}</div>
+              <div className="text-sm text-muted-foreground mb-2">Yes Votes</div>
+              <div className="w-full bg-muted rounded-full h-2">
                 <div 
-                  className="bg-green-500 h-2 rounded-full" 
+                  className="bg-emerald-500 h-2 rounded-full"
                   style={{ width: `${yesPercentage}%` }}
                 ></div>
               </div>
-              <div className="text-xs text-gray-500 mt-1">{Math.round(yesPercentage)}%</div>
+              <div className="text-xs text-muted-foreground mt-1">{Math.round(yesPercentage)}%</div>
             </div>
             
             <div className="text-center">
-              <div className="text-2xl font-bold text-red-600 mb-1">{noVotes}</div>
-              <div className="text-sm text-gray-600 mb-2">No Votes</div>
-              <div className="w-full bg-gray-200 rounded-full h-2">
+              <div className="text-2xl font-bold text-danger mb-1">{noVotes}</div>
+              <div className="text-sm text-muted-foreground mb-2">No Votes</div>
+              <div className="w-full bg-muted rounded-full h-2">
                 <div 
                   className="bg-red-500 h-2 rounded-full" 
                   style={{ width: `${noPercentage}%` }}
                 ></div>
               </div>
-              <div className="text-xs text-gray-500 mt-1">{Math.round(noPercentage)}%</div>
+              <div className="text-xs text-muted-foreground mt-1">{Math.round(noPercentage)}%</div>
             </div>
             
             <div className="text-center">
-              <div className="text-2xl font-bold text-gray-600 mb-1">{abstainVotes}</div>
-              <div className="text-sm text-gray-600 mb-2">Abstain</div>
-              <div className="w-full bg-gray-200 rounded-full h-2">
+              <div className="text-2xl font-bold text-muted-foreground mb-1">{abstainVotes}</div>
+              <div className="text-sm text-muted-foreground mb-2">Abstain</div>
+              <div className="w-full bg-muted rounded-full h-2">
                 <div 
-                  className="bg-gray-500 h-2 rounded-full" 
+                  className="bg-slate-500 h-2 rounded-full"
                   style={{ width: `${abstainPercentage}%` }}
                 ></div>
               </div>
-              <div className="text-xs text-gray-500 mt-1">{Math.round(abstainPercentage)}%</div>
+              <div className="text-xs text-muted-foreground mt-1">{Math.round(abstainPercentage)}%</div>
             </div>
           </div>
 
@@ -284,15 +284,15 @@ export default function ProposalDetail() {
             </div>
             <Progress 
               value={quorumProgress} 
-              className="h-3 bg-gray-200 rounded-full"
+              className="h-3 bg-muted rounded-full"
             />
-            <div className="text-xs text-gray-500 text-center">
+            <div className="text-xs text-muted-foreground text-center">
               {quorumProgress >= 100 ? "🎉 Quorum reached!" : "More votes needed to reach quorum"}
             </div>
           </div>
 
           {/* Engagement Actions */}
-          <div className="flex items-center justify-between pt-4 border-t border-gray-100">
+          <div className="flex items-center justify-between pt-4 border-t border-border">
             <div className="flex items-center space-x-6">
               <ProposalLikeButton 
                 proposalId={proposal.id} 

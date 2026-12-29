@@ -42,8 +42,29 @@ export class AuthApiError extends Error {
   }
 }
 
-async function responseError(response: Response): Promise<AuthApiError> {
-  const payload = await response.json().catch(() => undefined) as AuthResponse | undefined;
+function createAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The operation was aborted', 'AbortError');
+  }
+  const error = new Error('The operation was aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+function abortReason(signal?: AbortSignal | null): unknown {
+  return signal?.reason ?? createAbortError();
+}
+
+function throwIfAborted(signal?: AbortSignal | null): void {
+  if (signal?.aborted) throw abortReason(signal);
+}
+
+async function responseError(response: Response, signal?: AbortSignal | null): Promise<AuthApiError> {
+  const payload = await response.json().catch(() => {
+    throwIfAborted(signal);
+    return undefined;
+  }) as AuthResponse | undefined;
+  throwIfAborted(signal);
   return new AuthApiError(
     // Many endpoints send `error` as a plain string rather than an object.
     (typeof payload?.error === 'string' ? payload.error : payload?.error?.message) || `HTTP ${response.status}`,
@@ -160,9 +181,18 @@ async function authFetch(
   // Ensure full URL
   const fullUrl = resolveApiUrl(url);
   const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchOptions } = options;
+  const externalSignal = fetchOptions.signal;
+  throwIfAborted(externalSignal);
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const signal = externalSignal
+    ? AbortSignal.any([externalSignal, controller.signal])
+    : controller.signal;
 
   const method = (fetchOptions.method || 'GET').toUpperCase();
   const csrfToken = getCsrfToken();
@@ -190,24 +220,30 @@ async function authFetch(
       response = await fetch(fullUrl, {
         ...fetchOptions,
         credentials: 'include', // Auto-include httpOnly cookies
-        signal: controller.signal,
+        signal,
         headers,
       });
-    } catch (error: any) {
-      if (error?.name === 'AbortError') {
-        throw new Error('Request timed out');
-      }
+      throwIfAborted(externalSignal);
+    } catch (error) {
+      if (externalSignal?.aborted) throw abortReason(externalSignal);
+      if (timedOut) throw new Error('Request timed out');
       throw error;
     }
   } finally {
     clearTimeout(timeout);
   }
 
+  throwIfAborted(externalSignal);
+
   // Only refresh when the server confirms that a refresh cookie exists.
   const requestPath = new URL(fullUrl, 'http://localhost').pathname;
   const authFailurePayload = response.status === 401 || response.status === 403
-    ? await response.clone().json().catch(() => undefined) as AuthResponse | undefined
+    ? await response.clone().json().catch(() => {
+      throwIfAborted(externalSignal);
+      return undefined;
+    }) as AuthResponse | undefined
     : undefined;
+  throwIfAborted(externalSignal);
   const canRefresh = authFailurePayload?.error
     && typeof authFailurePayload.error !== 'string'
     && authFailurePayload.error.code === REFRESH_AVAILABLE_CODE;
@@ -222,8 +258,10 @@ async function authFetch(
 
     try {
       await refreshToken();
+      throwIfAborted(externalSignal);
       return authFetch(url, options, false);
     } catch (error) {
+      throwIfAborted(externalSignal);
       // If refresh fails, auth failure handler already invoked
       return response;
     }
@@ -297,7 +335,7 @@ export const authClient = {
     });
 
     if (!response.ok) {
-      throw await responseError(response);
+      throw await responseError(response, options?.signal);
     }
 
     const data = (await response.json()) as AuthResponse<T>;
@@ -318,7 +356,7 @@ export const authClient = {
     });
 
     if (!response.ok) {
-      throw await responseError(response);
+      throw await responseError(response, options?.signal);
     }
 
     const data = (await response.json()) as AuthResponse<T>;
@@ -339,7 +377,11 @@ export const authClient = {
     });
 
     if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: { message: response.statusText } }));
+      const error = await response.json().catch(() => {
+        throwIfAborted(options?.signal);
+        return { error: { message: response.statusText } };
+      });
+      throwIfAborted(options?.signal);
       throw new Error(error?.error?.message || `HTTP ${response.status}`);
     }
 
@@ -361,7 +403,11 @@ export const authClient = {
     });
 
     if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: { message: response.statusText } }));
+      const error = await response.json().catch(() => {
+        throwIfAborted(options?.signal);
+        return { error: { message: response.statusText } };
+      });
+      throwIfAborted(options?.signal);
       throw new Error(error?.error?.message || `HTTP ${response.status}`);
     }
 
@@ -379,7 +425,11 @@ export const authClient = {
     });
 
     if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: { message: response.statusText } }));
+      const error = await response.json().catch(() => {
+        throwIfAborted(options?.signal);
+        return { error: { message: response.statusText } };
+      });
+      throwIfAborted(options?.signal);
       throw new Error(error?.error?.message || `HTTP ${response.status}`);
     }
 

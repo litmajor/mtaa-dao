@@ -19,6 +19,7 @@ import notificationsRoutes from './routes/notifications';
 import poolShareMarketplaceRoutes from './routes/pool-share-marketplace';
 import userRecoveryRoutes from './routes/user/recovery';
 import daosRoutes from './routes/daos';
+import daoChatRoutes from './routes/dao-chat';
 import proposalExecutionRoutes from './routes/proposal-execution';
 import paymentReconciliationRoutes from './routes/payment-reconciliation';
 import stripeStatusRoutes from './routes/stripe-status';
@@ -88,6 +89,8 @@ import symbolUniverseRoutes from './routes/symbolUniverse';
 
 // Import P2P Transfers routes
 import p2pTransfersRoutes from './routes/p2p-transfers';
+import transfersRoutes from './routes/transfers';
+import accountsRoutes from './routes/accounts';
 import paymentExecutionRoutes from './routes/paymentExecutionRoutes';
 import simulationPaymentRoutes from './routes/simulationPaymentRoutes';
 import { reconcileMpesaCallback } from './payments';
@@ -145,7 +148,8 @@ import {
   rejectInvitationHandler,
   getPeerInviteLinkHandler,
   getDaoInvitationsHandler,
-  revokeInvitationHandler
+  revokeInvitationHandler,
+  inspectInvitationHandler
 } from './api/invitation_service';
 
 // Import Dashboard handlers
@@ -479,6 +483,7 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
   app.use('/api/notifications', isAuthenticated, notificationsRoutes);
   app.use('/api/user/recovery', authenticateToken, userRecoveryRoutes);
   app.use('/api/proposal-execution', isAuthenticated, proposalExecutionRoutes);
+  app.use('/api', daoChatRoutes);
   app.use('/api/admin', authenticateToken, adminAIMetricsRoutes);
   app.use('/api/deposits-withdrawals', isAuthenticated, depositsWithdrawalsRoutes);
 
@@ -487,6 +492,8 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
   app.use('/api/p2p-transfers', isAuthenticated, p2pTransfersRoutes);
   app.use('/api/v1/p2p-transfers', isAuthenticated, p2pTransfersRoutes);
   app.use('/walletapi/v1/p2p-transfers', isAuthenticated, p2pTransfersRoutes);
+  app.use('/api/transfers', isAuthenticated, transfersRoutes);
+  app.use('/api/accounts', isAuthenticated, accountsRoutes);
 
   // ============================================================================
   // CONSOLIDATED ROUTE REDIRECTS (DEPRECATION)
@@ -794,6 +801,18 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
         return res.status(400).json({ error: 'daoData.daoType, phone, and founderWallet are required' });
       }
 
+      const userId = (req as RequestWithUser).user?.id;
+      if (!userId) return res.status(401).json({ error: 'Authentication required' });
+      const { daoAbusePreventionService } = await import('./services/daoAbusePreventionService');
+      const eligibility = await daoAbusePreventionService.canUserCreateDao(userId);
+      if (!eligibility.canCreate) {
+        return res.status(403).json({
+          error: eligibility.reason || 'DAO creation is not currently allowed',
+          code: 'dao_creation_ineligible',
+          data: eligibility,
+        });
+      }
+
       const daoType = (daoData.daoType as string).toLowerCase().replace(/-/g, '');
       const { kes: spawnFeeKES, cusdEstimate, rate } = await getSpawnFeeQuote(daoType);
 
@@ -873,11 +892,6 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
 
       const checkoutRequestId = stkData?.CheckoutRequestID;
       const reference = `SPAWN-${Date.now()}-${founderWallet.slice(2, 8)}`;
-      const userId = (req as RequestWithUser).user?.id;
-      if (!userId) {
-        return res.status(401).json({ error: 'Authentication required' });
-      }
-
       // Persist the pending payment with full DAO creation payload embedded via CommandBus
       const { commandBus } = await import('./domain/setup');
       const { PaymentCommandTypes } = await import('./domain/payments/PaymentCommands');
@@ -1010,6 +1024,7 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
   app.get('/api/dao/:daoId/invitations', isAuthenticated, validateDaoIdMiddleware, requireDAORole('owner', 'admin', 'member'), getDaoInvitationsHandler);
   app.delete('/api/dao/:daoId/invitations/:invitationId', isAuthenticated, validateDaoIdMiddleware, requireDAORole('owner', 'admin'), revokeInvitationHandler);
   app.get('/api/invitations/pending', isAuthenticated, getPendingInvitationsHandler);
+  app.get('/api/invitations/:inviteToken/details', inspectInvitationHandler);
   app.post('/api/invitations/:inviteToken/accept', isAuthenticated, (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
       req.body = sanitizeObject(req.body || {});
@@ -1019,7 +1034,7 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
     }
   });
 
-  app.post('/api/invitations/:inviteToken/reject', (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  app.post('/api/invitations/:inviteToken/reject', isAuthenticated, (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
       req.body = sanitizeObject(req.body || {});
       return rejectInvitationHandler(req, res);
@@ -1162,7 +1177,7 @@ export async function registerRoutes(app: express.Application, server: HTTPServe
   // === WEEK 1 DASHBOARD API ===
   app.get('/api/users/persona-data', isAuthenticated, getUserPersonaDataHandler);
   app.get('/api/users/my-daos', isAuthenticated, getUserDAOsHandler);
-  app.get('/api/dashboard/:persona', isAuthenticated, getDashboardPersonaHandler);
+  app.get('/api/dashboard/:persona(okedi|yuki|amara)', isAuthenticated, getDashboardPersonaHandler);
 
   // === STRIPE PAYMENT ROUTES === (Stripe integration)
   // Initialize Stripe if keys are available

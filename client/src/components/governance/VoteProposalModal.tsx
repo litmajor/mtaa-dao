@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { CheckCircle, ArrowDownLeft, MoreHorizontal, Activity, Send, Shield, ChartPie, Users, Target } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/use-toast';
-import { apiRequest } from '@/lib/queryClient';
+import { submitProposalVote, type ProposalVoteChoice } from '../../api/proposalVotingApi';
 
 export interface ProposalDetails {
   id: string;
@@ -130,33 +130,29 @@ export function VoteProposalModal({
   // Outcome prediction
   const forVotes = proposal.currentVotes.for || 0;
   const againstVotes = proposal.currentVotes.against || 0;
+  const hasQuorumDetails =
+    Number.isFinite(proposal.votingDetails?.participationRate) &&
+    Number.isFinite(proposal.votingDetails?.quorumRequired);
   const hasQuorum = quorumRequired > 0 ? participation >= quorumRequired : true;
-  let outcomeLabel = 'Tied';
+  let outcomeLabel = hasQuorumDetails ? 'Tied' : 'Outcome not determined';
   let outcomeClass = 'text-gray-300';
-  if (forVotes > againstVotes && hasQuorum) {
+  if (hasQuorumDetails && forVotes > againstVotes && hasQuorum) {
     outcomeLabel = 'Likely Passing';
     outcomeClass = 'text-green-400';
-  } else if (forVotes > againstVotes && !hasQuorum) {
+  } else if (hasQuorumDetails && forVotes > againstVotes && !hasQuorum) {
     outcomeLabel = 'Leading (quorum not reached)';
     outcomeClass = 'text-yellow-300';
-  } else if (againstVotes > forVotes) {
+  } else if (hasQuorumDetails && againstVotes > forVotes) {
     outcomeLabel = 'Likely Failing';
     outcomeClass = 'text-red-400';
   }
 
-  type VoteType = 'for' | 'against' | 'abstain';
+  type VoteType = ProposalVoteChoice;
 
   // Vote mutation (project's react-query typing expects simple handlers)
   const voteMutation = useMutation<void, any, VoteType>({
     mutationFn: async (voteType: VoteType) => {
-      await apiRequest(
-        'POST',
-        `/api/v1/daos/${proposal!.daoId}/proposals/${proposal!.id}/vote`,
-        {
-          voteType,
-          votingPower: proposal!.userVotingPower,
-        }
-      );
+      await submitProposalVote(proposal!.daoId, proposal!.id, voteType);
     },
     onSuccess: () => {
       toast({ title: 'Vote submitted!', description: `Your vote has been recorded.`, variant: 'default' });
@@ -262,9 +258,19 @@ export function VoteProposalModal({
           <div className="bg-slate-800 rounded-lg p-3 border border-slate-700 text-sm text-gray-300">
             <div className="flex items-center justify-between">
               <p className="font-semibold">Discussion</p>
-              <p className="text-xs text-slate-400">{proposal.votingDetails?.commentsCount ?? 0} comments</p>
+              <p className="text-xs text-slate-400">
+                {proposal.votingDetails?.commentsCount == null
+                  ? 'Discussion unavailable'
+                  : `${proposal.votingDetails.commentsCount} comments`}
+              </p>
             </div>
-            <p className="mt-2 text-xs text-gray-400">{proposal.votingDetails?.commentsCount ? 'Latest comments visible in discussion' : 'No comments yet — encourage discussion before voting.'}</p>
+            <p className="mt-2 text-xs text-gray-400">
+              {proposal.votingDetails?.commentsCount == null
+                ? 'Discussion details are not available here.'
+                : proposal.votingDetails.commentsCount > 0
+                  ? 'Latest comments visible in discussion'
+                  : 'No comments yet — encourage discussion before voting.'}
+            </p>
           </div>
 
           {/* Voting Status Card */}

@@ -9,12 +9,23 @@ import TimelockGovernancePanel from "@/components/treasury/TimelockGovernancePan
 import GoLivePanel from "@/components/treasury/GoLivePanel";
 import SignerManagementPanel from "@/components/treasury/SignerManagementPanel";
 import PayoutConfirmationPanel, { PayoutConfirmationBanner } from "@/components/treasury/PayoutConfirmationPanel";
+import ContributionsWorkspace from "@/components/dashboard/ContributionsWorkspace";
+import DisbursementWorkspace from "@/components/treasury/DisbursementWorkspace";
+import LoanWorkspace from "@/components/treasury/LoanWorkspace";
+import { DaoInvestmentVaultsPanel } from "@/components/treasury/DaoInvestmentVaultsPanel";
+import { useDaoContext } from "@/contexts/dao-context";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { WorkspaceHeader } from "@/components/layouts/WorkspaceHeader";
+import { Link } from "react-router-dom";
 
-type TreasuryTab = "overview" | "settlements" | "multisig" | "golive" | "signers";
+type TreasuryTab = "overview" | "investments" | "contributions" | "disbursements" | "loans" | "settlements" | "multisig" | "golive" | "signers";
 
 function resolveTabFromHash(hash: string): TreasuryTab {
+  if (hash === "#investments") return "investments";
   if (hash === "#settlements") return "settlements";
+  if (hash === "#contributions") return "contributions";
+  if (hash === "#disbursements") return "disbursements";
+  if (hash === "#loans") return "loans";
   if (hash === "#multisig" || hash === "#timelocks") return "multisig";
   if (hash === "#golive") return "golive";
   if (hash === "#signers") return "signers";
@@ -23,6 +34,9 @@ function resolveTabFromHash(hash: string): TreasuryTab {
 
 export default function TreasuryPage({ daoId }: { daoId?: string }) {
   const location = useLocation();
+  const { selectedDao } = useDaoContext();
+  const canManageInvestments =
+    selectedDao?.id === daoId && (selectedDao?.role === "admin" || selectedDao?.role === "elder");
   const [activeTab, setActiveTab] = useState<TreasuryTab>(() =>
     resolveTabFromHash(location.hash)
   );
@@ -41,12 +55,23 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-10 space-y-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-bold text-foreground">DAO Treasury</h1>
-        <p className="text-sm text-muted-foreground">
-          Monitor balances, track approved payout settlements, sign multisig proposals, and govern transfer timelocks.
-        </p>
-      </div>
+      {daoId ? (
+        <WorkspaceHeader
+          environment="okedi"
+          title="Community Treasury"
+          description="Review shared funds, approved settlements, financial records and treasury security."
+        />
+      ) : (
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h1 className="text-xl font-semibold">Choose a community</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Treasury information is scoped to a community. Choose a community before opening treasury.
+          </p>
+          <Link to="/daos" className="mt-4 inline-flex min-h-11 items-center rounded-md border border-border px-4 text-sm font-medium">
+            Browse communities
+          </Link>
+        </div>
+      )}
 
       {daoId && (
         <PayoutConfirmationBanner
@@ -64,6 +89,10 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
         >
           <TabsList className="flex flex-wrap h-auto gap-1">
             <TabsTrigger value="overview">Overview &amp; Rotation</TabsTrigger>
+            <TabsTrigger value="investments">Investment Vaults</TabsTrigger>
+            <TabsTrigger value="contributions">Contributions</TabsTrigger>
+            <TabsTrigger value="disbursements">Disbursements</TabsTrigger>
+            <TabsTrigger value="loans">Chama Loans</TabsTrigger>
             <TabsTrigger value="settlements">Withdrawal Settlements</TabsTrigger>
             <TabsTrigger value="multisig">Multisig &amp; Timelocks</TabsTrigger>
             <TabsTrigger value="golive">Go Live</TabsTrigger>
@@ -72,6 +101,26 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
 
           <TabsContent value="overview" className="space-y-6">
             <DaoTreasuryOverview daoId={daoId} />
+          </TabsContent>
+
+          <TabsContent value="investments" className="space-y-6">
+            <DaoInvestmentVaultsPanel
+              daoId={daoId}
+              canManage={canManageInvestments}
+              onJumpToTreasury={() => setActiveTab("overview")}
+            />
+          </TabsContent>
+
+          <TabsContent value="contributions" className="space-y-6">
+            <ContributionsWorkspace daoId={daoId} />
+          </TabsContent>
+
+          <TabsContent value="disbursements" className="space-y-6">
+            <DisbursementWorkspace daoId={daoId} />
+          </TabsContent>
+
+          <TabsContent value="loans" className="space-y-6">
+            <LoanWorkspace daoId={daoId} />
           </TabsContent>
 
           <TabsContent value="settlements" className="space-y-6">
@@ -108,9 +157,7 @@ export default function TreasuryPage({ daoId }: { daoId?: string }) {
             <SignerManagementPanel daoId={daoId} onChanged={refreshAll} />
           </TabsContent>
         </Tabs>
-      ) : (
-        <DaoTreasuryOverview daoId={daoId} />
-      )}
+      ) : null}
     </div>
   );
 }

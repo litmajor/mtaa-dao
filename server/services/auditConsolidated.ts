@@ -16,6 +16,7 @@
 
 import { db } from '../db';
 import { auditLogs } from '../../shared/schema';
+import { createHash } from 'node:crypto';
 import { v4 as uuid } from 'uuid';
 import { Logger } from '../utils/logger';
 
@@ -136,20 +137,26 @@ export interface UnifiedAuditEntry {
  * Log a unified audit event to database
  * This is the single entrypoint for all audit logging
  */
-export async function logConsolidatedAuditEvent(entry: UnifiedAuditEntry): Promise<void> {
+export async function logConsolidatedAuditEvent(
+  entry: UnifiedAuditEntry,
+  options: { required?: boolean; idempotencyKey?: string } = {},
+): Promise<void> {
+  const logId = options.idempotencyKey
+    ? deterministicAuditId(entry, options.idempotencyKey)
+    : uuid();
+  const now = new Date();
+
+  // Build complete metadata
+  const metadata: Record<string, any> = { ...(entry.metadata || {}) };
+  if (entry.ipAddress) metadata.ipAddress = entry.ipAddress;
+  if (entry.userAgent) metadata.userAgent = entry.userAgent;
+  if (entry.endpoint) metadata.endpoint = entry.endpoint;
+  if (entry.severity) metadata.severity = entry.severity;
+
+  // Audit writes are durable for financial actions. Callers that have already
+  // committed the financial record must surface insert failures explicitly.
   try {
-    const logId = uuid();
-    const now = new Date();
-
-    // Build complete metadata
-    const metadata: Record<string, any> = entry.metadata || {};
-    if (entry.ipAddress) metadata.ipAddress = entry.ipAddress;
-    if (entry.userAgent) metadata.userAgent = entry.userAgent;
-    if (entry.endpoint) metadata.endpoint = entry.endpoint;
-    if (entry.severity) metadata.severity = entry.severity;
-
-    // Insert into audit_logs
-    await db.insert(auditLogs).values({
+    const insert = db.insert(auditLogs).values({
       id: logId,
       userId: entry.actorId,
       userEmail: undefined, // Can be populated if available
@@ -167,14 +174,30 @@ export async function logConsolidatedAuditEvent(entry: UnifiedAuditEntry): Promi
       createdAt: now,
       updatedAt: now,
     } as any);
+    if (options.idempotencyKey) {
+      await insert.onConflictDoNothing();
+    } else {
+      await insert;
+    }
 
     logger.info(`[Audit] ${entry.actionType} by ${entry.actorId} on ${entry.targetType}:${entry.targetId}`, {
       metadata,
     });
   } catch (error) {
     logger.error('[AuditConsolidation] Failed to log event:', error);
-    // Don't throw - audit failure shouldn't break the app
+    if (options.required) throw error;
   }
+}
+
+function deterministicAuditId(entry: UnifiedAuditEntry, idempotencyKey: string): string {
+  const bytes = createHash('sha256')
+    .update(`mtaa-audit:v1:${entry.actionType}:${entry.targetType}:${entry.targetId}:${idempotencyKey}`)
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /**

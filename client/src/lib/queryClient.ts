@@ -29,9 +29,10 @@ export const getQueryFn: <T>(options: {
   on401: UnauthorizedBehavior;
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
-  async ({ queryKey }: { queryKey: QueryKey }) => {
+  async ({ queryKey, signal }: { queryKey: QueryKey; signal: AbortSignal }) => {
     const res = await fetch(queryKey[0] as string, {
       credentials: "include",
+      signal,
     });
 
     if (unauthorizedBehavior === "returnNull" && res.status === 401) {

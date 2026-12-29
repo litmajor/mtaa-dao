@@ -6,7 +6,8 @@ import {
   selfCustodyRampTransactions,
   selfCustodyRampWebhookEvents,
 } from '../../shared/financialEnhancedSchema';
-import { users, wallets } from '../../shared/schema';
+import { daoContributions, daoContributionTypes, daoMemberships, daos, users, wallets } from '../../shared/schema';
+import { getKotaniRampAssetPair } from '../../shared/kotaniRampAssets';
 import { db } from '../db';
 import { Logger } from '../utils/logger';
 
@@ -16,7 +17,7 @@ const API_KEY = process.env.KOTANIPAY_API_KEY;
 const WEBHOOK_SECRET = process.env.KOTANIPAY_WEBHOOK_SECRET;
 const ENABLED = process.env.KOTANIPAY_ONOFFRAMP_ENABLED === 'true';
 const SIGNATURE_MODE = process.env.KOTANIPAY_ONOFFRAMP_SIGNATURE_MODE;
-const QUOTE_TTL_MS = 10 * 60 * 1000;
+const QUOTE_TTL_MS = 60 * 1000;
 const ADDRESS_PATTERN = /^0x[a-fA-F0-9]{40}$/;
 const logger = Logger.getLogger();
 
@@ -30,8 +31,14 @@ export interface RampQuoteRequest {
   userId: string;
   phoneNumber: string;
   walletAddress: string;
+  chain?: string;
+  token?: string;
   fiatAmount?: string;
   cryptoAmount?: string;
+  daoId?: string;
+  purpose?: string;
+  cycle?: string;
+  contributorId?: string;
 }
 
 export class RampServiceError extends Error {
@@ -43,6 +50,17 @@ export class RampServiceError extends Error {
     super(message);
     this.name = 'RampServiceError';
   }
+}
+
+class KotaniApiError extends Error {
+  constructor(message: string, readonly statusCode: number) {
+    super(message);
+    this.name = 'KotaniApiError';
+  }
+}
+
+function isDefiniteProviderRejection(error: unknown): error is KotaniApiError {
+  return error instanceof KotaniApiError && [400, 401, 403, 404, 422].includes(error.statusCode);
 }
 
 function requireEnabled(): void {
@@ -142,12 +160,14 @@ function assertQuoteAssets(
   quote: Record<string, unknown>,
   expectedFrom: string,
   expectedTo: string,
+  expectedChain: string,
+  expectedToken: string,
 ): void {
   const assetChecks: Array<[unknown, string, string]> = [
     [quote.from, 'from', expectedFrom],
     [quote.to, 'to', expectedTo],
-    [quote.chain, 'chain', 'CELO'],
-    [quote.token, 'token', 'CUSD'],
+    [quote.chain, 'chain', expectedChain],
+    [quote.token, 'token', expectedToken],
   ];
   for (const [value, field, expected] of assetChecks) {
     if (value !== undefined && value !== null
@@ -155,6 +175,36 @@ function assertQuoteAssets(
       throw new Error(`KotaniPay quote returned an unexpected ${field} asset.`);
     }
   }
+}
+
+function getRampAsset(request: RampQuoteRequest) {
+  const chain = request.chain ?? 'CELO';
+  const token = request.token ?? 'CUSD';
+  const asset = getKotaniRampAssetPair(chain, token);
+  if (!asset) {
+    throw new RampServiceError(
+      'UNSUPPORTED_RAMP_ASSET',
+      'This stablecoin and network pair is not supported by the KotaniPay ramp.',
+      400,
+    );
+  }
+  return asset;
+}
+
+function assertCryptoAmountPrecision(amount: string, decimals: number): void {
+  if ((amount.split('.')[1]?.length ?? 0) > decimals) {
+    throw new RampServiceError(
+      'INVALID_CRYPTO_AMOUNT',
+      `This asset supports up to ${decimals} decimal places.`,
+      400,
+    );
+  }
+}
+
+function getEffectiveQuoteExpiry(providerExpiry: string | undefined): string {
+  const localExpiry = Date.now() + QUOTE_TTL_MS;
+  const providerExpiryMs = providerExpiry ? Date.parse(providerExpiry) : localExpiry;
+  return new Date(Math.min(providerExpiryMs, localExpiry)).toISOString();
 }
 
 function readQuoteExpiry(data: Record<string, unknown>): string | undefined {
@@ -199,9 +249,17 @@ async function kotaniRequest(
 
   const envelope = providerEnvelopeSchema.safeParse(parsedBody);
   if (!response.ok) {
-    throw new Error(typeof envelope.success === 'boolean' && envelope.success && typeof envelope.data?.message === 'string'
-      ? envelope.data.message
-      : `KotaniPay request failed (${response.status}).`);
+    const parsedMessage =
+      typeof parsedBody === 'object' && parsedBody !== null && 'message' in parsedBody &&
+      typeof (parsedBody as { message?: unknown }).message === 'string'
+        ? (parsedBody as { message: string }).message
+        : undefined;
+    const dataMessage =
+      envelope.success && typeof envelope.data?.message === 'string'
+        ? envelope.data.message
+        : undefined;
+    const message = dataMessage || parsedMessage || `KotaniPay request failed (${response.status}).`;
+    throw new KotaniApiError(message, response.status);
   }
   if (!envelope.success) {
     throw new Error(`KotaniPay returned an invalid response (${envelope.error.issues.map((issue) => issue.message).join('; ')}).`);
@@ -256,12 +314,15 @@ export class KotaniSelfCustodyRampService {
   static async createOnrampQuote(request: RampQuoteRequest & { fiatAmount: string }) {
     requireEnabled();
     await this.validateCommon(request);
+    const asset = getRampAsset(request);
     let quote: Record<string, unknown>;
     try {
       quote = await kotaniRequest('/api/v3/rate/onramp', {
         from: 'KES',
-        to: 'CUSD',
+        to: asset.token,
         fiatAmount: Number(request.fiatAmount),
+        chain: asset.chain,
+        hostedCheckout: false,
         source: 'fiat',
       });
     } catch (error) {
@@ -276,7 +337,7 @@ export class KotaniSelfCustodyRampService {
     let exchangeRate: string | null;
     let quoteExpiresAt: string | undefined;
     try {
-      assertQuoteAssets(quote, 'KES', 'CUSD');
+      assertQuoteAssets(quote, 'KES', asset.token, asset.chain, asset.token);
       rateId = readRateId(quote);
       cryptoAmount = readPositiveNumber(quote.cryptoAmount, 'crypto amount');
       exchangeRate = quote.value == null ? null : readPositiveNumber(quote.value, 'exchange rate');
@@ -288,7 +349,7 @@ export class KotaniSelfCustodyRampService {
         502,
       );
     }
-    const effectiveQuoteExpiresAt = quoteExpiresAt ?? new Date(Date.now() + QUOTE_TTL_MS).toISOString();
+    const effectiveQuoteExpiresAt = getEffectiveQuoteExpiry(quoteExpiresAt);
     const referenceId = randomUUID();
 
     const [transaction] = await db.insert(selfCustodyRampTransactions).values({
@@ -301,6 +362,8 @@ export class KotaniSelfCustodyRampService {
       exchangeRate,
       phoneNumber: request.phoneNumber,
       walletAddress: request.walletAddress,
+      chain: asset.chain,
+      token: asset.token,
       providerMetadata: { rateId, quoteExpiresAt: effectiveQuoteExpiresAt },
     }).returning();
 
@@ -321,10 +384,12 @@ export class KotaniSelfCustodyRampService {
   static async createOfframpQuote(request: RampQuoteRequest & { cryptoAmount: string }) {
     requireEnabled();
     await this.validateCommon(request);
+    const asset = getRampAsset(request);
+    assertCryptoAmountPrecision(request.cryptoAmount, asset.decimals);
     let quote: Record<string, unknown>;
     try {
       quote = await kotaniRequest('/api/v3/rate/offramp', {
-        from: 'CUSD',
+        from: asset.token,
         to: 'KES',
         cryptoAmount: Number(request.cryptoAmount),
         source: 'crypto',
@@ -341,7 +406,7 @@ export class KotaniSelfCustodyRampService {
     let exchangeRate: string | null;
     let quoteExpiresAt: string | undefined;
     try {
-      assertQuoteAssets(quote, 'CUSD', 'KES');
+      assertQuoteAssets(quote, asset.token, 'KES', asset.chain, asset.token);
       rateId = readRateId(quote);
       fiatAmount = readPositiveNumber(quote.fiatAmount, 'fiat amount');
       exchangeRate = quote.value == null ? null : readPositiveNumber(quote.value, 'exchange rate');
@@ -353,7 +418,7 @@ export class KotaniSelfCustodyRampService {
         502,
       );
     }
-    const effectiveQuoteExpiresAt = quoteExpiresAt ?? new Date(Date.now() + QUOTE_TTL_MS).toISOString();
+    const effectiveQuoteExpiresAt = getEffectiveQuoteExpiry(quoteExpiresAt);
     const referenceId = randomUUID();
 
     const [transaction] = await db.insert(selfCustodyRampTransactions).values({
@@ -366,6 +431,8 @@ export class KotaniSelfCustodyRampService {
       exchangeRate,
       phoneNumber: request.phoneNumber,
       walletAddress: request.walletAddress,
+      chain: asset.chain,
+      token: asset.token,
       providerMetadata: { rateId, quoteExpiresAt: effectiveQuoteExpiresAt },
     }).returning();
 
@@ -393,7 +460,12 @@ export class KotaniSelfCustodyRampService {
       ))
       .limit(1);
     if (!transaction) throw new RampServiceError('QUOTE_NOT_FOUND', 'Ramp quote not found.', 404);
-    await this.requireOwnedActiveWallet(userId, transaction.walletAddress);
+    const txMeta = getObject(transaction.providerMetadata);
+    await this.requireAuthorizedDestinationWallet(
+      userId,
+      transaction.walletAddress,
+      transaction.direction === 'onramp' && typeof txMeta.daoId === 'string' ? txMeta.daoId : undefined,
+    );
     if (transaction.status !== 'quoted') {
       throw new RampServiceError('QUOTE_UNAVAILABLE', 'Ramp quote has already been used or is no longer available.', 409);
     }
@@ -474,7 +546,7 @@ export class KotaniSelfCustodyRampService {
       const depositAddress = providerResponse.escrowAddress;
       if (transaction.direction === 'offramp'
         && (typeof depositAddress !== 'string' || !ADDRESS_PATTERN.test(depositAddress))) {
-        throw new Error('KotaniPay did not return a valid Celo escrow address.');
+        throw new Error('KotaniPay did not return a valid EVM escrow address.');
       }
 
       const providerTransactionId = providerResponse.id;
@@ -500,6 +572,30 @@ export class KotaniSelfCustodyRampService {
       if (latest) return toInitiationResponse(latest);
       throw new Error('Ramp transaction disappeared during provider initiation.');
     } catch (error) {
+      if (isDefiniteProviderRejection(error)) {
+        await db.update(selfCustodyRampTransactions)
+          .set({
+            status: 'failed',
+            providerMetadata: {
+              ...metadata,
+              rateId,
+              providerRejection: {
+                statusCode: error.statusCode,
+                message: error.message.slice(0, 500),
+              },
+            },
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(selfCustodyRampTransactions.id, transaction.id),
+            eq(selfCustodyRampTransactions.status, 'initiating'),
+          ));
+        throw new RampServiceError(
+          'PROVIDER_REJECTED',
+          `KotaniPay rejected this ramp request: ${error.message}`,
+          422,
+        );
+      }
       logger.error('KotaniPay ramp initiation could not be confirmed', {
         referenceId: transaction.referenceId,
         error: error instanceof Error ? error.message : 'Unknown provider error',
@@ -774,7 +870,7 @@ export class KotaniSelfCustodyRampService {
       throw new Error('Pending self-custody offramp not found.');
     }
     if (!/^0x[a-fA-F0-9]{64}$/.test(transactionHash)) {
-      throw new Error('Invalid Celo transaction hash.');
+      throw new Error('Invalid EVM transaction hash.');
     }
     if (transaction.transactionHash && transaction.transactionHash !== transactionHash) {
       throw new Error('A different transaction hash is already recorded for this offramp.');
@@ -906,6 +1002,30 @@ export class KotaniSelfCustodyRampService {
       })
       .where(eq(selfCustodyRampTransactions.id, transaction.id))
       .returning({ referenceId: selfCustodyRampTransactions.referenceId, status: selfCustodyRampTransactions.status });
+
+    if (fullySettled && transaction.direction === 'onramp') {
+      const txMeta = getObject(transaction.providerMetadata);
+      if (txMeta.targetType === 'chama_treasury' && typeof txMeta.daoId === 'string') {
+        await this.reconcileChamaTreasuryContribution({
+          daoId: txMeta.daoId,
+          contributorId: typeof txMeta.contributorId === 'string' ? txMeta.contributorId : transaction.userId,
+          referenceId: transaction.referenceId,
+          amount: settledCryptoAmount ?? transaction.cryptoAmount,
+          currency: transaction.token,
+          fiatAmount: settledFiatAmount ?? transaction.fiatAmount,
+          transactionHash: transactionHash ?? transaction.transactionHash ?? undefined,
+          purpose: typeof txMeta.purpose === 'string' ? txMeta.purpose : 'monthly',
+          cycle: typeof txMeta.cycle === 'string' ? txMeta.cycle : undefined,
+        }).catch((err) => {
+          logger.warn('Non-blocking ChamaTreasury contribution reconciliation failed:', {
+            referenceId: transaction.referenceId,
+            daoId: txMeta.daoId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+    }
+
     return updated;
   }
 
@@ -947,7 +1067,7 @@ export class KotaniSelfCustodyRampService {
     }
     if (refundAmount == null
       || !new Decimal(readPositiveNumber(refundAmount, 'refund amount')).eq(transaction.cryptoAmount)) {
-      throw new Error('Refund amount does not match the original cUSD amount.');
+      throw new Error(`Refund amount does not match the original ${transaction.token} amount.`);
     }
     const [updated] = await db.update(selfCustodyRampTransactions)
       .set({
@@ -958,6 +1078,7 @@ export class KotaniSelfCustodyRampService {
       })
       .where(eq(selfCustodyRampTransactions.id, transaction.id))
       .returning({ referenceId: selfCustodyRampTransactions.referenceId, status: selfCustodyRampTransactions.status });
+
     return updated;
   }
 
@@ -995,7 +1116,112 @@ export class KotaniSelfCustodyRampService {
       throw new Error('Valid user and international phone number are required.');
     }
     if (!ADDRESS_PATTERN.test(request.walletAddress)) throw new Error('A valid EVM wallet address is required.');
-    await this.requireOwnedActiveWallet(request.userId, request.walletAddress);
+    await this.requireAuthorizedDestinationWallet(request.userId, request.walletAddress, request.daoId);
+  }
+
+  private static async requireAuthorizedDestinationWallet(
+    userId: string,
+    walletAddress: string,
+    daoId?: string,
+  ): Promise<void> {
+    if (daoId) {
+      const [membership] = await db
+        .select({
+          status: daoMemberships.status,
+          isBanned: daoMemberships.isBanned,
+        })
+        .from(daoMemberships)
+        .where(and(eq(daoMemberships.daoId, daoId), eq(daoMemberships.userId, userId)))
+        .limit(1);
+      if (!membership || membership.status !== 'approved' || membership.isBanned) {
+        throw new RampServiceError(
+          'DAO_MEMBERSHIP_REQUIRED',
+          'You must be an approved active member of this chama to settle directly to its treasury.',
+          403,
+        );
+      }
+
+      const [dao] = await db
+        .select({
+          chamaTreasuryAddress: daos.chamaTreasuryAddress,
+        })
+        .from(daos)
+        .where(eq(daos.id, daoId))
+        .limit(1);
+      if (
+        dao?.chamaTreasuryAddress &&
+        dao.chamaTreasuryAddress.toLowerCase() === walletAddress.toLowerCase()
+      ) {
+        return;
+      }
+    }
+    await this.requireOwnedActiveWallet(userId, walletAddress);
+  }
+
+  private static async reconcileChamaTreasuryContribution(params: {
+    daoId: string;
+    contributorId: string;
+    referenceId: string;
+    amount: string;
+    currency: string;
+    fiatAmount: string;
+    transactionHash?: string;
+    purpose: string;
+    cycle?: string;
+  }): Promise<void> {
+    const [existing] = await db
+      .select({ id: daoContributions.id })
+      .from(daoContributions)
+      .where(and(
+        eq(daoContributions.daoId, params.daoId),
+        sql`${daoContributions.metadata}->>'kotaniReferenceId' = ${params.referenceId}`,
+      ))
+      .limit(1);
+    if (existing) return;
+
+    const [defaultType] = await db
+      .select({ id: daoContributionTypes.id })
+      .from(daoContributionTypes)
+      .where(eq(daoContributionTypes.daoId, params.daoId))
+      .limit(1);
+    if (!defaultType) return;
+
+    await db.insert(daoContributions).values({
+      daoId: params.daoId,
+      contributorId: params.contributorId,
+      contributionTypeId: defaultType.id,
+      amount: params.amount,
+      currency: params.currency,
+      status: 'approved',
+      approvalStatus: 'unanimousApproval',
+      approvalsCount: 1,
+      requiredApprovals: 1,
+      description: `Direct M-Pesa -> ChamaTreasury (${params.fiatAmount} KES)`,
+      metadata: {
+        method: 'M-Pesa',
+        directToTreasury: true,
+        paymentStatus: 'confirmed',
+        kotaniReferenceId: params.referenceId,
+        ...(params.transactionHash ? { transactionHash: params.transactionHash } : {}),
+        fiatAmountKES: params.fiatAmount,
+        purpose: params.purpose,
+        cycle: params.cycle || null,
+      },
+      completedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await Promise.allSettled([
+      import('../reputationService').then(({ ReputationService }) =>
+        ReputationService.awardContributionPoints(params.contributorId, Number(params.amount) || 0, params.daoId)
+      ),
+      db.execute(sql`
+        UPDATE referrals
+        SET "isActive" = true
+        WHERE "referredUserId" = ${params.contributorId} AND "isActive" = false
+      `),
+    ]);
   }
 
   private static async requireOwnedActiveWallet(userId: string, walletAddress: string): Promise<void> {

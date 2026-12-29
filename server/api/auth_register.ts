@@ -2,10 +2,11 @@ import type { Request, Response } from 'express';
 import crypto from 'crypto';
 import { db } from '../storage';
 import { users } from '../../shared/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { generateTokens, hashPassword } from '../auth';
 import { otpService } from '../services/otpService';
 import { setAuthSessionCookies } from '../utils/authSessionCookies';
+import { normalizePhoneNumber } from '../../shared/phoneUtils';
 
 /**
  * Helper to insert a new user with an automatically generated, unique slug.
@@ -54,7 +55,7 @@ export async function authRegisterHandler(req: Request, res: Response) {
   try {
     const { password, preferredOtpChannel } = req.body;
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+    const phone = typeof req.body.phone === 'string' ? normalizePhoneNumber(req.body.phone) : '';
 
     // Validate input - need either email or phone
     if ((!email && !phone) || !password) {
@@ -156,7 +157,8 @@ export async function verifyOtpHandler(req: Request, res: Response) {
   try {
     const { otp } = req.body;
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+    const phone = typeof req.body.phone === 'string' ? normalizePhoneNumber(req.body.phone) : '';
+    const rawReferralCode = typeof req.body.referralCode === 'string' ? req.body.referralCode.trim() : '';
     const identifier = email || phone;
 
     if (!identifier || !otp) {
@@ -181,20 +183,61 @@ export async function verifyOtpHandler(req: Request, res: Response) {
       return res.status(400).json({ success: false, error: 'Registration expired. Please start again.' });
     }
 
+    const newUserId = crypto.randomUUID();
+    let resolvedReferrerId: string | null = null;
+    if (rawReferralCode) {
+      try {
+        const [directReferrer] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.referralCode, rawReferralCode))
+          .limit(1);
+
+        if (directReferrer && directReferrer.id !== newUserId) {
+          resolvedReferrerId = directReferrer.id;
+        } else if (/^MTAA-[A-Za-z0-9]{6,}$/i.test(rawReferralCode)) {
+          const prefix = rawReferralCode.slice(5, 11).toUpperCase();
+          const [prefixReferrer] = await db
+            .select({ id: users.id })
+            .from(users)
+            .where(sql`UPPER(LEFT(${users.id}, 6)) = ${prefix}`)
+            .limit(1);
+          if (prefixReferrer && prefixReferrer.id !== newUserId) {
+            resolvedReferrerId = prefixReferrer.id;
+          }
+        }
+      } catch (refLookupErr) {
+        console.warn('Referral lookup skipped:', refLookupErr);
+      }
+    }
+
     const newUser = await createUserWithUniqueSlug({
-      id: crypto.randomUUID(),
+      id: newUserId,
       email: email || null,
       phone: phone || null,
       password: verification.password,
       firstName: '',
       lastName: '',
       roles: 'user',
+      referredBy: resolvedReferrerId,
       isEmailVerified: !!email,
       isPhoneVerified: !!phone,
       isBanned: false,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+
+    if (resolvedReferrerId) {
+      try {
+        await db.execute(sql`
+          INSERT INTO referrals ("id", "referrerId", "referredUserId", "isActive", "createdAt")
+          VALUES (${crypto.randomUUID()}, ${resolvedReferrerId}, ${newUser.id}, false, NOW())
+          ON CONFLICT ("referrerId", "referredUserId") DO NOTHING
+        `);
+      } catch (refInsertErr) {
+        console.error('Failed to insert referrals row during registration:', refInsertErr);
+      }
+    }
 
     // Clean up OTP from Redis
     await otpService.deleteOTP(identifier);
@@ -242,7 +285,7 @@ export async function verifyOtpHandler(req: Request, res: Response) {
 export async function resendOtpHandler(req: Request, res: Response) {
   try {
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+    const phone = typeof req.body.phone === 'string' ? normalizePhoneNumber(req.body.phone) : '';
     const identifier = email || phone;
 
     if (!identifier) {

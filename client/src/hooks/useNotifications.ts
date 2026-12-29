@@ -22,7 +22,9 @@ export interface AppNotification {
 const SSE_FALLBACK_DELAY_MS = 4000;
 
 export function useNotifications() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isAuthenticated && isTransitionSettled ? userId : null;
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const queryClient = useQueryClient();
@@ -31,7 +33,8 @@ export function useNotifications() {
 
   const pushNotification = useCallback(
     (notification: AppNotification) => {
-      queryClient.setQueryData(['notifications'], (old: any) => {
+      if (!effectiveUserId) return;
+      queryClient.setQueriesData({ queryKey: ['identity', effectiveUserId, 'notifications'] }, (old: any) => {
         if (!old) return { notifications: [notification], unreadCount: 1 };
         // Guard against double-delivery during the brief window where both
         // Socket.IO and the SSE fallback could both be live.
@@ -51,7 +54,7 @@ export function useNotifications() {
         });
       }
     },
-    [queryClient]
+    [effectiveUserId, queryClient]
   );
 
   // ---------------------------------------------------------------------
@@ -61,7 +64,7 @@ export function useNotifications() {
   // verifies it before joining the user's notification room.
   // ---------------------------------------------------------------------
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!effectiveUserId) {
       disconnectSharedSocket();
       setSocket(null);
       setIsConnected(false);
@@ -100,8 +103,9 @@ export function useNotifications() {
       sharedSocket.off('disconnect', handleDisconnect);
       sharedSocket.off('connect_error', handleConnectError);
       sharedSocket.off('new_notification', handleNewNotification);
+      disconnectSharedSocket();
     };
-  }, [isAuthenticated, pushNotification]);
+  }, [effectiveUserId, identityGeneration, pushNotification]);
 
   // ---------------------------------------------------------------------
   // SSE fallback
@@ -114,7 +118,7 @@ export function useNotifications() {
   // Credentials are sent as cookies; guest sessions never open an SSE stream.
   // ---------------------------------------------------------------------
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!effectiveUserId) {
       if (sseFallbackTimerRef.current) {
         clearTimeout(sseFallbackTimerRef.current);
         sseFallbackTimerRef.current = null;
@@ -169,8 +173,10 @@ export function useNotifications() {
         clearTimeout(sseFallbackTimerRef.current);
         sseFallbackTimerRef.current = null;
       }
+      sseRef.current?.close();
+      sseRef.current = null;
     };
-  }, [isAuthenticated, isConnected, pushNotification]);
+  }, [effectiveUserId, identityGeneration, isConnected, pushNotification]);
 
   // Final cleanup on unmount
   useEffect(() => {
@@ -198,11 +204,13 @@ export function useNotificationData(
   filter: 'all' | 'unread' | 'high' = 'all',
   realtimeConnected = false,
 ) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, identityTransition } = useAuth();
+  const { userId, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isAuthenticated && isTransitionSettled ? userId : null;
 
   return useQuery({
-    queryKey: ['notifications', filter],
-    queryFn: async () => {
+    queryKey: ['identity', effectiveUserId, 'notifications', filter],
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams();
       if (filter === 'unread') params.append('read', 'false');
       if (filter === 'high') params.append('priority', 'high,urgent');
@@ -212,10 +220,11 @@ export function useNotificationData(
       // `credentials: 'include'`, so the httpOnly auth cookie was never
       // sent and this endpoint 401'd on every single call.
       return authClient.get<{ notifications: AppNotification[]; unreadCount: number }>(
-        `/api/notifications?${params}`
+        `/api/notifications?${params}`,
+        { signal },
       );
     },
-    enabled: isAuthenticated,
+    enabled: Boolean(effectiveUserId),
     refetchInterval: realtimeConnected ? false : 5 * 60 * 1000,
   });
 }

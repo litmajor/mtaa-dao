@@ -688,11 +688,17 @@ export const daoCreationTracker = pgTable('dao_creation_tracker', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: varchar('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   daoId: uuid('dao_id').notNull().references(() => daos.id, { onDelete: 'cascade' }),
+  spawnReference: varchar('spawn_reference'),
   createdAt: timestamp('created_at').defaultNow(),
   verificationMethod: varchar('verification_method').notNull(),
   verificationData: jsonb('verification_data').default({}),
   isVerified: boolean('is_verified').default(false)
-});
+}, (table) => ({
+  daoUnique: uniqueIndex('dao_creation_tracker_dao_unique').on(table.daoId),
+  spawnReferenceUnique: uniqueIndex('dao_creation_tracker_spawn_reference_unique')
+    .on(table.spawnReference)
+    .where(sql`${table.spawnReference} IS NOT NULL`),
+}));
 
 export const daoSocialVerifications = pgTable('dao_social_verifications', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -840,7 +846,7 @@ export const voteDelegations = pgTable("vote_delegations", {
 export const votes = pgTable("votes", {
   id: uuid("id").primaryKey().defaultRandom(),
   proposalId: uuid("proposal_id").references(() => proposals.id).notNull(),
-  userId: varchar("user_id").references(() => users.id).notNull(),
+  userId: varchar("user_id").references(() => users.id),
   daoId: uuid("dao_id").references(() => daos.id).notNull(),
   voteType: varchar("vote_type").notNull(), // yes, no, abstain
   weight: decimal("weight", { precision: 3, scale: 2 }).default("1.0"),
@@ -850,6 +856,15 @@ export const votes = pgTable("votes", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
+
+export const anonymousVoteClaims = pgTable("anonymous_vote_claims", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  proposalId: uuid("proposal_id").references(() => proposals.id, { onDelete: "cascade" }).notNull(),
+  voterKey: varchar("voter_key", { length: 64 }).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => ({
+  proposalVoterUnique: uniqueIndex("anonymous_vote_claims_proposal_voter_unique").on(table.proposalId, table.voterKey),
+}));
 
 export const telegramLinkTokens = pgTable("telegram_link_tokens", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -1597,6 +1612,9 @@ export const daoContributions = pgTable("dao_contributions", {
       ), '') IS NOT NULL
       AND ${table.status} IS DISTINCT FROM 'rejected'
     `),
+  idempotencyKeyUnique: uniqueIndex("dao_contributions_idempotency_key_unique")
+    .on(table.daoId, table.contributorId, sql`lower(${table.metadata}->>'idempotencyKey')`)
+    .where(sql`nullif(${table.metadata}->>'idempotencyKey', '') IS NOT NULL`),
 }));
 
 /**
@@ -1716,10 +1734,14 @@ export const vaultTransactions = pgTable("vault_transactions", {
   amount: decimal("amount", { precision: 18, scale: 8 }).notNull(),
   valueUSD: decimal("value_usd", { precision: 18, scale: 8 }).default("0"),
   transactionHash: varchar("transaction_hash"),
+  chainId: integer("chain_id"),
   blockNumber: integer("block_number"),
+  blockHash: varchar("block_hash", { length: 66 }),
+  logIndex: integer("log_index"),
+  eventKey: varchar("event_key", { length: 160 }),
   gasUsed: decimal("gas_used", { precision: 18, scale: 8 }),
   gasFee: decimal("gas_fee", { precision: 18, scale: 8 }),
-  status: varchar("status").default("completed"), // pending, completed, failed
+  status: varchar("status").default("completed"), // pending, pending_confirmation, completed, failed, orphaned
   strategyId: varchar("strategy_id"), // if related to strategy allocation
   sharesMinted: decimal("shares_minted", { precision: 18, scale: 8 }), // vault shares for deposits
   sharesBurned: decimal("shares_burned", { precision: 18, scale: 8 }), // vault shares for withdrawals
@@ -1731,7 +1753,8 @@ export const vaultTransactions = pgTable("vault_transactions", {
   timestamp: timestamp("timestamp").defaultNow(), // Added for admin analytics compatibility
 }, (vt) => {
   return {
-    txHashIdx: uniqueIndex("vault_tx_hash_idx").on(vt.transactionHash),
+    txHashIdx: index("vault_tx_hash_idx").on(vt.transactionHash),
+    eventKeyIdx: uniqueIndex("vault_tx_event_key_idx").on(vt.eventKey),
   };
 });
 
@@ -2985,39 +3008,8 @@ export const userBalances = pgTable("user_balances", {
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
-// Wallet Private Key Storage (encrypted)
-export const walletPrivateKeys = pgTable("wallet_private_keys", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  walletId: uuid("wallet_id").references(() => wallets.id, { onDelete: 'cascade' }).notNull().unique(),
-  encryptedPrivateKey: text("encrypted_private_key").notNull(), // AES-256 encrypted
-  encryptionIv: text("encryption_iv").notNull(), // initialization vector
-  encryptionSalt: text("encryption_salt").notNull(), // salt for key derivation
-  authTag: text("auth_tag").notNull(), // GCM auth tag for integrity verification
-  keyDerivationFunction: varchar("key_derivation_function").default("pbkdf2"), // pbkdf2, argon2
-  encryptionAlgorithm: varchar("encryption_algorithm").default("aes-256-gcm"),
-  isBackedUp: boolean("is_backed_up").default(false),
-  backupVerifiedAt: timestamp("backup_verified_at"),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
-
-// Wallet Seed Phrase Backup (encrypted)
-export const walletSeedPhrases = pgTable("wallet_seed_phrases", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  walletId: uuid("wallet_id").references(() => wallets.id, { onDelete: 'cascade' }).notNull().unique(),
-  encryptedSeedPhrase: text("encrypted_seed_phrase").notNull(), // AES-256 encrypted BIP39 mnemonic
-  wordCount: integer("word_count").default(12), // 12, 24 words
-  encryptionIv: text("encryption_iv").notNull(),
-  encryptionSalt: text("encryption_salt").notNull(),
-  authTag: text("auth_tag").notNull(),
-  derivationPath: varchar("derivation_path").default("m/44'/60'/0'/0"), // BIP44 standard
-  isBackedUp: boolean("is_backed_up").default(false),
-  backupMethod: varchar("backup_method"), // encrypted_storage, hardware_wallet, user_saved
-  backupVerifiedAt: timestamp("backup_verified_at"),
-  backupLocation: varchar("backup_location"), // cloud, local, hybrid
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+// Legacy wallet_private_keys and wallet_seed_phrases tables retired in migration 081.
+// Blind client-encrypted keystore backups live in shared/walletVaultSchema.ts.
 
 // Wallet Public Keys
 export const walletPublicKeys = pgTable("wallet_public_keys", {
@@ -3751,8 +3743,6 @@ export const walletsRelations = relations(wallets, ({ one, many }) => ({
     references: [daos.id],
   }),
   balances: many(userBalances),
-  privateKey: one(walletPrivateKeys),
-  seedPhrase: one(walletSeedPhrases),
   publicKey: one(walletPublicKeys),
   securitySettings: one(walletSecuritySettings),
   accessLogs: many(walletAccessLog),
@@ -3770,19 +3760,7 @@ export const userBalancesRelations = relations(userBalances, ({ one }) => ({
   }),
 }));
 
-export const walletPrivateKeysRelations = relations(walletPrivateKeys, ({ one }) => ({
-  wallet: one(wallets, {
-    fields: [walletPrivateKeys.walletId],
-    references: [wallets.id],
-  }),
-}));
-
-export const walletSeedPhrasesRelations = relations(walletSeedPhrases, ({ one }) => ({
-  wallet: one(wallets, {
-    fields: [walletSeedPhrases.walletId],
-    references: [wallets.id],
-  }),
-}));
+// Legacy walletPrivateKeysRelations and walletSeedPhrasesRelations retired in migration 081.
 
 export const walletPublicKeysRelations = relations(walletPublicKeys, ({ one }) => ({
   wallet: one(wallets, {
@@ -4164,8 +4142,6 @@ export const insertTreasuryWithdrawalApprovalSchema = createInsertSchema(treasur
 export const insertReferralRewardSchema = createInsertSchema(referralRewards).strict();
 export const insertWalletSchema = createInsertSchema(wallets).strict();
 export const insertUserBalanceSchema = createInsertSchema(userBalances);
-export const insertWalletPrivateKeySchema = createInsertSchema(walletPrivateKeys);
-export const insertWalletSeedPhraseSchema = createInsertSchema(walletSeedPhrases);
 export const insertWalletPublicKeySchema = createInsertSchema(walletPublicKeys);
 export const insertWalletSecuritySettingsSchema = createInsertSchema(walletSecuritySettings);
 export const insertWalletAccessLogSchema = createInsertSchema(walletAccessLog);
@@ -4302,10 +4278,6 @@ export type Wallet = typeof wallets.$inferSelect;
 export type InsertWallet = typeof wallets.$inferInsert;
 export type UserBalance = typeof userBalances.$inferSelect;
 export type InsertUserBalance = typeof userBalances.$inferInsert;
-export type WalletPrivateKey = typeof walletPrivateKeys.$inferSelect;
-export type InsertWalletPrivateKey = typeof walletPrivateKeys.$inferInsert;
-export type WalletSeedPhrase = typeof walletSeedPhrases.$inferSelect;
-export type InsertWalletSeedPhrase = typeof walletSeedPhrases.$inferInsert;
 export type WalletPublicKey = typeof walletPublicKeys.$inferSelect;
 export type InsertWalletPublicKey = typeof walletPublicKeys.$inferInsert;
 export type WalletSecuritySettings = typeof walletSecuritySettings.$inferSelect;

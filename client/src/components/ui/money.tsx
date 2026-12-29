@@ -9,6 +9,7 @@ export interface MoneyProps {
   size?: 'hero' | 'xl' | 'lg' | 'md' | 'sm';
   decimals?: number;
   hidden?: boolean;
+  unavailableLabel?: string;
   className?: string;
 }
 
@@ -22,24 +23,55 @@ const SIZE_CLASSES: Record<NonNullable<MoneyProps['size']>, string> = {
 
 export function Money({
   amount,
-  currency = 'CELO',
+  currency,
   signed = false,
   direction = 'neutral',
   size = 'md',
   decimals,
   hidden = false,
+  unavailableLabel = 'Unavailable',
   className,
 }: MoneyProps) {
   if (hidden) {
     return (
-      <span className={cn('tabular-nums select-none text-slate-300', SIZE_CLASSES[size], className)}>
-        •••••• {currency}
+      <span
+        className={cn('tabular-nums select-none text-muted-foreground', SIZE_CLASSES[size], className)}
+        aria-label="Hidden financial value"
+      >
+        ••••••{currency ? ` ${currency}` : ''}
       </span>
     );
   }
 
-  const num = typeof amount === 'string' ? Number.parseFloat(amount) : Number(amount ?? 0);
-  const safeNum = Number.isFinite(num) ? num : 0;
+  if (amount === null || amount === undefined) {
+    return (
+      <span className={cn('tabular-nums text-muted-foreground', SIZE_CLASSES[size], className)}>
+        {unavailableLabel}
+      </span>
+    );
+  }
+
+  const num =
+    typeof amount === 'string'
+      ? (amount.trim() === '' ? Number.NaN : Number(amount))
+      : amount;
+  if (typeof num !== 'number' || !Number.isFinite(num)) {
+    return (
+      <span className={cn('tabular-nums text-muted-foreground', SIZE_CLASSES[size], className)}>
+        {unavailableLabel}
+      </span>
+    );
+  }
+
+  if (!currency) {
+    return (
+      <span className={cn('tabular-nums text-muted-foreground', SIZE_CLASSES[size], className)}>
+        {unavailableLabel}
+      </span>
+    );
+  }
+
+  const safeNum = num;
   const resolvedDecimals = decimals ?? (currency === 'KES' || currency === 'USD' ? 2 : 4);
 
   const formattedNumber = new Intl.NumberFormat('en-KE', {
@@ -48,11 +80,19 @@ export function Money({
   }).format(Math.abs(safeNum));
 
   const prefix =
-    direction === 'in' || (signed && safeNum > 0)
+    direction === 'in'
       ? '+'
-      : direction === 'out' || (signed && safeNum < 0)
-      ? '-'
-      : '';
+      : direction === 'out'
+        ? '-'
+        : signed
+          ? safeNum > 0
+            ? '+'
+            : safeNum < 0
+              ? '-'
+              : ''
+          : safeNum < 0
+            ? '-'
+            : '';
 
   const colorClass =
     direction === 'in' || (signed && safeNum > 0)

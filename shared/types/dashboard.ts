@@ -57,7 +57,7 @@ export interface OkediDashboardData {
     description?: string;
     role: 'founder' | 'admin' | 'member' | 'elder' | 'proposer';
     memberCount: number;
-    treasuryBalance: number;
+    treasuryBalance?: number;
     onboarding?: {
       complete: boolean;
       inviteSent: boolean;
@@ -74,11 +74,16 @@ export interface OkediDashboardData {
     description?: string;
     votesRequired: number;
     currentVotes: number;
-    status: 'draft' | 'active' | 'passed' | 'failed' | 'executed';
+    status: 'draft' | 'active' | 'passed' | 'failed' | 'executed' | 'expired';
     daysLeft?: number;
     daoName?: string;
     daoId?: string;
     createdBy?: string;
+    createdAt?: string;
+    votingStartsAt?: string;
+    votingEndsAt?: string;
+    type?: 'general' | 'budget' | 'poll' | 'emergency';
+    currentVotesBreakdown?: { for: number; against: number; abstain: number };
   }>;
 
   // Transactions
@@ -139,5 +144,7 @@ export interface OkediDashboardData {
   marketRegime?: 'bull' | 'bear' | 'neutral';
   pendingActionsCount?: number;
   connectedExchanges?: number;
+  hasRecentCexActivity?: boolean;
+  cexBalanceUsd?: number;
   riskLevel?: 'low' | 'medium' | 'high';
 }

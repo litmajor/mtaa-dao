@@ -3,6 +3,7 @@ import authChannel from '../utils/authChannel';
 import { Button } from '@/components/ui/button';
 import { Eye, EyeOff, Mail, Lock, AlertCircle, Phone, Send, Sparkles, Shield, ArrowRight, Star, Zap, Globe, Heart } from 'lucide-react';
 import { HeroLogo } from '@/components/ui/logo';
+import { isPhoneNumberInput, normalizePhoneNumber } from '@shared/phoneUtils';
 import OAuthConfirmationDialog from './OAuthConfirmationDialog';
 
 export default function MtaaDAOLogin() {
@@ -65,10 +66,11 @@ export default function MtaaDAOLogin() {
     }
     
     // Determine login type
+    const trimmedInput = emailOrPhone.trim();
     let type: 'email' | 'phone' | null = null;
-    if (emailOrPhone.includes('@')) {
+    if (trimmedInput.includes('@')) {
       type = 'email';
-    } else if (/^\+[1-9]\d{1,14}$/.test(emailOrPhone)) {
+    } else if (isPhoneNumberInput(trimmedInput)) {
       type = 'phone';
     }
     setLoginType(type);
@@ -77,12 +79,12 @@ export default function MtaaDAOLogin() {
       // Call backend login API
       const payload: any = { password };
       if (type === 'email') {
-        payload.email = emailOrPhone;
+        payload.email = trimmedInput.toLowerCase();
       } else if (type === 'phone') {
-        payload.phone = emailOrPhone;
+        payload.phone = normalizePhoneNumber(trimmedInput);
       } else {
         // Try as email by default
-        payload.email = emailOrPhone;
+        payload.email = trimmedInput;
       }
       
       console.log('[LOGIN] Sending login request...');
@@ -338,9 +340,9 @@ export default function MtaaDAOLogin() {
             <div className="grid grid-cols-2 gap-3">
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="md"
-                className="py-3 px-4 flex items-center justify-center gap-2"
+                className="py-3 px-4 flex items-center justify-center gap-2 bg-slate-800/60 hover:bg-slate-700/70 border-slate-600 text-white hover:text-white transition-colors"
                 onClick={handleGoogleAuth}
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
@@ -353,12 +355,12 @@ export default function MtaaDAOLogin() {
               </Button>
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="md"
-                className="py-3 px-4 flex items-center justify-center gap-2"
+                className="py-3 px-4 flex items-center justify-center gap-2 bg-slate-800/60 hover:bg-slate-700/70 border-slate-600 text-white hover:text-white transition-colors"
                 onClick={handleTelegramAuth}
               >
-                <Send className="w-4 h-4" />
+                <Send className="w-4 h-4 text-sky-400" />
                 <span>Telegram</span>
               </Button>
             </div>

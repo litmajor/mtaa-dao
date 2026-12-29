@@ -38,6 +38,9 @@ export interface CreateVaultRequest {
   riskLevel?: 'low' | 'medium' | 'high';
   minDeposit?: string;
   maxDeposit?: string;
+  contractAddress?: string;
+  deploymentTxHash?: string;
+  factoryAddress?: string;
 }
 
 export interface StrategyAllocationRequest {
@@ -81,6 +84,9 @@ export const createVaultSchema = z.object({
   riskLevel: z.enum(['low', 'medium', 'high']).default('low'),
   minDeposit: z.string().optional(),
   maxDeposit: z.string().optional(),
+  contractAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/, 'Invalid contract address').optional(),
+  deploymentTxHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/, 'Invalid deployment tx hash').optional(),
+  factoryAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/, 'Invalid factory address').optional(),
 });
 
 export const depositSchema = z.object({

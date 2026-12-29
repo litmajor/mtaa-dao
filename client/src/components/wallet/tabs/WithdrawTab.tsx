@@ -6,7 +6,9 @@
 import React, { useState, useMemo } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { AlertCircle, CheckCircle, Clock } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { AlertCircle, CheckCircle, Clock, Building2, Coins, Zap, Globe, AlertTriangle } from 'lucide-react';
 import { authClient } from '@/utils/authClient';
 import StablecoinWalletPanel from '@/components/wallet/StablecoinWalletPanel';
 
@@ -139,26 +141,26 @@ export default function WithdrawTab({ methods, accounts }: WithdrawTabProps) {
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'completed':
-        return 'text-green-400';
+        return 'text-emerald-500';
       case 'pending':
-        return 'text-yellow-400';
+        return 'text-amber-500';
       case 'failed':
-        return 'text-red-400';
+        return 'text-destructive';
       case 'cancelled':
-        return 'text-gray-400';
+        return 'text-muted-foreground';
       default:
-        return 'text-gray-400';
+        return 'text-muted-foreground';
     }
   };
 
   const getStatusIcon = (status: string) => {
     switch (status) {
       case 'completed':
-        return <CheckCircle className="w-4 h-4 text-green-400" />;
+        return <CheckCircle className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />;
       case 'pending':
-        return <Clock className="w-4 h-4 text-yellow-400" />;
+        return <Clock className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />;
       case 'failed':
-        return <AlertCircle className="w-4 h-4 text-red-400" />;
+        return <AlertCircle className="w-4 h-4 text-destructive shrink-0" aria-hidden="true" />;
       default:
         return null;
     }
@@ -200,30 +202,42 @@ export default function WithdrawTab({ methods, accounts }: WithdrawTabProps) {
             <CardTitle>Withdraw from platform balance — Choose Destination Type</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <div onClick={() => { setSelectedLane('bank'); setStep(1); }} role="button" className="p-4 border rounded cursor-pointer">
-                <div className="font-semibold">🏦 Bank / Fiat</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <button type="button" onClick={() => { setSelectedLane('bank'); setStep(1); }} className="p-4 border border-border rounded-lg text-left hover:border-primary/40 transition-colors">
+                <div className="font-semibold text-foreground flex items-center gap-2">
+                  <Building2 className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                  Bank / Fiat
+                </div>
                 <div className="text-sm text-muted-foreground mt-1">Bank transfer, ACH</div>
                 <div className="text-xs mt-2 text-muted-foreground">Best for large withdrawals</div>
-              </div>
+              </button>
 
-              <div onClick={() => { setSelectedLane('crypto'); setStep(1); }} role="button" className="p-4 border rounded cursor-pointer">
-                <div className="font-semibold">🪙 Crypto Wallet</div>
+              <button type="button" onClick={() => { setSelectedLane('crypto'); setStep(1); }} className="p-4 border border-border rounded-lg text-left hover:border-primary/40 transition-colors">
+                <div className="font-semibold text-foreground flex items-center gap-2">
+                  <Coins className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                  Crypto Wallet
+                </div>
                 <div className="text-sm text-muted-foreground mt-1">External wallet transfers</div>
                 <div className="text-xs mt-2 text-muted-foreground">Fastest and cheapest</div>
-              </div>
+              </button>
 
-              <div onClick={() => { setSelectedLane('micro'); setStep(1); }} role="button" className="p-4 border rounded cursor-pointer">
-                <div className="font-semibold">⚡ Micro Withdrawals</div>
+              <button type="button" onClick={() => { setSelectedLane('micro'); setStep(1); }} className="p-4 border border-border rounded-lg text-left hover:border-primary/40 transition-colors">
+                <div className="font-semibold text-foreground flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                  Micro Withdrawals
+                </div>
                 <div className="text-sm text-muted-foreground mt-1">Instant small payouts</div>
                 <div className="text-xs mt-2 text-muted-foreground">Low minimums</div>
-              </div>
+              </button>
 
-              <div onClick={() => { setSelectedLane('offramp'); setStep(1); }} role="button" className="p-4 border rounded cursor-pointer">
-                <div className="font-semibold">🌍 Off-ramp Provider</div>
+              <button type="button" onClick={() => { setSelectedLane('offramp'); setStep(1); }} className="p-4 border border-border rounded-lg text-left hover:border-primary/40 transition-colors">
+                <div className="font-semibold text-foreground flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                  Off-ramp Provider
+                </div>
                 <div className="text-sm text-muted-foreground mt-1">Ramp, MoonPay integrations</div>
                 <div className="text-xs mt-2 text-muted-foreground">Regulated partners</div>
-              </div>
+              </button>
             </div>
 
             {recommendation && (
@@ -260,8 +274,8 @@ export default function WithdrawTab({ methods, accounts }: WithdrawTabProps) {
                 ))}
             </div>
 
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setStep(0)} className="px-3 py-2 border rounded">Back</button>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <Button type="button" variant="outline" onClick={() => setStep(0)}>Back</Button>
             </div>
           </CardContent>
         </Card>
@@ -275,30 +289,35 @@ export default function WithdrawTab({ methods, accounts }: WithdrawTabProps) {
           </CardHeader>
           <CardContent>
             <div>
-              <label className="block text-sm font-medium text-muted-foreground mb-2">Amount ({selectedAccount.currency})</label>
-              <input type="number" step="0.01" min={selectedMethod.minAmount} max={Math.min(parseFloat(selectedAccount.balance), parseFloat(selectedMethod.maxAmount))} value={amount} onChange={(e) => { handleAmountChange(e.target.value); if (destinationAddress) setRiskWarning(checkRisk(destinationAddress, parseFloat(e.target.value || '0'))); }} placeholder="0.00" className="w-full px-3 py-2 border rounded" />
+              <label htmlFor="withdraw-tab-amount" className="block text-sm font-medium text-muted-foreground mb-2">Amount ({selectedAccount.currency})</label>
+              <Input id="withdraw-tab-amount" type="number" step="0.01" min={selectedMethod.minAmount} max={Math.min(parseFloat(selectedAccount.balance), parseFloat(selectedMethod.maxAmount))} value={amount} onChange={(e) => { handleAmountChange(e.target.value); if (destinationAddress) setRiskWarning(checkRisk(destinationAddress, parseFloat(e.target.value || '0'))); }} placeholder="0.00" />
             </div>
 
             {(selectedMethod.type === 'external_wallet' || selectedMethod.type === 'bank') && (
               <div className="mt-4">
-                <label className="block text-sm font-medium text-muted-foreground mb-2">Destination</label>
-                <input type="text" value={destinationAddress} onChange={(e) => { setDestinationAddress(e.target.value); setRiskWarning(checkRisk(e.target.value, parseFloat(amount || '0'))); }} placeholder={selectedMethod.type === 'external_wallet' ? 'Wallet address' : 'Bank account / IBAN'} className="w-full px-3 py-2 border rounded" />
+                <label htmlFor="withdraw-tab-dest" className="block text-sm font-medium text-muted-foreground mb-2">Destination</label>
+                <Input id="withdraw-tab-dest" type="text" value={destinationAddress} onChange={(e) => { setDestinationAddress(e.target.value); setRiskWarning(checkRisk(e.target.value, parseFloat(amount || '0'))); }} placeholder={selectedMethod.type === 'external_wallet' ? 'Wallet address' : 'Bank account / IBAN'} />
                 <div className="text-xs mt-2 text-muted-foreground">Detected: {detectAddressType(destinationAddress)}</div>
-                {riskWarning && <div className="mt-2 text-sm text-yellow-600">⚠️ {riskWarning}</div>}
+                {riskWarning && (
+                  <div className="mt-2 flex items-center gap-1.5 text-sm text-amber-500">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{riskWarning}</span>
+                  </div>
+                )}
               </div>
             )}
 
             {feeEstimate && (
-              <div className="p-3 mt-4 border rounded">
-                <div className="flex justify-between"><div className="text-sm text-muted-foreground">Amount</div><div className="font-semibold">${parseFloat(feeEstimate.withdrawalAmount || '0').toFixed(2)}</div></div>
-                <div className="flex justify-between mt-1"><div className="text-sm text-muted-foreground">Fee ({selectedMethod.fee}%)</div><div className="font-semibold text-orange-500">${parseFloat(feeEstimate.fee || '0').toFixed(2)}</div></div>
-                <div className="flex justify-between mt-1 border-t pt-2"><div className="text-sm">You'll receive</div><div className="font-semibold text-green-600">${parseFloat(feeEstimate.netAmount || '0').toFixed(2)}</div></div>
+              <div className="p-3 mt-4 border border-border rounded-lg">
+                <div className="flex justify-between"><div className="text-sm text-muted-foreground">Amount</div><div className="font-semibold text-foreground">${parseFloat(feeEstimate.withdrawalAmount || '0').toFixed(2)}</div></div>
+                <div className="flex justify-between mt-1"><div className="text-sm text-muted-foreground">Fee ({selectedMethod.fee}%)</div><div className="font-semibold text-amber-500">${parseFloat(feeEstimate.fee || '0').toFixed(2)}</div></div>
+                <div className="flex justify-between mt-1 border-t border-border pt-2"><div className="text-sm text-foreground">You&apos;ll receive</div><div className="font-semibold text-emerald-500">${parseFloat(feeEstimate.netAmount || '0').toFixed(2)}</div></div>
               </div>
             )}
 
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setStep(1)} className="px-3 py-2 border rounded">Back</button>
-              <button onClick={() => setStep(3)} disabled={!amount || (selectedMethod.type === 'external_wallet' && !destinationAddress)} className="px-3 py-2 bg-blue-600 text-white rounded">Review</button>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <Button type="button" variant="outline" onClick={() => setStep(1)}>Back</Button>
+              <Button type="button" onClick={() => setStep(3)} disabled={!amount || (selectedMethod.type === 'external_wallet' && !destinationAddress)}>Review</Button>
             </div>
           </CardContent>
         </Card>
@@ -318,9 +337,9 @@ export default function WithdrawTab({ methods, accounts }: WithdrawTabProps) {
               <div className="flex justify-between"><div>Destination</div><div className="font-semibold">{destinationAddress || selectedMethod.name}</div></div>
             </div>
 
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setStep(2)} className="px-3 py-2 border rounded">Back</button>
-              <button onClick={() => initiateWithdrawalMutation.mutate({ provider: selectedMethod.provider, amount, currency: selectedAccount.currency, method: selectedMethod.type, metadata: { destinationAddress } })} disabled={initiateWithdrawalMutation.isPending} className="px-3 py-2 bg-blue-600 text-white rounded">{initiateWithdrawalMutation.isPending ? 'Processing...' : 'Confirm Withdrawal'}</button>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <Button type="button" variant="outline" onClick={() => setStep(2)}>Back</Button>
+              <Button type="button" onClick={() => initiateWithdrawalMutation.mutate({ provider: selectedMethod.provider, amount, currency: selectedAccount.currency, method: selectedMethod.type, metadata: { destinationAddress } })} disabled={initiateWithdrawalMutation.isPending}>{initiateWithdrawalMutation.isPending ? 'Processing...' : 'Confirm Withdrawal'}</Button>
             </div>
           </CardContent>
         </Card>
@@ -335,16 +354,16 @@ export default function WithdrawTab({ methods, accounts }: WithdrawTabProps) {
           {withdrawalHistory && withdrawalHistory.length > 0 ? (
             <div className="space-y-2">
               {withdrawalHistory.map((withdrawal) => (
-                <div key={withdrawal.id} className="flex items-center justify-between p-3 border rounded">
-                  <div className="flex items-center space-x-3 flex-1">
+                <div key={withdrawal.id} className="flex items-center justify-between gap-3 p-3 border border-border rounded-lg bg-muted/40">
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
                     {getStatusIcon(withdrawal.status)}
-                    <div>
-                      <div className="font-medium">{withdrawal.destination}</div>
+                    <div className="min-w-0">
+                      <div className="font-medium text-foreground truncate">{withdrawal.destination}</div>
                       <div className="text-xs text-muted-foreground">{new Date(withdrawal.createdAt).toLocaleDateString()}</div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-semibold">-{parseFloat(withdrawal.amount).toFixed(2)} {withdrawal.currency}</div>
+                  <div className="text-right shrink-0">
+                    <div className="font-semibold text-foreground">-{parseFloat(withdrawal.amount).toFixed(2)} {withdrawal.currency}</div>
                     <div className={`text-xs capitalize ${getStatusColor(withdrawal.status)}`}>{withdrawal.status}</div>
                   </div>
                 </div>

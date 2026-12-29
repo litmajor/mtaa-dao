@@ -1,6 +1,7 @@
 import { db } from '../../db';
 import { daos, daoMemberships, proposals, users, votes } from '../../../shared/schema';
 import { and, eq } from 'drizzle-orm';
+import { ProposalVoteError, recordProposalVote } from '../../services/proposalVotingIntegrity';
 
 interface TelegramCallbackQuery {
   id: string;
@@ -66,28 +67,20 @@ export async function handleVoteCallback(query: TelegramCallbackQuery): Promise<
     return { text: 'You do not have voting power for this proposal.', showAlert: true };
   }
 
-  const existingVote = await db.query.votes.findFirst({
-    where: and(eq(votes.proposalId, proposalId), eq(votes.userId, user.id)),
-  });
-  if (existingVote) return { text: 'You have already voted on this proposal.', showAlert: true };
-
-  await db.transaction(async (tx) => {
-    await tx.insert(votes).values({
+  try {
+    await recordProposalVote({
       proposalId,
-      userId: user.id,
       daoId: proposal.daoId,
+      userId: user.id,
       voteType,
-      weight: '1.00',
       votingPower: String(votingPower),
-      isDelegated: false,
     });
-
-    const countField = voteType === 'yes' ? 'yesVotes' : voteType === 'no' ? 'noVotes' : 'abstainVotes';
-    const currentCount = Number(proposal[countField] || 0);
-    await tx.update(proposals)
-      .set({ [countField]: currentCount + 1, updatedAt: new Date() })
-      .where(eq(proposals.id, proposalId));
-  });
+  } catch (error) {
+    if (error instanceof ProposalVoteError && error.code === 'duplicate_vote') {
+      return { text: 'You have already voted on this proposal.', showAlert: true };
+    }
+    throw error;
+  }
 
   return { text: `Vote recorded: ${voteType === 'yes' ? 'Yes' : voteType === 'no' ? 'No' : 'Abstain'}.` };
 }

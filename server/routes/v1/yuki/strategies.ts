@@ -159,6 +159,12 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const query = listStrategiesSchema.parse(req.query);
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
     const skip = parseInt(query.skip, 10);
     const limit = Math.min(parseInt(query.limit, 10), 100);
 
@@ -260,6 +266,12 @@ router.get('/jobs/:jobId', isAuthenticated, async (req: Request, res: Response) 
   try {
     const jobId = String(req.params.jobId || '');
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
 
     if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
 
@@ -305,6 +317,12 @@ router.get('/jobs/:jobId', isAuthenticated, async (req: Request, res: Response) 
 router.get('/executions', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
     if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
 
     const execRes = await pool.query(
@@ -350,6 +368,12 @@ router.get('/:id', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const { id } = strategyIdSchema.parse(req.params);
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
 
     logger.info('[YUKI-STRATEGIES] Fetching strategy', { strategyId: id, userId });
 
@@ -485,6 +509,12 @@ router.post('/:id/deploy', isAuthenticated, async (req: Request, res: Response) 
     const params = deploySchema.parse(req.body);
     const userId = getAuthenticatedUserId(req);
     if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
+    if (!userId) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
 
@@ -611,6 +641,12 @@ router.post('/:id/deploy', isAuthenticated, async (req: Request, res: Response) 
 router.post('/:id/executions/:executionId/pause', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
     const { id, executionId } = req.params;
     const result = await pool.query(
       `UPDATE strategy_executions SET status = 'paused' WHERE id = $1 AND strategy_id = $2 AND user_id = $3 AND status = 'active' RETURNING id, status`,
@@ -632,6 +668,12 @@ router.post('/:id/executions/:executionId/pause', isAuthenticated, async (req: R
 router.post('/:id/executions/:executionId/stop', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
     const { id, executionId } = req.params;
     const result = await pool.query(
       `UPDATE strategy_executions SET status = 'stopped', stopped_at = NOW() WHERE id = $1 AND strategy_id = $2 AND user_id = $3 AND status IN ('active', 'paused') RETURNING id, status`,
@@ -660,6 +702,12 @@ router.post('/:id/backtest', isAuthenticated, advancedModeGuard, async (req: Req
     const { id } = strategyIdSchema.parse(req.params);
     const params = backtestSchema.parse(req.body);
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
 
     logger.info('[YUKI-STRATEGIES] Running backtest', {
       userId,
@@ -694,7 +742,7 @@ router.post('/:id/backtest', isAuthenticated, advancedModeGuard, async (req: Req
       userId,
       strategyId: id,
       pair: params.tradingPair,
-      timeframe: params.timeframe,
+      timeframe: (params as { timeframe?: string }).timeframe ?? '1d',
       stakeAmount: params.initialCapital,
       startingCapital: params.initialCapital,
       timerange: `${params.startDate}-${params.endDate}`,
@@ -743,6 +791,12 @@ router.get('/:id/signals', isAuthenticated, async (req: Request, res: Response) 
   try {
     const { id } = strategyIdSchema.parse(req.params);
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
     const limit = Math.min(parseInt((req.query.limit as string) || '50', 10), 200);
 
     logger.info('[YUKI-STRATEGIES] Fetching signals', {
@@ -829,6 +883,12 @@ router.post('/deploy', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const parsed = compiledDeploySchema.parse(req.body);
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
     const compiled = parsed.compiled as CompiledStrategyPayload;
     const deployCfg = parsed.deploymentConfig || {};
 
@@ -924,6 +984,12 @@ router.get('/:id/signals/:executionId', isAuthenticated, async (req: Request, re
     const { id } = strategyIdSchema.parse(req.params);
     const executionId = String(req.params.executionId || '');
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
 
     if (!userId) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
@@ -1051,6 +1117,12 @@ router.post('/save-graph', isAuthenticated, async (req: Request, res: Response) 
     const parsed = saveGraphSchema.parse(req.body);
     const graph = parsed.graph;
     const userId = getAuthenticatedUserId(req);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+      });
+    }
 
     // Try to update existing strategy parameters/layout
     const updateResult = await pool.query(

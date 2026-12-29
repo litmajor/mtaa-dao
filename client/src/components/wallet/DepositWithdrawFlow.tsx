@@ -4,208 +4,270 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { ArrowDownLeft, ArrowUpRight, AlertCircle } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  AlertCircle,
+  Smartphone,
+  Building2,
+  Coins,
+  Wallet,
+  RefreshCw,
+  CheckCircle2,
+  Copy,
+  Loader2,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import { motion } from 'framer-motion';
+import { authClient } from '@/utils/authClient';
 import WithdrawalModal from './WithdrawalModal';
 
 type DepositMethod = 'mpesa' | 'bank' | 'exchange' | 'crypto';
 type WithdrawMethod = 'mpesa' | 'bank' | 'wallet' | 'crypto';
 type FlowType = 'deposit' | 'withdraw';
 
-const DEPOSIT_METHODS: Record<DepositMethod, { name: string; icon: string; fee: string; time: string; desc: string }> = {
-  mpesa: { 
-    name: 'M-Pesa', 
-    icon: '📱', 
-    fee: '0% - 2%', 
+interface MethodMeta {
+  name: string;
+  icon: React.ReactNode;
+  fee: string;
+  time: string;
+  desc: string;
+  provider: string;
+}
+
+const DEPOSIT_METHODS: Record<DepositMethod, MethodMeta> = {
+  mpesa: {
+    name: 'M-Pesa',
+    icon: <Smartphone className="h-5 w-5 text-primary" aria-hidden="true" />,
+    fee: '0% - 2%',
     time: '2-5 mins',
-    desc: 'Direct from your M-Pesa account. Instant settlement.'
+    desc: 'Direct M-Pesa STK push or KotaniPay settlement to your wallet.',
+    provider: 'mpesa',
   },
-  bank: { 
-    name: 'Bank Transfer', 
-    icon: '🏦', 
-    fee: '0.5% - 1%', 
+  bank: {
+    name: 'Bank Transfer',
+    icon: <Building2 className="h-5 w-5 text-primary" aria-hidden="true" />,
+    fee: '0.5% - 1%',
     time: '1-2 hours',
-    desc: 'Standard bank transfer to your vault account.'
+    desc: 'Standard bank transfer via supported fiat gateway.',
+    provider: 'flutterwave',
   },
-  exchange: { 
-    name: 'Exchange Onramp', 
-    icon: '💱', 
-    fee: '1% - 3%', 
+  exchange: {
+    name: 'Card / On-Ramp',
+    icon: <Coins className="h-5 w-5 text-primary" aria-hidden="true" />,
+    fee: '1% - 3%',
     time: '5-15 mins',
-    desc: 'Buy crypto directly using card or bank.'
+    desc: 'Buy stablecoins directly via card or mobile money gateway.',
+    provider: 'kotanipay',
   },
   crypto: {
-    name: 'Crypto Transfer',
-    icon: '⛓️',
+    name: 'On-Chain Transfer',
+    icon: <Wallet className="h-5 w-5 text-primary" aria-hidden="true" />,
     fee: 'Network gas',
-    time: 'Varies',
-    desc: 'Transfer from another crypto wallet.'
-  }
+    time: 'Instant - 2 mins',
+    desc: 'Receive directly to your self-custody wallet address.',
+    provider: 'onchain',
+  },
 };
 
-const WITHDRAW_METHODS: Record<WithdrawMethod, { name: string; icon: string; fee: string; time: string; desc: string }> = {
-  mpesa: { 
-    name: 'M-Pesa', 
-    icon: '📱', 
-    fee: '1% - 3%', 
+const WITHDRAW_METHODS: Record<WithdrawMethod, MethodMeta> = {
+  mpesa: {
+    name: 'M-Pesa',
+    icon: <Smartphone className="h-5 w-5 text-primary" aria-hidden="true" />,
+    fee: '1% - 3%',
     time: '2-5 mins',
-    desc: 'Cash out directly to M-Pesa. Quick access.'
+    desc: 'Cash out directly to your M-Pesa number.',
+    provider: 'mpesa',
   },
-  bank: { 
-    name: 'Bank Account', 
-    icon: '🏦', 
-    fee: '0.5% - 2%', 
+  bank: {
+    name: 'Bank Account',
+    icon: <Building2 className="h-5 w-5 text-primary" aria-hidden="true" />,
+    fee: '0.5% - 2%',
     time: '1-3 hours',
-    desc: 'Transfer to your bank account.'
+    desc: 'Transfer to your linked bank account.',
+    provider: 'bank',
   },
-  wallet: { 
-    name: 'External Wallet', 
-    icon: '👛', 
-    fee: 'Network gas', 
-    time: '5-30 mins',
-    desc: 'Send to any crypto wallet address.'
+  wallet: {
+    name: 'External Wallet',
+    icon: <Wallet className="h-5 w-5 text-primary" aria-hidden="true" />,
+    fee: 'Network gas',
+    time: '1-5 mins',
+    desc: 'Send on-chain to any external EVM address.',
+    provider: 'onchain',
   },
   crypto: {
-    name: 'Crypto Swap',
-    icon: '🔄',
+    name: 'Swap & Withdraw',
+    icon: <RefreshCw className="h-5 w-5 text-primary" aria-hidden="true" />,
     fee: '0.5% - 1%',
     time: '1-5 mins',
-    desc: 'Convert and send as different token.'
-  }
-};
-
-const FLOW_STEPS = {
-  deposit: {
-    mpesa: [
-      { num: 1, title: 'Enter Amount', desc: 'Specify how much you want to deposit' },
-      { num: 2, title: 'Send to M-Pesa Number', desc: 'Dial *483*123*amount# or use M-Pesa App' },
-      { num: 3, title: 'Confirm Payment', desc: 'Enter your M-Pesa PIN to complete' },
-      { num: 4, title: 'Instant Credit', desc: 'Funds appear in your wallet immediately' }
-    ],
-    bank: [
-      { num: 1, title: 'Enter Amount', desc: 'Specify deposit amount' },
-      { num: 2, title: 'Get Account Details', desc: 'We\'ll show you our receiving bank account' },
-      { num: 3, title: 'Transfer Funds', desc: 'Send from your bank (use reference code)' },
-      { num: 4, title: 'Confirmation', desc: 'Funds settle within 1-2 hours' }
-    ],
-    exchange: [
-      { num: 1, title: 'Enter Amount', desc: 'How much do you want to buy?' },
-      { num: 2, title: 'Select Payment Method', desc: 'Card, bank transfer, or mobile money' },
-      { num: 3, title: 'Verify Identity', desc: 'One-time KYC verification (1-2 mins)' },
-      { num: 4, title: 'Complete Purchase', desc: 'Crypto delivered to your wallet' }
-    ],
-    crypto: [
-      { num: 1, title: 'Copy Wallet Address', desc: 'Your unique receive address' },
-      { num: 2, title: 'Send from Another Wallet', desc: 'Use the address to transfer crypto' },
-      { num: 3, title: 'Wait for Confirmations', desc: 'Transaction needs blockchain confirmations' },
-      { num: 4, title: 'Funds Received', desc: 'See them in your wallet' }
-    ]
+    desc: 'Convert and withdraw in another supported token.',
+    provider: 'swap',
   },
-  withdraw: {
-    mpesa: [
-      { num: 1, title: 'Enter Amount', desc: 'How much do you want to withdraw?' },
-      { num: 2, title: 'Verify M-Pesa Number', desc: 'Confirm your M-Pesa phone number' },
-      { num: 3, title: 'Approve Transaction', desc: 'Confirm withdrawal on your app' },
-      { num: 4, title: 'Money in Your Account', desc: 'Appears in M-Pesa within 2-5 minutes' }
-    ],
-    bank: [
-      { num: 1, title: 'Enter Amount', desc: 'Specify withdrawal amount' },
-      { num: 2, title: 'Provide Bank Details', desc: 'Account number and bank name' },
-      { num: 3, title: 'Confirm & Review', desc: 'Check all details are correct' },
-      { num: 4, title: 'Wait for Settlement', desc: 'Funds arrive in 1-3 business hours' }
-    ],
-    wallet: [
-      { num: 1, title: 'Enter Amount', desc: 'How much to send?' },
-      { num: 2, title: 'Paste Wallet Address', desc: 'Destination crypto wallet address' },
-      { num: 3, title: 'Confirm Network', desc: 'Select which blockchain to use' },
-      { num: 4, title: 'Send Complete', desc: 'Wait for network confirmations' }
-    ],
-    crypto: [
-      { num: 1, title: 'Select Token', desc: 'Choose which token to convert to' },
-      { num: 2, title: 'Enter Amount', desc: 'How much to swap?' },
-      { num: 3, title: 'Preview Rate', desc: 'See the exchange rate' },
-      { num: 4, title: 'Swap Complete', desc: 'New tokens in your wallet' }
-    ]
-  }
 };
 
 export function DepositWithdrawFlow() {
   const [flowType, setFlowType] = useState<FlowType>('deposit');
   const [selectedMethod, setSelectedMethod] = useState<DepositMethod | WithdrawMethod>('mpesa');
   const [amount, setAmount] = useState('');
-  const [currentStep, setCurrentStep] = useState(0);
+  const [currency, setCurrency] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [showWithdrawalModal, setShowWithdrawalModal] = useState(false);
+  const [depositResult, setDepositResult] = useState<{
+    status: 'initiated' | 'address';
+    reference?: string;
+    paymentUrl?: string;
+    message?: string;
+    walletAddress?: string;
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [vaults, setVaults] = useState<any[]>([]);
   const [selectedVault, setSelectedVault] = useState('');
   const [loadingVaults, setLoadingVaults] = useState(false);
+  const [rampEnabled, setRampEnabled] = useState<boolean | null>(null);
 
-  // Fetch user vaults on component mount
   useEffect(() => {
-    const fetchVaults = async () => {
-      setLoadingVaults(true);
-      try {
-        const res = await fetch('/api/v1/wallets', {
-          method: 'GET',
-          headers: { 'Content-Type': 'application/json' },
-        });
-        const data = await res.json();
-        if (data.success && data.wallets) {
-          setVaults(data.wallets);
-          if (data.wallets.length > 0) {
-            setSelectedVault(data.wallets[0]._id);
+    let active = true;
+    setLoadingVaults(true);
+    Promise.all([
+      authClient.get<{ success?: boolean; wallets?: any[] }>('/api/v1/wallets').catch(() => null),
+      authClient
+        .get<{ data?: { enabled?: boolean } }>('/api/v1/wallets/self-custody-ramps/availability')
+        .catch(() => null),
+    ])
+      .then(([walletData, rampData]) => {
+        if (!active) return;
+        if (walletData?.success && Array.isArray(walletData.wallets)) {
+          setVaults(walletData.wallets);
+          if (walletData.wallets.length > 0) {
+            setSelectedVault(walletData.wallets[0]._id || walletData.wallets[0].id || '');
           }
-        } else {
-          toast.error('Failed to load vaults');
         }
-      } catch (err) {
-        console.error('Error fetching vaults:', err);
-        toast.error('Error loading vaults');
-      } finally {
-        setLoadingVaults(false);
-      }
+        setRampEnabled(Boolean(rampData?.data?.enabled));
+      })
+      .finally(() => {
+        if (active) setLoadingVaults(false);
+      });
+    return () => {
+      active = false;
     };
-
-    fetchVaults();
   }, []);
 
-  const methods: Record<string, { name: string; icon: string; fee: string; time: string; desc: string }> = flowType === 'deposit' ? DEPOSIT_METHODS : WITHDRAW_METHODS;
-  const methodInfo = flowType === 'deposit'
-    ? DEPOSIT_METHODS[selectedMethod as DepositMethod]
-    : WITHDRAW_METHODS[selectedMethod as WithdrawMethod];
-  const steps = flowType === 'deposit'
-    ? FLOW_STEPS.deposit[selectedMethod as DepositMethod] || []
-    : FLOW_STEPS.withdraw[selectedMethod as WithdrawMethod] || [];
+  const methods = flowType === 'deposit' ? DEPOSIT_METHODS : WITHDRAW_METHODS;
+  const methodInfo = methods[selectedMethod as keyof typeof methods] || DEPOSIT_METHODS.mpesa;
+  const activeWalletObj = vaults.find((v) => (v._id || v.id) === selectedVault) || vaults[0];
 
-  const handleStart = () => {
-    if (!amount) {
-      toast.error('Please enter an amount');
+  const handleReset = () => {
+    setAmount('');
+    setDepositResult(null);
+    setShowWithdrawalModal(false);
+  };
+
+  const handleStart = async () => {
+    if (flowType === 'withdraw') {
+      if (!selectedVault) {
+        toast.error('Please select a wallet/vault first');
+        return;
+      }
+      if (!currency) {
+        toast.error('Please choose a currency');
+        return;
+      }
+      if (!amount || parseFloat(amount) <= 0) {
+        toast.error('Please enter a valid amount');
+        return;
+      }
+      setShowWithdrawalModal(true);
       return;
     }
 
-    if (flowType === 'withdraw') {
-      if (!selectedVault) {
-        toast.error('Please select a vault');
+    if (selectedMethod === 'crypto') {
+      const addr = activeWalletObj?.address;
+      if (!addr) {
+        toast.error('No self-custody wallet address found. Set up or connect a wallet first.');
         return;
       }
-      // For withdrawals, show the withdrawal modal
-      setShowWithdrawalModal(true);
-    } else {
-      // For deposits, show step-by-step flow
-      setCurrentStep(1);
+      setDepositResult({
+        status: 'address',
+        walletAddress: addr,
+        message: 'Send supported tokens on Celo/Base directly to your self-custody address.',
+      });
+      return;
     }
-  };
 
-  const handleNext = () => {
-    if (currentStep < steps.length) {
-      setCurrentStep(currentStep + 1);
+    if (!currency) {
+      toast.error('Please choose a currency');
+      return;
     }
-  };
 
-  const handleReset = () => {
-    setCurrentStep(0);
-    setAmount('');
-    setShowWithdrawalModal(false);
+    if (!amount || parseFloat(amount) <= 0) {
+      toast.error('Please enter a valid deposit amount');
+      return;
+    }
+
+    if (selectedMethod === 'mpesa' && !phoneNumber.trim()) {
+      toast.error('Enter your M-Pesa phone number (+254...)');
+      return;
+    }
+
+    if (selectedMethod === 'mpesa' && !activeWalletObj?.address) {
+      toast.error('Set up or connect a self-custody wallet first so M-Pesa settles directly to your wallet.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (selectedMethod === 'mpesa' && rampEnabled && activeWalletObj?.address) {
+        const quote = await authClient.post<{ data?: { referenceId?: string }; referenceId?: string }>(
+          '/api/v1/wallets/self-custody-ramps/onramp/quote',
+          {
+            chain: 'CELO',
+            token: 'CUSD',
+            phoneNumber: phoneNumber.trim(),
+            walletAddress: activeWalletObj.address,
+            fiatAmount: String(parseFloat(amount)),
+          },
+        );
+        const referenceId = quote?.data?.referenceId || quote?.referenceId;
+        if (!referenceId) throw new Error('Unable to create KotaniPay on-ramp quote');
+        await authClient.post(`/api/v1/wallets/self-custody-ramps/${referenceId}/initiate`, {});
+        setDepositResult({
+          status: 'initiated',
+          reference: referenceId,
+          walletAddress: activeWalletObj.address,
+          message: `M-Pesa STK prompt sent. cUSD will settle directly to your self-custody wallet (${activeWalletObj.address.slice(0, 8)}...).`,
+        });
+        toast.success('Self-custody M-Pesa deposit initiated');
+        return;
+      }
+
+      const res = await authClient.post<{
+        success?: boolean;
+        data?: { id?: string; reference?: string; paymentUrl?: string; message?: string };
+        message?: string;
+      }>('/api/v1/wallets/deposits/initiate', {
+        provider: methodInfo.provider,
+        amount: String(parseFloat(amount)),
+        currency,
+        metadata: {
+          method: selectedMethod,
+          ...(phoneNumber.trim() ? { phoneNumber: phoneNumber.trim() } : {}),
+          ...(activeWalletObj?.address ? { walletAddress: activeWalletObj.address } : {}),
+        },
+      });
+      setDepositResult({
+        status: 'initiated',
+        reference: res?.data?.reference || res?.data?.id,
+        paymentUrl: res?.data?.paymentUrl,
+        message:
+          res?.data?.message ||
+          res?.message ||
+          `${methodInfo.name} deposit initiated. Complete authorization on your provider.`,
+      });
+      toast.success(`${methodInfo.name} deposit initiated`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to initiate deposit with provider');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -213,36 +275,108 @@ export function DepositWithdrawFlow() {
       {/* Flow Type Selector */}
       <div className="flex gap-4">
         <button
-          onClick={() => { setFlowType('deposit'); setCurrentStep(0); }}
+          type="button"
+          onClick={() => {
+            setFlowType('deposit');
+            setSelectedMethod('mpesa');
+            setDepositResult(null);
+          }}
           className={`flex-1 p-4 rounded-lg border-2 transition-all ${
             flowType === 'deposit'
-              ? 'border-green-500 bg-green-50 dark:bg-green-900/20'
-              : 'border-gray-200 dark:border-gray-700'
+              ? 'border-primary bg-primary/10'
+              : 'border-border hover:border-primary/40'
           }`}
           data-testid="button-flow-deposit"
         >
-          <ArrowDownLeft className="w-6 h-6 mx-auto mb-2 text-green-600" />
-          <p className="font-semibold text-gray-900 dark:text-white">Deposit</p>
-          <p className="text-xs text-gray-600 dark:text-gray-400">Add funds</p>
+          <ArrowDownLeft className="w-6 h-6 mx-auto mb-2 text-primary" aria-hidden="true" />
+          <p className="font-semibold text-foreground">Deposit</p>
+          <p className="text-xs text-muted-foreground">Add funds</p>
         </button>
         <button
-          onClick={() => { setFlowType('withdraw'); setCurrentStep(0); }}
+          type="button"
+          onClick={() => {
+            setFlowType('withdraw');
+            setSelectedMethod('mpesa');
+            setDepositResult(null);
+          }}
           className={`flex-1 p-4 rounded-lg border-2 transition-all ${
             flowType === 'withdraw'
-              ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-              : 'border-gray-200 dark:border-gray-700'
+              ? 'border-primary bg-primary/10'
+              : 'border-border hover:border-primary/40'
           }`}
           data-testid="button-flow-withdraw"
         >
-          <ArrowUpRight className="w-6 h-6 mx-auto mb-2 text-blue-600" />
-          <p className="font-semibold text-gray-900 dark:text-white">Withdraw</p>
-          <p className="text-xs text-gray-600 dark:text-gray-400">Remove funds</p>
+          <ArrowUpRight className="w-6 h-6 mx-auto mb-2 text-primary" aria-hidden="true" />
+          <p className="font-semibold text-foreground">Withdraw</p>
+          <p className="text-xs text-muted-foreground">Remove funds</p>
         </button>
       </div>
 
-      {/* Main Flow Card */}
-      {currentStep === 0 && !showWithdrawalModal ? (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
+      {showWithdrawalModal ? (
+        <WithdrawalModal
+          amount={parseFloat(amount)}
+          vaultId={selectedVault}
+          currency={currency}
+          method={selectedMethod as WithdrawMethod}
+          onClose={handleReset}
+        />
+      ) : depositResult ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <CheckCircle2 className="h-5 w-5 text-emerald-500" aria-hidden="true" />
+              {depositResult.status === 'address' ? 'Your Self-Custody Deposit Address' : 'Deposit Initiated'}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">{depositResult.message}</p>
+            {depositResult.walletAddress && (
+              <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 p-3">
+                <code className="flex-1 break-all text-xs text-foreground">{depositResult.walletAddress}</code>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    navigator.clipboard.writeText(depositResult.walletAddress!);
+                    toast.success('Wallet address copied');
+                  }}
+                >
+                  <Copy className="h-4 w-4 mr-1" aria-hidden="true" />
+                  Copy
+                </Button>
+              </div>
+            )}
+            {depositResult.reference && (
+              <p className="text-xs text-muted-foreground">
+                Reference: <code className="text-foreground">{depositResult.reference}</code>
+              </p>
+            )}
+            {depositResult.paymentUrl && (
+              <Button
+                type="button"
+                className="w-full"
+                onClick={() => window.open(depositResult.paymentUrl, '_blank', 'noopener,noreferrer')}
+              >
+                Open Provider Checkout
+              </Button>
+            )}
+            <Button type="button" variant="outline" onClick={handleReset} className="w-full">
+              Start Another Transaction
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-6">
+          {rampEnabled === false && selectedMethod === 'mpesa' && (
+            <Alert>
+              <AlertCircle className="h-4 w-4" aria-hidden="true" />
+              <AlertDescription>
+                Self-custody KotaniPay ramp is currently in standby on this environment; standard deposit gateway will be used.
+              </AlertDescription>
+            </Alert>
+          )}
+
           {/* Method Selection */}
           <Card>
             <CardHeader>
@@ -250,29 +384,29 @@ export function DepositWithdrawFlow() {
             </CardHeader>
             <CardContent className="space-y-3">
               {Object.entries(methods).map(([key, method]) => (
-                <motion.button
+                <button
                   key={key}
+                  type="button"
                   onClick={() => setSelectedMethod(key as any)}
-                  whileHover={{ scale: 1.02 }}
                   className={`w-full p-4 rounded-lg border-2 transition-all text-left ${
                     selectedMethod === key
-                      ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20'
-                      : 'border-gray-200 dark:border-gray-700 hover:border-purple-300'
+                      ? 'border-primary bg-primary/10'
+                      : 'border-border hover:border-primary/40'
                   }`}
                   data-testid={`button-method-${key}`}
                 >
                   <div className="flex items-start gap-3">
-                    <span className="text-2xl">{method.icon}</span>
+                    <div className="mt-0.5 rounded-lg bg-muted p-2">{method.icon}</div>
                     <div className="flex-1">
-                      <p className="font-semibold text-gray-900 dark:text-white">{method.name}</p>
-                      <p className="text-sm text-gray-600 dark:text-gray-400">{method.desc}</p>
-                      <div className="flex gap-3 mt-2">
+                      <p className="font-semibold text-foreground">{method.name}</p>
+                      <p className="text-sm text-muted-foreground">{method.desc}</p>
+                      <div className="flex gap-2 mt-2">
                         <Badge variant="outline" className="text-xs">{method.fee}</Badge>
                         <Badge variant="outline" className="text-xs">{method.time}</Badge>
                       </div>
                     </div>
                   </div>
-                </motion.button>
+                </button>
               ))}
             </CardContent>
           </Card>
@@ -281,308 +415,128 @@ export function DepositWithdrawFlow() {
           {flowType === 'withdraw' && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-lg">Select Vault</CardTitle>
+                <CardTitle className="text-lg">Select Wallet / Vault</CardTitle>
               </CardHeader>
               <CardContent>
                 {loadingVaults ? (
-                  <p className="text-gray-600 dark:text-gray-400">Loading vaults...</p>
+                  <p className="text-sm text-muted-foreground">Loading wallets...</p>
                 ) : vaults.length === 0 ? (
                   <Alert>
-                    <AlertCircle className="h-4 w-4" />
-                    <AlertDescription>No vaults available. Create a vault first.</AlertDescription>
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertDescription>No wallets available. Set up or connect a wallet first.</AlertDescription>
                   </Alert>
                 ) : (
                   <select
                     value={selectedVault}
                     onChange={(e) => setSelectedVault(e.target.value)}
-                    className="w-full p-2 border rounded-lg dark:bg-gray-800 dark:border-gray-700"
+                    className="w-full min-h-11 px-3 py-2 border border-input rounded-md bg-background text-foreground"
                     data-testid="select-vault"
                   >
-                    {vaults.map((vault) => (
-                      <option key={vault._id} value={vault._id}>
-                        {vault.name} - {vault.currency} {vault.balance}
-                      </option>
-                    ))}
+                    {vaults.map((vault) => {
+                      const vid = vault._id || vault.id;
+                      return (
+                        <option key={vid} value={vid}>
+                          {vault.name || vault.currency || 'Wallet'} - {vault.currency || 'cUSD'} {vault.balance ?? '0'}
+                        </option>
+                      );
+                    })}
                   </select>
                 )}
               </CardContent>
             </Card>
           )}
 
-          {/* Amount Input */}
+          {/* Amount & Provider Inputs */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-lg">Enter Amount</CardTitle>
+              <CardTitle className="text-lg">
+                {selectedMethod === 'crypto' && flowType === 'deposit' ? 'Self-Custody Receive' : 'Enter Details'}
+              </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div>
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2 block">
-                  Amount (KES)
-                </label>
-                <Input
-                  type="number"
-                  placeholder="0.00"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="text-lg"
-                  data-testid="input-amount"
-                  disabled={flowType === 'withdraw' && !selectedVault}
-                />
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-                  Fee: {methodInfo.fee} • Time: {methodInfo.time}
-                </p>
-              </div>
-              <Button 
-                onClick={handleStart} 
-                className="w-full bg-gradient-to-r from-purple-600 to-pink-600"
+              {!(selectedMethod === 'crypto' && flowType === 'deposit') && (
+                <div className="space-y-4">
+                  <div>
+                    <label htmlFor="flow-currency" className="text-sm font-medium text-foreground mb-2 block">
+                      Currency
+                    </label>
+                    <select
+                      id="flow-currency"
+                      value={currency}
+                      onChange={(e) => setCurrency(e.target.value)}
+                      className="w-full min-h-11 px-3 py-2 border border-input rounded-md bg-background text-foreground"
+                    >
+                      <option value="">Select currency</option>
+                      <option value="KES">KES (Kenyan Shilling)</option>
+                      <option value="cUSD">cUSD (Celo Dollar)</option>
+                      <option value="USDC">USDC</option>
+                      <option value="USDT">USDT</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="flow-amount" className="text-sm font-medium text-foreground mb-2 block">
+                      Amount{currency ? ` (${currency})` : ''}
+                    </label>
+                    <Input
+                      id="flow-amount"
+                      type="number"
+                      placeholder="0.00"
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      className="text-lg"
+                      data-testid="input-amount"
+                      disabled={flowType === 'withdraw' && !selectedVault}
+                    />
+                    <p className="text-xs text-muted-foreground mt-2">
+                      Fee: {methodInfo.fee} • Estimated time: {methodInfo.time}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {flowType === 'deposit' && selectedMethod === 'mpesa' && (
+                <div className="space-y-3">
+                  <div>
+                    <label htmlFor="flow-phone" className="text-sm font-medium text-foreground mb-2 block">
+                      M-Pesa Phone Number
+                    </label>
+                    <Input
+                      id="flow-phone"
+                      type="tel"
+                      placeholder="+254712345678"
+                      value={phoneNumber}
+                      onChange={(e) => setPhoneNumber(e.target.value)}
+                    />
+                  </div>
+                  {!activeWalletObj?.address && !loadingVaults && (
+                    <Alert>
+                      <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                        <span>Create or connect a self-custody wallet before depositing via M-Pesa (we never park KES on a custodial balance).</span>
+                        <a href="/wallet-setup" className="font-semibold text-primary underline">
+                          Set Up Wallet
+                        </a>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                </div>
+              )}
+
+              <Button
+                type="button"
+                onClick={handleStart}
+                className="w-full min-h-11"
                 data-testid="button-start-flow"
-                disabled={flowType === 'withdraw' && !selectedVault}
+                disabled={submitting || (flowType === 'withdraw' && !selectedVault)}
               >
-                Start {flowType === 'deposit' ? 'Deposit' : 'Withdrawal'}
+                {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
+                {selectedMethod === 'crypto' && flowType === 'deposit'
+                  ? 'Show Deposit Address'
+                  : `Start ${flowType === 'deposit' ? 'Deposit' : 'Withdrawal'}`}
               </Button>
             </CardContent>
           </Card>
-        </motion.div>
-      ) : showWithdrawalModal ? (
-        // Withdrawal Modal
-        <WithdrawalModal
-          amount={parseFloat(amount)}
-          vaultId={selectedVault}
-          currency="KES"
-          method={selectedMethod as WithdrawMethod}
-          onClose={handleReset}
-        />
-      ) : (
-        // Step-by-Step Flow (Deposits)
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-          {/* Progress Bar */}
-          <div>
-            <div className="flex justify-between mb-2">
-              <span className="text-sm font-semibold text-gray-900 dark:text-white">Step {currentStep} of {steps.length}</span>
-              <span className="text-sm text-gray-600 dark:text-gray-400">{Math.round((currentStep / steps.length) * 100)}%</span>
-            </div>
-            <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-              <div
-                className="bg-gradient-to-r from-purple-600 to-pink-600 h-2 rounded-full transition-all"
-                style={{ width: `${(currentStep / steps.length) * 100}%` }}
-              />
-            </div>
-          </div>
-
-          {/* Current Step */}
-          <Card className="border-l-4 border-l-purple-500">
-            <CardContent className="pt-6">
-              <div className="text-center">
-                <div className="w-16 h-16 bg-purple-100 dark:bg-purple-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <span className="text-2xl">{steps[currentStep - 1]?.num}</span>
-                </div>
-                <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
-                  {steps[currentStep - 1]?.title}
-                </h3>
-                <p className="text-gray-600 dark:text-gray-400 mb-6">
-                  {steps[currentStep - 1]?.desc}
-                </p>
-
-                {/* Amount Display */}
-                <div className="bg-gray-50 dark:bg-gray-800/50 p-4 rounded-lg mb-6">
-                  <p className="text-sm text-gray-600 dark:text-gray-400">Amount</p>
-                  <p className="text-3xl font-bold text-gray-900 dark:text-white">KES {amount}</p>
-                </div>
-
-                {/* Instructions for specific step */}
-                {currentStep === 2 && selectedMethod === 'mpesa' && (
-                  <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-lg text-left mb-6 text-sm text-blue-900 dark:text-blue-300">
-                    <p className="font-mono font-bold mb-2">*483*123*{amount}#</p>
-                    <p>Then press SEND on your phone. You'll receive a prompt to enter your M-Pesa PIN.</p>
-                  </div>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Navigation Buttons */}
-          <div className="flex gap-3">
-            <Button variant="outline" onClick={handleReset} className="flex-1" data-testid="button-cancel-flow">
-              Cancel
-            </Button>
-            {currentStep < steps.length && (
-              <Button onClick={handleNext} variant="primary" className="flex-1" data-testid="button-next-step">
-                Next Step
-              </Button>
-            )}
-            {currentStep === steps.length && (
-              <Button onClick={handleReset} variant="primary" className="flex-1" data-testid="button-complete-flow">
-                Done
-              </Button>
-            )}
-          </div>
-        </motion.div>
-      )}
-    </div>
-  );
-
-  return (
-    <div className="space-y-6">
-      {/* Flow Type Selector */}
-      <div className="flex gap-4">
-        <button
-          onClick={() => { setFlowType('deposit'); setCurrentStep(0); }}
-          className={`flex-1 p-4 rounded-lg border-2 transition-all ${
-            flowType === 'deposit'
-              ? 'border-green-500 bg-green-50 dark:bg-green-900/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          data-testid="button-flow-deposit"
-        >
-          <ArrowDownLeft className="w-6 h-6 mx-auto mb-2 text-green-600" />
-          <p className="font-semibold text-gray-900 dark:text-white">Deposit</p>
-          <p className="text-xs text-gray-600 dark:text-gray-400">Add funds</p>
-        </button>
-        <button
-          onClick={() => { setFlowType('withdraw'); setCurrentStep(0); }}
-          className={`flex-1 p-4 rounded-lg border-2 transition-all ${
-            flowType === 'withdraw'
-              ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          data-testid="button-flow-withdraw"
-        >
-          <ArrowUpRight className="w-6 h-6 mx-auto mb-2 text-blue-600" />
-          <p className="font-semibold text-gray-900 dark:text-white">Withdraw</p>
-          <p className="text-xs text-gray-600 dark:text-gray-400">Remove funds</p>
-        </button>
-      </div>
-
-      {/* Main Flow Card */}
-      {currentStep === 0 ? (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
-          {/* Method Selection */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Select Payment Method</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {Object.entries(methods).map(([key, method]) => (
-                <motion.button
-                  key={key}
-                  onClick={() => setSelectedMethod(key as any)}
-                  whileHover={{ scale: 1.02 }}
-                  className={`w-full p-4 rounded-lg border-2 transition-all text-left ${
-                    selectedMethod === key
-                      ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20'
-                      : 'border-gray-200 dark:border-gray-700 hover:border-purple-300'
-                  }`}
-                  data-testid={`button-method-${key}`}
-                >
-                  <div className="flex items-start gap-3">
-                    <span className="text-2xl">{method.icon}</span>
-                    <div className="flex-1">
-                      <p className="font-semibold text-gray-900 dark:text-white">{method.name}</p>
-                      <p className="text-sm text-gray-600 dark:text-gray-400">{method.desc}</p>
-                      <div className="flex gap-3 mt-2">
-                        <Badge variant="outline" className="text-xs">{method.fee}</Badge>
-                        <Badge variant="outline" className="text-xs">{method.time}</Badge>
-                      </div>
-                    </div>
-                  </div>
-                </motion.button>
-              ))}
-            </CardContent>
-          </Card>
-
-          {/* Amount Input */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Enter Amount</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div>
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2 block">
-                  Amount (KES)
-                </label>
-                <Input
-                  type="number"
-                  placeholder="0.00"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="text-lg"
-                  data-testid="input-amount"
-                />
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-                  Fee: {methodInfo.fee} • Time: {methodInfo.time}
-                </p>
-              </div>
-              <Button onClick={handleStart} variant="primary" className="w-full" data-testid="button-start-flow">
-                Start {flowType === 'deposit' ? 'Deposit' : 'Withdrawal'}
-              </Button>
-            </CardContent>
-          </Card>
-        </motion.div>
-      ) : (
-        // Step-by-Step Flow
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-          {/* Progress Bar */}
-          <div>
-            <div className="flex justify-between mb-2">
-              <span className="text-sm font-semibold text-gray-900 dark:text-white">Step {currentStep} of {steps.length}</span>
-              <span className="text-sm text-gray-600 dark:text-gray-400">{Math.round((currentStep / steps.length) * 100)}%</span>
-            </div>
-            <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-              <div
-                className="bg-gradient-to-r from-purple-600 to-pink-600 h-2 rounded-full transition-all"
-                style={{ width: `${(currentStep / steps.length) * 100}%` }}
-              />
-            </div>
-          </div>
-
-          {/* Current Step */}
-          <Card className="border-l-4 border-l-purple-500">
-            <CardContent className="pt-6">
-              <div className="text-center">
-                <div className="w-16 h-16 bg-purple-100 dark:bg-purple-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <span className="text-2xl">{steps[currentStep - 1]?.num}</span>
-                </div>
-                <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
-                  {steps[currentStep - 1]?.title}
-                </h3>
-                <p className="text-gray-600 dark:text-gray-400 mb-6">
-                  {steps[currentStep - 1]?.desc}
-                </p>
-
-                {/* Amount Display */}
-                <div className="bg-gray-50 dark:bg-gray-800/50 p-4 rounded-lg mb-6">
-                  <p className="text-sm text-gray-600 dark:text-gray-400">Amount</p>
-                  <p className="text-3xl font-bold text-gray-900 dark:text-white">KES {amount}</p>
-                </div>
-
-                {/* Instructions for specific step */}
-                {currentStep === 2 && selectedMethod === 'mpesa' && (
-                  <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-lg text-left mb-6 text-sm text-blue-900 dark:text-blue-300">
-                    <p className="font-mono font-bold mb-2">*483*123*{amount}#</p>
-                    <p>Then press SEND on your phone. You'll receive a prompt to enter your M-Pesa PIN.</p>
-                  </div>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Navigation Buttons */}
-          <div className="flex gap-3">
-            <Button variant="outline" onClick={handleReset} className="flex-1" data-testid="button-cancel-flow">
-              Cancel
-            </Button>
-            {currentStep < steps.length && (
-              <Button onClick={handleNext} variant="primary" className="flex-1" data-testid="button-next-step">
-                Next Step
-              </Button>
-            )}
-            {currentStep === steps.length && (
-              <Button onClick={handleReset} variant="primary" className="flex-1" data-testid="button-complete-flow">
-                Done
-              </Button>
-            )}
-          </div>
-        </motion.div>
+        </div>
       )}
     </div>
   );

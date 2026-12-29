@@ -174,11 +174,11 @@ export default function EscrowPage() {
                       <div>
                         <CardTitle className="text-white">{escrow.title || 'Milestone Escrow'}</CardTitle>
                         <CardDescription className="text-slate-400 flex items-center gap-2 mt-1">
-                          <Money amount={escrow.amount || 0} currency={escrow.token || escrow.currency || 'cUSD'} size="sm" className="text-slate-200" />
+                          <Money amount={escrow.amount} currency={escrow.token || escrow.currency || undefined} size="sm" className="text-slate-200" />
                           <span>· {milestones.length} milestone(s)</span>
                         </CardDescription>
                       </div>
-                      <StatusBadge status={escrow.status || 'pending'} />
+                      <StatusBadge status={escrow.status} />
                     </div>
                   </CardHeader>
                   <CardContent>
@@ -191,8 +191,8 @@ export default function EscrowPage() {
                           <div>
                             <div className="font-medium text-sm text-white">{milestone.description}</div>
                             <Money
-                              amount={milestone.amount || 0}
-                              currency={escrow.token || escrow.currency || 'cUSD'}
+                              amount={milestone.amount}
+                              currency={escrow.token || escrow.currency || undefined}
                               size="sm"
                               className="text-slate-400"
                             />
@@ -307,8 +307,8 @@ export default function EscrowPage() {
         onOpenChange={(open) => !open && setConfirmRelease(null)}
         title="Release Escrow Funds"
         description="Releasing milestone funds is irreversible. Confirm the amount before proceeding."
-        amount={confirmRelease?.amount || 0}
-        currency={confirmRelease?.token || confirmRelease?.currency || 'cUSD'}
+        amount={confirmRelease?.amount ?? null}
+        currency={confirmRelease?.token || confirmRelease?.currency || undefined}
         confirmLabel="Release Funds"
         loading={releasing}
         onConfirm={() => confirmRelease && handleRelease(confirmRelease.id)}

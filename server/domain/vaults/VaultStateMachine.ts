@@ -1,12 +1,26 @@
 import { VaultStateTransitionError } from './VaultErrors';
 
-export type VaultStatus = 'ACTIVE' | 'PAUSED' | 'CLOSED';
+export type VaultStatus =
+  | 'CONFIGURED'
+  | 'DEPLOYMENT_PENDING'
+  | 'DEPLOYED'
+  | 'ACTIVE'
+  | 'PAUSED'
+  | 'MATURED'
+  | 'IMPAIRED'
+  | 'CLOSED';
+
 export type VaultTransactionStatus = 'REQUESTED' | 'CONFIRMING' | 'CONFIRMED' | 'ACCOUNTED' | 'COMPLETED';
 
 export class VaultStateMachine {
   private static readonly VALID_STATUS_TRANSITIONS: Record<VaultStatus, VaultStatus[]> = {
-    ACTIVE: ['PAUSED'],
-    PAUSED: ['ACTIVE', 'CLOSED'],
+    CONFIGURED: ['DEPLOYMENT_PENDING', 'ACTIVE', 'CLOSED'],
+    DEPLOYMENT_PENDING: ['DEPLOYED', 'ACTIVE', 'IMPAIRED', 'CLOSED'],
+    DEPLOYED: ['ACTIVE', 'PAUSED', 'CLOSED'],
+    ACTIVE: ['PAUSED', 'MATURED', 'IMPAIRED'],
+    PAUSED: ['ACTIVE', 'IMPAIRED', 'CLOSED'],
+    MATURED: ['CLOSED'],
+    IMPAIRED: ['PAUSED', 'ACTIVE', 'CLOSED'],
     CLOSED: [], // terminal
   };
 
@@ -37,7 +51,7 @@ export class VaultStateMachine {
   }
 
   static guardCanDeposit(status: VaultStatus): void {
-    if (status !== 'ACTIVE') {
+    if (status !== 'ACTIVE' && status !== 'DEPLOYED') {
       throw new VaultStateTransitionError(`Cannot deposit into a ${status} vault`);
     }
   }
@@ -46,6 +60,6 @@ export class VaultStateMachine {
     if (status === 'PAUSED') {
       throw new VaultStateTransitionError(`Cannot withdraw from a PAUSED vault`);
     }
-    // ACTIVE and CLOSED allow withdrawals (users can exit closed vaults)
+    // ACTIVE, MATURED, IMPAIRED, and CLOSED allow withdrawals/exits subject to policy & liquidity
   }
 }

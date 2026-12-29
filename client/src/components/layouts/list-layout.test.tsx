@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ListLayout, ColumnDefinition, ActionDefinition } from './list-layout';
+import { ListLayout, type ColumnDefinition, type ActionDefinition } from './list-layout';
 
 describe('ListLayout', () => {
   const mockColumns: ColumnDefinition[] = [

@@ -9,7 +9,7 @@ import { phoneCandidates } from '../utils/resolveUserRef';
 
 async function makeUser(extra: Record<string, unknown> = {}) {
   const id = uuidv4();
-  await db.insert(users).values({ id, username: `u-${id}`, password: 'x', ...extra } as any);
+  await db.insert(users).values({ id, username: `u-${id}`, password: 'x', phoneVerified: true, ...extra } as any);
   return id;
 }
 

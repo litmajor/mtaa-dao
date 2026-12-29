@@ -7,7 +7,7 @@
  * ╚═══════════════════════════════════════════════════════════════════════════╝
  */
 
-import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -22,6 +22,7 @@ import {
   Gift,
   MoreHorizontal,
   Plus,
+  ShieldCheck,
 } from 'lucide-react';
 import { getOkediDashboard } from '../../api/dashboardApi';
 import type { DAOInfo, ProposalInfo, TransactionInfo, EscrowInfo, DaoChatData, ChatMessage, OkediDashboardDataT } from '../../api/dashboardApi';
@@ -36,7 +37,10 @@ import { RoleProgressModal, type ActivityRecord } from '../governance/RoleProgre
 import { VoteProposalModal, type ProposalDetails } from '../governance/VoteProposalModal';
 import { ProposalResultsCard } from '../governance/ProposalResultsCard';
 import { useDaoContext } from '@/contexts/dao-context';
+import { useAuth } from '@/contexts/auth-context';
 import { authClient } from '../../utils/authClient';
+import { findOpenProposal } from '../../utils/proposalVoting';
+import { WorkspaceHeader } from '@/components/layouts/WorkspaceHeader';
 
 /* ============================================================================
  * FIXED: Added proper TypeScript interfaces to replace 'any' types
@@ -96,11 +100,10 @@ const TRANSACTION_COLORS = {
   escrow: { bg: 'bg-blue-600/20', text: 'text-blue-400' },
 };
 
-// Surface role definitions for DAO UI (institutional, restrained)
-// NOTE: Removed pervasive borders — use tonal separation, spacing, and elevation instead
-const PRIMARY_SURFACE = 'bg-slate-900 rounded-lg p-6 shadow-sm';
-const SECONDARY_SURFACE = 'bg-slate-900/70 rounded-xl p-4 md:p-6';
-const TERTIARY_SURFACE = 'bg-slate-800/60 rounded-md p-3 text-sm';
+// Surface role definitions for DAO UI (theme-aware, institutional, restrained)
+const PRIMARY_SURFACE = 'bg-card text-card-foreground border border-border rounded-lg p-6 shadow-sm';
+const SECONDARY_SURFACE = 'bg-card text-card-foreground border border-border rounded-xl p-4 md:p-6 shadow-sm';
+const TERTIARY_SURFACE = 'bg-muted/60 text-foreground rounded-md p-3 text-sm';
 
 // Tier aliases for clarity
 const TIER1_PRIMARY = PRIMARY_SURFACE; // strongest contrast
@@ -239,22 +242,22 @@ const Repeat = ({ className = '' }: { className?: string }) => (
 
 const SkeletonCard = () => (
   <div className={SECONDARY_SURFACE}>
-    <div className="h-6 bg-slate-700 rounded w-1/3 mb-4"></div>
+    <div className="h-6 bg-muted rounded w-1/3 mb-4"></div>
     <div className="space-y-3">
-      <div className="h-4 bg-slate-700 rounded w-full"></div>
-      <div className="h-4 bg-slate-700 rounded w-5/6"></div>
-      <div className="h-4 bg-slate-700 rounded w-4/6"></div>
+      <div className="h-4 bg-muted rounded w-full"></div>
+      <div className="h-4 bg-muted rounded w-5/6"></div>
+      <div className="h-4 bg-muted rounded w-4/6"></div>
     </div>
   </div>
 );
 
 const SkeletonDashboard = () => (
   <div className="space-y-6">
-      <div className="h-32 bg-slate-800 rounded-xl"></div>
-        <div className="h-48 bg-slate-800/80 rounded-xl"></div>
+    <div className="h-32 bg-muted rounded-xl"></div>
+    <div className="h-48 bg-muted/80 rounded-xl"></div>
     <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
       {[...Array(6)].map((_, i) => (
-        <div key={i} className="h-32 bg-slate-800 rounded-lg"></div>
+        <div key={i} className="h-32 bg-muted rounded-lg"></div>
       ))}
     </div>
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -291,10 +294,10 @@ class ErrorBoundary extends React.Component<{ children: ReactNode }, { hasError:
   render() {
     if (this.state.hasError) {
       return (
-        <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-6 text-center">
-          <Heart className="h-12 w-12 text-red-400 mx-auto mb-4" />
-          <h3 className="text-lg font-bold text-white mb-2">Something went wrong</h3>
-          <p className="text-slate-300 text-sm mb-4">
+        <div role="alert" className="bg-danger/10 border border-danger/30 rounded-lg p-6 text-center">
+          <Heart className="h-12 w-12 text-danger mx-auto mb-4" aria-hidden="true" />
+          <h3 className="text-lg font-bold text-foreground mb-2">Something went wrong</h3>
+          <p className="text-muted-foreground text-sm mb-4">
             We encountered an error loading this section. Please try refreshing.
           </p>
           <Button 
@@ -399,14 +402,38 @@ const titleCase = (value?: string) => {
   return value.charAt(0).toUpperCase() + value.slice(1);
 };
 
-const GlobalStateBar = React.memo(({ data, online, lastUpdated }: { data?: GlobalStateBarData; online?: boolean; lastUpdated?: Date }) => {
+const GlobalStateBar = React.memo(({ data, online, lastUpdated, selectedDao }: { data?: GlobalStateBarData; online?: boolean; lastUpdated?: Date; selectedDao?: { id: string; name: string } | null }) => {
+  const showCexOnHome = (() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('mtaa_show_cex_on_home') === 'true';
+    } catch {
+      return false;
+    }
+  })();
+  const shouldShowCexSummary =
+    Number(data?.connectedExchanges ?? 0) > 0 &&
+    (Number((data as any)?.cexBalanceUsd ?? 0) > 0 || Boolean((data as any)?.hasRecentCexActivity)) &&
+    showCexOnHome;
+  const hasSelectedDaoData = Boolean(selectedDao && data?.selectedDaoId === selectedDao.id);
   const navItems = [
-    { id: 'treasury', label: 'Treasury NAV', value: formatGlobalValue(data?.totalBalance) },
-    { id: 'proposals', label: 'Active Proposals', value: formatGlobalValue(data?.activeProposals?.length || 0) },
-    { id: 'members', label: 'Total Members', value: formatGlobalValue(data?.memberCount ?? data?.daoCount ?? 0) },
-    { id: 'exposure', label: 'Treasury Exposure', value: formatGlobalValue(data?.treasuryExposure ?? 0) },
+    { id: 'personal', label: 'Personal Balance', value: formatGlobalValue(data?.totalBalance) },
+    ...(selectedDao
+      ? [{
+          id: 'dao-treasury',
+          label: `${selectedDao.name} Treasury (cUSD)`,
+          value: hasSelectedDaoData
+            ? data?.treasuryExposure === undefined
+              ? 'Unavailable'
+              : formatGlobalValue(data.treasuryExposure)
+            : '—',
+        }]
+      : []),
+    { id: 'proposals', label: 'Active Proposals', value: selectedDao ? formatGlobalValue(hasSelectedDaoData ? data?.activeProposals?.length : undefined) : 'Select a DAO' },
+    { id: 'members', label: 'DAO Members', value: selectedDao ? formatGlobalValue(hasSelectedDaoData ? data?.memberCount : undefined) : 'Select a DAO' },
     { id: 'regime', label: 'Market Regime', value: titleCase(data?.marketRegime) },
-    { id: 'exchanges', label: 'Connected Exchanges', value: formatGlobalValue(data?.connectedExchanges ?? 0) },
+    ...(shouldShowCexSummary
+      ? [{ id: 'exchanges', label: 'Connected Exchanges', value: formatGlobalValue(data?.connectedExchanges ?? 0) }]
+      : []),
     { id: 'risk', label: 'Risk Level', value: titleCase(data?.riskLevel) },
     { id: 'pending', label: 'Pending Actions', value: formatGlobalValue(data?.pendingActionsCount ?? 0) },
   ];
@@ -447,7 +474,9 @@ const DOMAIN_LIST = ['Treasury','Governance','Members','Chat','Intelligence'];
 const QuickActions = React.memo(({ actions, onActionClick }: QuickActionsProps) => {
   return (
     <div className={SECONDARY_SURFACE}>
-      <h3 className="text-lg font-bold text-white mb-4">Quick Actions</h3>
+      <div className="mb-4 flex items-center justify-between gap-4">
+        <h3 className="text-lg font-bold text-foreground">Quick Actions</h3>
+      </div>
       
       <div className="lg:grid lg:grid-cols-6 flex overflow-x-auto lg:overflow-visible gap-3 pb-2 -mx-2 px-2 lg:mx-0 lg:px-0">
         {(actions || []).slice(0, 10).map((action: QuickAction) => {
@@ -464,12 +493,12 @@ const QuickActions = React.memo(({ actions, onActionClick }: QuickActionsProps) 
                 onClick={handleClick}
                 className="flex-shrink-0 w-28 lg:w-auto" 
               >
-                <div className="h-full bg-slate-700 hover:bg-slate-600 rounded-lg p-3 md:p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors hover:shadow-sm">
+                <div className="h-full bg-card border border-border hover:bg-muted rounded-lg p-3 md:p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors hover:shadow-sm">
                   <div className={`${action.color} p-2 md:p-3 rounded-lg text-white`}>
                     {action.icon}
                   </div>
-                  <span className="text-xs font-medium text-center text-white">{action.label}</span>
-                  <span className="text-xs text-slate-400 text-center hidden md:block">{action.description}</span>
+                  <span className="text-xs font-medium text-center text-foreground">{action.label}</span>
+                  <span className="text-xs text-muted-foreground text-center hidden md:block">{action.description}</span>
                 </div>
               </Link>
             );
@@ -479,27 +508,28 @@ const QuickActions = React.memo(({ actions, onActionClick }: QuickActionsProps) 
           return (
             <button
               key={action.id}
+              type="button"
               onClick={handleClick}
-              className="flex-shrink-0 w-28 lg:w-auto focus:outline-none" 
+              className="flex-shrink-0 w-28 lg:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
             >
-              <div className="h-full bg-slate-700 hover:bg-slate-600 rounded-lg p-3 md:p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-all transform hover:scale-105 active:scale-95 hover:shadow-sm">
+              <div className="h-full bg-card border border-border hover:bg-muted rounded-lg p-3 md:p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors hover:shadow-sm">
                 <div className={`${action.color} p-2 md:p-3 rounded-lg text-white`}>
                   {action.icon}
                 </div>
-                <span className="text-xs font-medium text-center text-white">{action.label}</span>
-                <span className="text-xs text-slate-400 text-center hidden md:block">{action.description}</span>
+                <span className="text-xs font-medium text-center text-foreground">{action.label}</span>
+                <span className="text-xs text-muted-foreground text-center hidden md:block">{action.description}</span>
               </div>
             </button>
           );
         })}
         
         <Link to="/settings" className="flex-shrink-0 w-28 lg:w-auto">
-          <div className="h-full bg-slate-700 hover:bg-slate-600 rounded-lg p-3 md:p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-all transform hover:scale-105 active:scale-95 hover:shadow-sm">
-            <div className="bg-slate-500 p-2 md:p-3 rounded-lg text-white">
+          <div className="h-full bg-card border border-border hover:bg-muted rounded-lg p-3 md:p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors hover:shadow-sm">
+            <div className="bg-slate-600 p-2 md:p-3 rounded-lg text-white">
               <MoreHorizontal className="h-5 w-5" />
             </div>
-            <span className="text-xs font-medium text-center text-white">More</span>
-            <span className="text-xs text-slate-400 text-center hidden md:block">All features</span>
+            <span className="text-xs font-medium text-center text-foreground">More</span>
+            <span className="text-xs text-muted-foreground text-center hidden md:block">All features</span>
           </div>
         </Link>
       </div>
@@ -533,48 +563,51 @@ const KycBanner = ({ data, onStartKyc }: KycBannerProps) => {
   const isVerified = String(kycStatus).toLowerCase() === 'verified' || String(kycStatus).toLowerCase() === 'complete';
 
   return (
-    <div className="bg-amber-900/10 border border-amber-700 rounded-xl p-4 md:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+    <div className="bg-card border border-border rounded-xl p-4 md:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-3">
-          <div className="bg-amber-600/20 p-2 rounded-full">
-            <Lock className="h-5 w-5 text-amber-400" />
+          <div className="bg-emerald-500/15 p-2 rounded-full">
+            <ShieldCheck className="h-5 w-5 text-emerald-500" aria-hidden="true" />
           </div>
           <div>
-            <h4 className="text-white font-semibold">{isVerified ? 'KYC Verified — higher limits unlocked' : 'Increase your transfer limits with KYC'}</h4>
-            <p className="text-slate-300 text-sm mt-1">
+            <h4 className="text-foreground font-semibold">
+              {isVerified ? 'Partner Fiat Verification Complete' : 'Chama Identity & Self-Custody'}
+            </h4>
+            <p className="text-muted-foreground text-sm mt-1">
               {isVerified
-                ? 'Thanks — your identity is verified. Your account has higher daily and monthly limits.'
-                : 'Complete a quick KYC to unlock higher send & withdraw limits, faster fiat on/off ramps, and improved trust across DAOs.'}
+                ? 'Your optional fiat-ramp partner verification is active alongside your self-custody wallet and Chama TrustScore.'
+                : 'Chama membership, voting, and self-custody transfers work without MtaaDAO KYC — backed by your verified phone, wallet, peer guarantors, and TrustScore.'}
             </p>
           </div>
         </div>
 
-        {!isVerified && (
-          <div className="mt-3 text-slate-300 text-sm">
-            <div className="flex items-center gap-4 flex-wrap">
-              <div>Current limits: <strong className="text-white">{limits.daily.toLocaleString()} / day</strong> • <strong className="text-white">{limits.monthly.toLocaleString()} / month</strong></div>
-              <div className="hidden md:block">After KYC: <strong className="text-white">{limits.verifiedDaily.toLocaleString()} / day</strong> • <strong className="text-white">{limits.verifiedMonthly.toLocaleString()} / month</strong></div>
-            </div>
-            <div className="mt-2 w-full bg-slate-800 rounded-full h-2 overflow-hidden" role="progressbar" aria-label="KYC verification progress" aria-valuenow={progressNumber} aria-valuemin={0} aria-valuemax={100} aria-valuetext={`${progressNumber}% complete`}>
-              <div className="bg-amber-500 h-2" style={{ width: `${progressNumber}%` }} />
-            </div>
-            <div className="mt-2 text-xs text-slate-400">{progress}% complete • KYC speeds up larger transfers and reduces hold times</div>
-          </div>
-        )}
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+          <span className="inline-flex items-center rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 text-emerald-400 font-medium">
+            Self-Custody Wallet: Active
+          </span>
+          <span className="inline-flex items-center rounded-full bg-primary/10 border border-primary/30 px-2.5 py-1 text-primary font-medium">
+            TrustScore: {data?.trustScore ?? 0}/100
+          </span>
+          {!isVerified && (
+            <span className="text-muted-foreground">
+              Optional partner KYC only applies to high-volume M-Pesa / fiat ramps.
+            </span>
+          )}
+        </div>
       </div>
 
       <div className="flex-shrink-0 flex items-center gap-2">
         {!isVerified ? (
           <>
-            <Button onClick={() => onStartKyc?.()} className="flex items-center gap-2" size="sm">
-              Complete KYC
+            <Button onClick={() => onStartKyc?.()} variant="outline" className="flex items-center gap-2" size="sm">
+              Optional Fiat KYC
             </Button>
-            <Link to="/kyc" onClick={undefined} className="text-slate-300 text-sm">
-              Learn more
+            <Link to="/kyc" className="text-muted-foreground hover:text-foreground text-sm underline-offset-4 hover:underline">
+              Details
             </Link>
           </>
         ) : (
-          <Badge className="bg-green-600/30 text-green-200">Verified</Badge>
+          <Badge className="bg-success/15 text-success border border-success/30">Verified</Badge>
         )}
       </div>
     </div>
@@ -839,15 +872,93 @@ export default function OkediDashboard() {
   const [selectedUserForRole, setSelectedUserForRole] = useState<string | null>(null);
   const [showRoleProgressModal, setShowRoleProgressModal] = useState(false);
   const [selectedDAOForRole, setSelectedDAOForRole] = useState<string | null>(null);
+  const { identityTransition } = useAuth();
+  const { userId: authUserId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveAuthUserId = isTransitionSettled ? authUserId : null;
+  const latestScopeRef = useRef({
+    userId: effectiveAuthUserId,
+    identityGeneration,
+    isTransitionSettled,
+    daoId: null as string | null,
+  });
+  const actionControllersRef = useRef<Set<AbortController>>(new Set());
+
   const userId = data?.currentUser?.id || '';
   const [showVoteProposalModal, setShowVoteProposalModal] = useState(false);
   const [selectedProposal, setSelectedProposal] = useState<ProposalDetails | null>(null);
-  const { selectedDaoId, isLoading: daoContextLoading } = useDaoContext();
+  const { selectedDaoId, selectedDao, membershipState, selectionState } = useDaoContext();
+  const daoContextLoading = membershipState.status === 'loading' || selectionState.status === 'loading';
   
   // Governance State
   const [showCreateProposalModal, setShowCreateProposalModal] = useState(false);
   const [selectedDAOForProposal, setSelectedDAOForProposal] = useState<string | null>(null);
-  const activeDaoId = selectedDaoId || data?.selectedDaoId || (data?.myDAOs || [])[0]?.id || null;
+  const activeDaoId = selectionState.status === 'authorized' ? selectedDaoId : null;
+  const communityContextLabel =
+    membershipState.status === 'loading' || selectionState.status === 'loading'
+      ? 'Loading community context'
+      : membershipState.status === 'error'
+        ? 'Community memberships unavailable'
+        : selectionState.status === 'invalid'
+          ? 'Selected community unavailable'
+          : selectedDao
+            ? `Selected DAO: ${selectedDao.name}`
+            : membershipState.daos.length === 0
+              ? 'No communities yet'
+              : 'No DAO selected';
+  const workspaceHeader = (
+    <WorkspaceHeader
+      environment="okedi"
+      title="Okedi Community Finance"
+      description="Community finance and governance, scoped to an explicitly selected DAO. Personal wallet funds remain separate."
+      context={
+        <span className="text-xs font-medium text-muted-foreground" aria-live="polite">
+          {communityContextLabel}
+        </span>
+      }
+    />
+  );
+
+  latestScopeRef.current = {
+    userId: effectiveAuthUserId,
+    identityGeneration,
+    isTransitionSettled,
+    daoId: selectedDaoId,
+  };
+
+  const isScopeCurrent = useCallback(
+    (
+      capturedUserId: string | null,
+      capturedGeneration: number,
+      capturedDaoId: string | null,
+      signal?: AbortSignal,
+    ) => {
+      const latest = latestScopeRef.current;
+      return (
+        !signal?.aborted &&
+        latest.isTransitionSettled &&
+        Boolean(latest.userId) &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration &&
+        latest.daoId === capturedDaoId
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    actionControllersRef.current.forEach((controller) => controller.abort());
+    actionControllersRef.current.clear();
+    setData(null);
+    setRecentPayments([]);
+    setError(null);
+    setShowFirstRun(false);
+    setShowOnboardingChecklist(false);
+
+    return () => {
+      actionControllersRef.current.forEach((controller) => controller.abort());
+      actionControllersRef.current.clear();
+    };
+  }, [effectiveAuthUserId, identityGeneration, selectedDaoId]);
   
   // ============================================================================
   // DATA FETCHING
@@ -857,12 +968,40 @@ export default function OkediDashboard() {
   // IMPACT: Real-time dashboard reflecting actual user data
   
   useEffect(() => {
+    if (!isTransitionSettled || !effectiveAuthUserId) {
+      setLoading(!isTransitionSettled);
+      return;
+    }
+
     if (daoContextLoading) {
       setLoading(true);
       return;
     }
 
+    if (membershipState.status === 'error') {
+      setLoading(false);
+      setShowFirstRun(false);
+      setError(membershipState.error);
+      return;
+    }
+
     let isMounted = true;
+    const controller = new AbortController();
+    const capturedUserId = effectiveAuthUserId;
+    const capturedGeneration = identityGeneration;
+    const capturedDaoId = activeDaoId;
+
+    const isStillCurrent = () => {
+      const latest = latestScopeRef.current;
+      return (
+        isMounted &&
+        !controller.signal.aborted &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration &&
+        latest.daoId === capturedDaoId
+      );
+    };
     
     const loadData = async () => {
       try {
@@ -870,16 +1009,27 @@ export default function OkediDashboard() {
         setError(null);
         
         // Fetch dashboard data from backend
-        const dashboardData = await getOkediDashboard();
+        const dashboardData = await getOkediDashboard({
+          daoId: capturedDaoId,
+          signal: controller.signal,
+        });
         
-        if (isMounted) {
+        if (isStillCurrent()) {
           setData(dashboardData);
-          // show first-run modal if user has no DAOs
-          if ((dashboardData?.myDAOs || []).length === 0) {
+          // Show first-run onboarding ONLY when membership loading succeeded with zero eligible memberships
+          if (
+            membershipState.status === 'ready' &&
+            membershipState.daos.length === 0 &&
+            (dashboardData?.myDAOs || []).length === 0
+          ) {
             setShowFirstRun(true);
+          } else {
+            setShowFirstRun(false);
           }
-          // if there is a DAO and onboarding not complete, show checklist
-          const dashboardDao = (dashboardData?.myDAOs || []).find((dao) => dao.id === (selectedDaoId || dashboardData?.selectedDaoId)) || (dashboardData?.myDAOs || [])[0];
+          // if there is a selected DAO and onboarding not complete, show checklist
+          const dashboardDao = capturedDaoId
+            ? (dashboardData?.myDAOs || []).find((dao) => dao.id === capturedDaoId)
+            : undefined;
           if (dashboardDao) {
             const onboard = dashboardDao.onboarding || dashboardDao.onboardingState || null;
             // treat null as not complete
@@ -893,8 +1043,15 @@ export default function OkediDashboard() {
           setLoading(false);
         }
       } catch (err) {
+        if (
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError') ||
+          !isStillCurrent()
+        ) {
+          return;
+        }
         console.error('Error loading dashboard data:', err);
-        if (isMounted) {
+        if (isStillCurrent()) {
           // FIXED: Better error handling with proper type checking
           const errorMessage = (err instanceof Error) ? err.message : 'Failed to load dashboard data. Please refresh and try again.';
           setError(errorMessage);
@@ -903,23 +1060,44 @@ export default function OkediDashboard() {
       }
     };
     
-    loadData();
+    void loadData();
     
     return () => {
       isMounted = false;
+      controller.abort();
     };
-  }, [daoContextLoading, selectedDaoId]);
+  }, [activeDaoId, daoContextLoading, effectiveAuthUserId, identityGeneration, isTransitionSettled, membershipState]);
 
   // Fetch recent payments for the selected DAO to show a quick list
   useEffect(() => {
-    if (!activeDaoId) return;
+    setRecentPayments([]);
+    if (!isTransitionSettled || !effectiveAuthUserId || !activeDaoId) return;
     let mounted = true;
+    const controller = new AbortController();
+    const capturedUserId = effectiveAuthUserId;
+    const capturedGeneration = identityGeneration;
+    const capturedDaoId = activeDaoId;
+
+    const isStillCurrent = () => {
+      const latest = latestScopeRef.current;
+      return (
+        mounted &&
+        !controller.signal.aborted &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration
+      );
+    };
+
     (async () => {
       try {
-        const res = await authClient.fetch(`/api/v1/daos/${activeDaoId}/treasury/contributions?limit=10`);
+        const res = await authClient.fetch(`/api/v1/daos/${capturedDaoId}/treasury/contributions?limit=10`, {
+          signal: controller.signal,
+        });
+        if (!isStillCurrent()) return;
         if (res.ok) {
           const j = await res.json();
-          if (mounted) {
+          if (isStillCurrent()) {
             setRecentPayments((j.contributions || []).map((contribution: any) => ({
               ...contribution,
               amount: Number(contribution.amount || 0),
@@ -928,8 +1106,10 @@ export default function OkediDashboard() {
           return;
         }
 
-        const ledgerRes = await authClient.fetch(`/api/v1/daos/${activeDaoId}/contributions/ledger?limit=10`);
-        if (!ledgerRes.ok) return;
+        const ledgerRes = await authClient.fetch(`/api/v1/daos/${capturedDaoId}/contributions/ledger?limit=10`, {
+          signal: controller.signal,
+        });
+        if (!ledgerRes.ok || !isStillCurrent()) return;
         const ledgerJson = await ledgerRes.json();
         const ledgerPayments = (ledgerJson.ledger || []).map((entry: any) => ({
           id: entry.id,
@@ -937,22 +1117,29 @@ export default function OkediDashboard() {
           amount: Number(entry.amount || 0),
           currency: entry.currency || 'KES',
           status: entry.transactionHash ? 'confirmed' : 'recorded',
-          daoId: activeDaoId,
+          daoId: capturedDaoId,
           source: 'contribution-ledger',
         }));
-        if (mounted) setRecentPayments(ledgerPayments);
+        if (isStillCurrent()) setRecentPayments(ledgerPayments);
       } catch (err) {
-        // ignore
+        // ignore abort and transient payment fetch errors
       }
     })();
-    return () => { mounted = false; };
-  }, [activeDaoId]);
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [activeDaoId, effectiveAuthUserId, identityGeneration, isTransitionSettled]);
 
   // Minimal first-run component: collects chama name then routes into simplified flow
   const FirstRun = ({ userName }: { userName?: string }) => {
     return (
-      <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-slate-800 rounded-xl p-6 text-center">
+      <div data-environment="okedi" className="min-h-screen bg-background p-4 text-foreground">
+        <div className="mx-auto max-w-7xl space-y-6">
+          {workspaceHeader}
+        </div>
+        <div className="flex min-h-[65vh] items-center justify-center">
+        <div className="max-w-md w-full bg-slate-800 rounded-xl p-6 text-center text-white">
           <h2 className="text-2xl font-bold mb-4">Welcome{userName ? `, ${userName}` : ''}.</h2>
           <p className="text-slate-300 mb-4">Let's set up your chama — it takes less than a minute.</p>
           <label className="text-sm text-slate-400 mb-2 block text-left">What's your chama called?</label>
@@ -963,7 +1150,7 @@ export default function OkediDashboard() {
             placeholder="e.g., Umoja Savings Group"
             aria-label="Chama name"
           />
-          <div className="flex gap-2 justify-center">
+          <div className="flex flex-wrap gap-2 justify-center">
             <Button
               onClick={async () => {
                 if (!chamaName.trim()) { setToast({ message: 'Please enter a name', type: 'error' }); return; }
@@ -991,7 +1178,14 @@ export default function OkediDashboard() {
             >
               Continue →
             </Button>
+            <Link to="/daos#available">
+              <Button variant="outline">Discover communities</Button>
+            </Link>
+            <Button variant="ghost" onClick={() => setShowFirstRun(false)}>
+              View Okedi overview
+            </Button>
           </div>
+        </div>
         </div>
       </div>
     );
@@ -999,13 +1193,37 @@ export default function OkediDashboard() {
 
   // Poller: periodically refresh dashboard data and update live timestamps/statuses
   useEffect(() => {
+    if (!isTransitionSettled || !effectiveAuthUserId) return;
+
     let mounted = true;
+    let pollController: AbortController | null = null;
     const intervalMs = 30000; // 30s
+    const capturedUserId = effectiveAuthUserId;
+    const capturedGeneration = identityGeneration;
+    const capturedDaoId = selectedDaoId;
+
+    const isStillCurrent = (signal: AbortSignal) => {
+      const latest = latestScopeRef.current;
+      return (
+        mounted &&
+        !signal.aborted &&
+        latest.isTransitionSettled &&
+        latest.userId === capturedUserId &&
+        latest.identityGeneration === capturedGeneration &&
+        latest.daoId === capturedDaoId
+      );
+    };
 
     const poll = async () => {
+      pollController?.abort();
+      const controller = new AbortController();
+      pollController = controller;
       try {
-        const refreshed = await getOkediDashboard();
-        if (!mounted) return;
+        const refreshed = await getOkediDashboard({
+          daoId: capturedDaoId,
+          signal: controller.signal,
+        });
+        if (!isStillCurrent(controller.signal)) return;
         setData((prev) => ({ ...(prev || {}), ...(refreshed || {}) }));
         setLastUpdated(new Date());
         const strategyStatusPayload = refreshed?.strategyStatuses;
@@ -1018,13 +1236,19 @@ export default function OkediDashboard() {
         );
         setTreasuryChanges(refreshed?.treasuryChanges || []);
       } catch (err) {
+        if (
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return;
+        }
         console.warn('Dashboard poll failed:', err);
       }
     };
 
     const tick = () => {
       setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
-      poll();
+      void poll();
     };
 
     const id = setInterval(tick, intervalMs);
@@ -1039,11 +1263,12 @@ export default function OkediDashboard() {
 
     return () => {
       mounted = false;
+      pollController?.abort();
       clearInterval(id);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, []);
+  }, [effectiveAuthUserId, identityGeneration, isTransitionSettled, selectedDaoId]);
   
   // ============================================================================
   // MEMOIZED VALUES
@@ -1087,56 +1312,64 @@ export default function OkediDashboard() {
   }, [data?.referralStats?.referralLink, showToast]);
   
   const handleVote = useCallback((daoId: string) => {
-    const dao = data?.myDAOs?.find((d) => d.id === daoId);
-    const proposalFromDao = dao?.proposals?.[0] || dao?.recentProposals?.[0];
-    const proposal: ProposalDetails = proposalFromDao ? {
+    if (!data || activeDaoId !== daoId || data.selectedDaoId !== daoId) {
+      showToast('Select this DAO before voting.', 'error');
+      return;
+    }
+
+    const proposalFromDao = findOpenProposal(data.activeProposals, daoId);
+
+    if (!proposalFromDao) {
+      showToast('There is no active proposal accepting votes in the selected DAO.');
+      return;
+    }
+
+    const createdAtValue = proposalFromDao.createdAt;
+    const votingEndsAtValue = proposalFromDao.votingEndsAt;
+    const createdAt = createdAtValue == null
+      ? Number.NaN
+      : createdAtValue instanceof Date
+        ? createdAtValue.getTime()
+        : Date.parse(createdAtValue);
+    const votingEndsAt = votingEndsAtValue == null
+      ? Number.NaN
+      : votingEndsAtValue instanceof Date
+        ? votingEndsAtValue.getTime()
+        : Date.parse(votingEndsAtValue);
+    const currentVotes = proposalFromDao.currentVotesBreakdown;
+    if (!Number.isFinite(createdAt) || !Number.isFinite(votingEndsAt) || !currentVotes) {
+      showToast('Proposal voting details are unavailable. Refresh and try again.', 'error');
+      return;
+    }
+
+    const dao = data.myDAOs.find((item) => item.id === daoId);
+    const proposal: ProposalDetails = {
       id: proposalFromDao.id,
       title: proposalFromDao.title,
-      description: proposalFromDao.description || 'No proposal details available.',
+      description: proposalFromDao.description || 'Description unavailable.',
       type: proposalFromDao.type || 'general',
-      status: proposalFromDao.status === 'passed' ? 'passed' : proposalFromDao.status === 'failed' ? 'failed' : proposalFromDao.status === 'executed' ? 'executed' : 'voting',
-      daoId: proposalFromDao.daoId || daoId,
-      daoName: proposalFromDao.daoName || dao?.name || 'DAO',
-      createdBy: proposalFromDao.createdBy || dao?.createdBy || data?.currentUser?.id || '',
-      createdByName: proposalFromDao.createdByName || dao?.createdByName || data?.currentUser?.name || '',
-      createdAt: proposalFromDao.createdAt ? new Date(proposalFromDao.createdAt) : new Date(),
-      updatedAt: proposalFromDao.updatedAt ? new Date(proposalFromDao.updatedAt) : undefined,
-      votingEndsAt: proposalFromDao.votingEndsAt ? new Date(proposalFromDao.votingEndsAt) : new Date(Date.now() + 1000 * 60 * 60 * 24 * 3),
-      currentVotes: proposalFromDao.currentVotesBreakdown || { for: 0, against: 0, abstain: 0 },
-      votesRequired: proposalFromDao.votesRequired || 1,
-      userVotingPower: proposalFromDao.userVotingPower || data?.currentUser?.votingPower || 1,
-    } : {
-      id: `proposal-${Date.now()}`,
-      title: 'Community Proposal (placeholder)',
-      description: 'No proposal details available. This is a placeholder to allow voting in the dashboard.',
-      type: 'general',
       status: 'voting',
       daoId,
-      daoName: dao?.name || 'DAO',
-      createdBy: dao?.createdBy || data?.currentUser?.id || '',
-      createdByName: dao?.createdByName || data?.currentUser?.name || '',
-      createdAt: new Date(),
-      votingEndsAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3),
-      currentVotes: { for: 0, against: 0, abstain: 0 },
-      votesRequired: 1,
-      userVotingPower: data?.currentUser?.votingPower || 1,
+      daoName: proposalFromDao.daoName || dao?.name || 'DAO name unavailable',
+      createdBy: proposalFromDao.createdBy || '',
+      createdByName: proposalFromDao.createdByName || 'Name unavailable',
+      createdAt: new Date(createdAt),
+      updatedAt: proposalFromDao.updatedAt
+        ? proposalFromDao.updatedAt instanceof Date
+          ? proposalFromDao.updatedAt
+          : new Date(proposalFromDao.updatedAt)
+        : undefined,
+      votingEndsAt: new Date(votingEndsAt),
+      currentVotes,
+      votesRequired: proposalFromDao.votesRequired ?? 0,
+      userVotingPower: 1,
     };
 
     setSelectedProposal(proposal);
     setShowVoteProposalModal(true);
-  }, [data]);
+  }, [activeDaoId, data, showToast]);
   
   const handleSend = useCallback((daoId: string) => {
-    const kycStatus = data?.kycStatus || 'not-started';
-    const isKycVerified = kycStatus === 'verified';
-    
-    if (!isKycVerified) {
-      setKycRequired(true);
-      setShowKycModal(true);
-      showToast('Complete KYC to send and withdraw funds', 'warning');
-      return;
-    }
-    
     const analytics = (window as any)?.analytics;
     analytics?.track?.('Send Modal Opened', {
       daoId,
@@ -1144,22 +1377,71 @@ export default function OkediDashboard() {
       timestamp: new Date().toISOString(),
     });
     
-    console.log('Sending to DAO:', daoId);
     setShowSendModal(true);
-  }, [data?.kycStatus, showToast]);
+  }, []);
   
   const handleManage = useCallback((daoId: string) => {
-    console.log('Managing DAO:', daoId);
-    window.location.href = `/dao/${daoId}/manage`;
+    window.location.href = `/dao/${daoId}/settings`;
   }, []);
 
-  const quickActions = useMemo(() => [
-    { id: 'record-payment', label: 'Record Payment', icon: <Plus className="h-5 w-5" />, onClick: () => { trackQuickActionClick('record-payment', 'Record Payment'); activeDaoId ? setShowRecordPaymentModal(true) : showToast('Select a DAO before recording payment', 'warning'); }, color: 'bg-emerald-600', description: 'Record M-Pesa or cash' },
-    { id: 'invite-member', label: 'Invite Member', icon: <Users className="h-5 w-5" />, onClick: () => { trackQuickActionClick('invite-member', 'Invite Member'); if (activeDaoId) window.location.href = `/dao/${activeDaoId}/members`; }, color: 'bg-purple-600', description: 'Add to chama' },
-    { id: 'vote', label: 'Vote', icon: <CheckCircle className="h-5 w-5" />, onClick: () => { trackQuickActionClick('vote', 'Vote'); if (activeDaoId) handleVote(activeDaoId); }, color: 'bg-amber-600', description: 'Vote now' },
-    { id: 'create-proposal', label: 'Create Proposal', icon: <MoreHorizontal className="h-5 w-5" />, onClick: () => { trackQuickActionClick('create-proposal', 'Create Proposal'); if (activeDaoId) { setSelectedDAOForProposal(activeDaoId); setShowCreateProposalModal(true); } }, color: 'bg-blue-600', description: 'Start decision' },
-    { id: 'send-receive', label: 'Send / Receive', icon: <Send className="h-5 w-5" />, onClick: () => { trackQuickActionClick('send-receive', 'Send / Receive'); if (activeDaoId) handleSend(activeDaoId); }, color: 'bg-green-600', description: 'Move funds' },
-  ], [activeDaoId, trackQuickActionClick, handleSend, handleVote, showToast]);
+  const selectedDaoRole = selectedDao?.role;
+  const canInviteMembers =
+    selectedDaoRole === 'admin' || selectedDaoRole === 'elder';
+  const canCreateProposals =
+    canInviteMembers || selectedDaoRole === 'proposer';
+
+  const quickActions = useMemo(() => {
+    if (!activeDaoId) {
+      return [
+        {
+          id: 'discover-communities',
+          label: 'Discover Communities',
+          icon: <Users className="h-5 w-5" />,
+          href: '/daos#available',
+          color: 'bg-purple-600',
+          description: 'Browse & join DAOs',
+        },
+        {
+          id: 'create-dao',
+          label: 'Create Chama / DAO',
+          icon: <Plus className="h-5 w-5" />,
+          href: '/create-dao',
+          color: 'bg-emerald-600',
+          description: 'Start a group',
+        },
+      ];
+    }
+
+    const actions = [
+      { id: 'record-payment', label: 'Record Payment', icon: <Plus className="h-5 w-5" />, onClick: () => { trackQuickActionClick('record-payment', 'Record Payment'); setShowRecordPaymentModal(true); }, color: 'bg-emerald-600', description: 'Record M-Pesa or cash' },
+      { id: 'vote', label: 'Vote', icon: <CheckCircle className="h-5 w-5" />, onClick: () => { trackQuickActionClick('vote', 'Vote'); handleVote(activeDaoId); }, color: 'bg-amber-600', description: 'Vote now' },
+      { id: 'send-receive', label: 'Send / Receive', icon: <Send className="h-5 w-5" />, onClick: () => { trackQuickActionClick('send-receive', 'Send / Receive'); handleSend(activeDaoId); }, color: 'bg-green-600', description: 'Move funds' },
+    ];
+
+    if (canInviteMembers) {
+      actions.splice(1, 0, {
+        id: 'invite-member',
+        label: 'Invite Member',
+        icon: <Users className="h-5 w-5" />,
+        onClick: () => { trackQuickActionClick('invite-member', 'Invite Member'); window.location.href = `/dao/${activeDaoId}/members`; },
+        color: 'bg-purple-600',
+        description: 'Add to chama',
+      });
+    }
+
+    if (canCreateProposals) {
+      actions.push({
+        id: 'create-proposal',
+        label: 'Create Proposal',
+        icon: <MoreHorizontal className="h-5 w-5" />,
+        onClick: () => { trackQuickActionClick('create-proposal', 'Create Proposal'); setSelectedDAOForProposal(activeDaoId); setShowCreateProposalModal(true); },
+        color: 'bg-blue-600',
+        description: 'Start decision',
+      });
+    }
+
+    return actions;
+  }, [activeDaoId, canCreateProposals, canInviteMembers, trackQuickActionClick, handleSend, handleVote]);
   
   const handleActionClick = useCallback((actionId: string) => {
     console.log('Quick action clicked:', actionId);
@@ -1285,8 +1567,14 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
       <div className={TERTIARY_SURFACE}>
         <div className="flex items-start justify-between mb-2">
           <div>
-            <h4 className="text-sm font-semibold text-white mb-1">Treasury Workspace</h4>
-            <p className="text-slate-300 text-sm">Allocations, positions, liquidity, risk.</p>
+            <h4 className="text-sm font-semibold text-white mb-1">
+              {selectedDao ? `${selectedDao.name} Treasury Workspace` : 'Personal & Community Treasury Workspace'}
+            </h4>
+            <p className="text-slate-300 text-sm">
+              {selectedDao
+                ? 'Selected community treasury context (kept separate from personal balances).'
+                : 'Personal allocations and liquidity (select a DAO to inspect community treasury).'}
+            </p>
           </div>
           <div className="text-right">
             <ConnectivityIndicator online={isOnline} />
@@ -1381,8 +1669,10 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
   
   if (error) {
     return (
-      <div className="min-h-screen bg-slate-900 text-white p-4 md:p-6 flex items-center justify-center">
-        <div className="max-w-md w-full bg-red-900/20 border border-red-500/50 rounded-lg p-6 text-center">
+      <div data-environment="okedi" className="min-h-screen bg-background p-4 text-foreground md:p-6">
+        <div className="mx-auto max-w-7xl space-y-6">
+          {workspaceHeader}
+        <div className="mx-auto max-w-md bg-red-900/20 border border-red-500/50 rounded-lg p-6 text-center text-white">
           <AlertTriangle className="h-12 w-12 text-red-400 mx-auto mb-4" />
           <h3 className="text-lg font-bold text-white mb-2">Failed to Load Dashboard</h3>
           <p className="text-slate-300 text-sm mb-4">{error}</p>
@@ -1390,6 +1680,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
             <svg className="h-4 w-4 mr-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2-8.83"></path></svg>
             Retry
           </Button>
+        </div>
         </div>
       </div>
     );
@@ -1401,12 +1692,18 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
   
   if (loading || !data) {
     return (
-      <div className="min-h-screen bg-slate-900 text-white p-4 md:p-6">
-        <div className="max-w-7xl mx-auto">
+      <div data-environment="okedi" className="min-h-screen bg-background p-4 text-foreground md:p-6">
+        <div className="mx-auto max-w-7xl space-y-6">
+          {workspaceHeader}
           <SkeletonDashboard />
         </div>
       </div>
     );
+  }
+
+  if (showFirstRun) {
+    const firstRunUserName = typeof data?.user === 'object' ? data.user?.name : undefined;
+    return <FirstRun userName={firstRunUserName} />;
   }
 
     // ============================================================================
@@ -1416,6 +1713,12 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
       const daoId = activeDaoId;
 
       const markStep = async (step: string) => {
+        const capturedUserId = effectiveAuthUserId;
+        const capturedGeneration = identityGeneration;
+        const capturedDaoId = selectedDaoId;
+        const controller = new AbortController();
+        actionControllersRef.current.add(controller);
+
         try {
           setLoading(true);
           // Use central onboarding service: map our logical step to onboarding step IDs
@@ -1431,25 +1734,59 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
           const res = await fetch(`/api/onboarding/complete/${encodeURIComponent(stepId)}`, {
             method: 'POST',
             credentials: 'include',
+            signal: controller.signal,
           });
+          if (!isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+            return;
+          }
 
           if (res.ok) {
             // detect completed steps and refresh progress
-            await fetch('/api/onboarding/detect', { method: 'POST', credentials: 'include' });
-            const refreshed = await getOkediDashboard();
+            await fetch('/api/onboarding/detect', {
+              method: 'POST',
+              credentials: 'include',
+              signal: controller.signal,
+            });
+            if (!isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+              return;
+            }
+            const refreshed = await getOkediDashboard({
+              daoId: capturedDaoId,
+              signal: controller.signal,
+            });
+            if (!isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+              return;
+            }
             setData(refreshed);
-            const fd = (refreshed?.myDAOs || [])[0];
+            const fd = capturedDaoId
+              ? (refreshed?.myDAOs || []).find((dao) => dao.id === capturedDaoId)
+              : undefined;
             const onboard = fd?.onboarding || fd?.onboardingState || null;
             setOnboardingState(onboard || { created: true, inviteSent: false, firstContribution: false, firstVote: false, walletConfigured: false });
             if (onboard && onboard.complete) setShowOnboardingChecklist(false);
           } else {
             const p = await res.json();
+            if (!isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+              return;
+            }
             setToast({ message: p?.error?.message || 'Failed to mark step', type: 'error' });
           }
         } catch (err) {
+          if (
+            (err instanceof DOMException && err.name === 'AbortError') ||
+            (err instanceof Error && err.name === 'AbortError') ||
+            !isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)
+          ) {
+            return;
+          }
           console.error(err);
           setToast({ message: 'Network error', type: 'error' });
-        } finally { setLoading(false); }
+        } finally {
+          actionControllersRef.current.delete(controller);
+          if (isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+            setLoading(false);
+          }
+        }
       };
 
       const stepDone = (k: keyof OnboardingState) => Boolean(onboardingState?.[k]);
@@ -1536,8 +1873,9 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
   
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-slate-900 text-white p-4 md:p-6">
+      <div data-environment="okedi" className="min-h-screen bg-background p-4 text-foreground md:p-6">
         <div className="max-w-7xl mx-auto space-y-6">
+          {workspaceHeader}
           
           {/* TOP HEADER */}
           <div className={SECONDARY_SURFACE + " px-4 md:px-6 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4"}>
@@ -1569,10 +1907,91 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
             </div>
           </div>
           
+          {/* DAO SELECTION STATUS BANNER */}
+          {selectionState.status === 'invalid' && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200 flex flex-wrap items-center justify-between gap-2">
+              <span>Selected community is unavailable or membership was revoked. Choose an active DAO to view community-scoped data.</span>
+              <Link to="/daos">
+                <Button variant="outline" size="sm">Browse Communities</Button>
+              </Link>
+            </div>
+          )}
+          {membershipState.status === 'ready' && membershipState.daos.length > 0 && selectionState.status === 'none' && (
+            <div className="rounded-lg border border-slate-700 bg-slate-800/70 px-4 py-3 text-sm text-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <span>No community selected — personal Okedi wallet balances are shown below. Select a DAO to unlock community actions.</span>
+              <Link to="/daos">
+                <Button variant="outline" size="sm">Select Community</Button>
+              </Link>
+            </div>
+          )}
+
           {/* GLOBAL DAO STATE BAR (persistent heartbeat) */}
           <div className="mt-4">
-            <GlobalStateBar data={data} online={isOnline} lastUpdated={lastUpdated} />
+            <GlobalStateBar data={data} online={isOnline} lastUpdated={lastUpdated} selectedDao={selectedDao} />
           </div>
+
+          {/* COMPACT INVITE & EARN STRIP (universal Mtaa Home growth loop) */}
+          {data?.referralStats?.referralLink && (
+            <div className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-semibold text-foreground">Invite friends &rarr; earn MTAA</span>
+                <Link
+                  to="/referrals"
+                  className="inline-flex items-center rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  {Number((data.referralStats as any).claimableMtaa || 0) > 0
+                    ? `${Number((data.referralStats as any).claimableMtaa).toFixed(0)} claimable · ${Number((data.referralStats as any).pendingMtaa || 0).toFixed(0)} pending MTAA`
+                    : `${Number((data.referralStats as any).pendingMtaa || 0) > 0 ? `${Number((data.referralStats as any).pendingMtaa).toFixed(0)} pending` : '0 claimable'} MTAA`}
+                </Link>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" onClick={copyReferralLink} className="min-h-9 text-xs">
+                  {copiedLink ? '✓ Copied' : 'Copy link'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="default"
+                  className="min-h-9 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
+                  onClick={() => {
+                    const msg = encodeURIComponent(`Join my chama on Mtaa DAO and earn MTAA: ${data.referralStats.referralLink}`);
+                    window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener,noreferrer');
+                  }}
+                >
+                  WhatsApp share
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* 3-CONDITION CEX LIQUIDITY GATE (only when connected + active/non-zero + opted-in) */}
+          {(() => {
+            let showCexPref = false;
+            try {
+              showCexPref = typeof window !== 'undefined' && window.localStorage.getItem('mtaa_show_cex_on_home') === 'true';
+            } catch {
+              showCexPref = false;
+            }
+            const showCexCard =
+              Number(data?.connectedExchanges ?? 0) > 0 &&
+              (Number((data as any)?.cexBalanceUsd ?? 0) > 0 || Boolean((data as any)?.hasRecentCexActivity)) &&
+              showCexPref;
+            if (!showCexCard) return null;
+            return (
+              <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-sm">
+                  <span className="font-semibold text-amber-200">Temporary CEX Liquidity</span>
+                  <span className="ml-2 text-xs text-muted-foreground">
+                    {data?.connectedExchanges} exchange connected &mdash; move funds to your self-custody wallet or chama treasury.
+                  </span>
+                </div>
+                <Link to="/trading">
+                  <Button size="sm" variant="outline" className="min-h-9 text-xs border-amber-400/50 text-amber-200 hover:bg-amber-500/10">
+                    Sweep to Self-Custody / Chama Treasury
+                  </Button>
+                </Link>
+              </div>
+            );
+          })()}
 
           {/* DOMAIN NAV */}
           <div className="mt-3 flex gap-2 items-center flex-wrap">
@@ -1635,18 +2054,18 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
               </div>
               <div className={SECONDARY_SURFACE}>
                 <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Users className="h-5 w-5 text-purple-400" />
+                  <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
+                    <Users className="h-5 w-5 text-purple-500" aria-hidden="true" />
                     📌 My DAOs
                   </h3>
                   <div className="flex gap-2">
                     <Link to="/daos#available">
-                      <Button size="sm" variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs">
+                      <Button size="sm" variant="ghost" className="text-primary text-xs">
                         🔍 Discover
                       </Button>
                     </Link>
                     <Link to="/create-dao">
-                      <Button size="sm" variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs">
+                      <Button size="sm" variant="ghost" className="text-primary text-xs">
                         ➕ Create
                       </Button>
                     </Link>
@@ -1699,47 +2118,108 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
             
             {/* GOVERNANCE STATS */}
             <div className={SECONDARY_SURFACE}>
-              <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
+              <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
                 📊 Governance Stats
               </h3>
               <div className="space-y-3">
+                  {activeDaoId && (
+                    <>
+                      <Link
+                        to={`/dao/${activeDaoId}/contributions`}
+                        className="flex min-h-11 items-center justify-between rounded-lg border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
+                      >
+                        <span>Community contributions &amp; payment history</span>
+                        <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                      </Link>
+                      <Link
+                        to={`/dao/${activeDaoId}/my-contributions`}
+                        className="flex min-h-11 items-center justify-between rounded-lg border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
+                      >
+                        <span>My contribution history</span>
+                        <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                      </Link>
+                    </>
+                  )}
                   {/* Recent payments (quick view) */}
                   {recentPayments && recentPayments.length > 0 && (
-                    <div className="bg-slate-800 rounded p-3">
-                      <h4 className="text-sm font-semibold text-white mb-2">Recent Payments</h4>
+                    <div className="bg-muted/60 border border-border rounded-lg p-3">
+                      <div className="mb-2 flex items-center justify-between gap-3">
+                        <h4 className="text-sm font-semibold text-foreground">Recent Payments</h4>
+                        {activeDaoId && (
+                          <Link
+                            to={`/dao/${activeDaoId}/contributions`}
+                            className="text-xs font-medium text-primary hover:underline"
+                          >
+                            Open contributions
+                          </Link>
+                        )}
+                      </div>
                       <div className="space-y-2">
                         {recentPayments.slice(0,5).map(p => (
-                          <div key={p.id} className="flex items-center justify-between bg-slate-700 rounded p-2 text-xs">
+                          <div key={p.id} className="flex items-center justify-between bg-background border border-border rounded p-2 text-xs">
                             <div>
-                              <div className="text-white font-medium">{p.contributorId}</div>
-                              <div className="text-slate-400">{p.amount} {p.currency} • {p.status}</div>
+                              <div className="text-foreground font-medium">{p.contributorId}</div>
+                              <div className="text-muted-foreground">{p.amount} {p.currency} • {p.status}</div>
                             </div>
                             <div className="flex items-center gap-2">
                               {p.status === 'pending' && (
                                 <button onClick={async () => {
+                                  const capturedUserId = effectiveAuthUserId;
+                                  const capturedGeneration = identityGeneration;
+                                  const capturedDaoId = selectedDaoId;
+                                  const capturedActiveDaoId = activeDaoId;
+                                  const controller = new AbortController();
+                                  actionControllersRef.current.add(controller);
+
                                   try {
                                     const res = await authClient.fetch(
                                       `/api/v1/daos/${p.daoId}/treasury/contributions/${p.id}/approve`,
-                                      { method: 'POST', body: JSON.stringify({ approved: true }) }
+                                      { method: 'POST', body: JSON.stringify({ approved: true }), signal: controller.signal }
                                     );
+                                    if (!isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+                                      return;
+                                    }
                                     if (res.ok) {
                                       // refresh the payments list for the selected DAO
-                                      if (activeDaoId) {
-                                        const rr = await authClient.fetch(`/api/v1/daos/${activeDaoId}/treasury/contributions?limit=10`);
+                                      if (capturedActiveDaoId) {
+                                        const rr = await authClient.fetch(
+                                          `/api/v1/daos/${capturedActiveDaoId}/treasury/contributions?limit=10`,
+                                          { signal: controller.signal }
+                                        );
+                                        if (!isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+                                          return;
+                                        }
                                         if (rr.ok) {
                                           const jj = await rr.json();
-                                          setRecentPayments((jj.contributions || []).map((contribution: any) => ({
-                                            ...contribution,
-                                            amount: Number(contribution.amount || 0),
-                                          })));
+                                          if (isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+                                            setRecentPayments((jj.contributions || []).map((contribution: any) => ({
+                                              ...contribution,
+                                              amount: Number(contribution.amount || 0),
+                                            })));
+                                          }
                                         }
                                       }
-                                      setToast({ message: 'Payment confirmed', type: 'success' });
+                                      if (isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+                                        setToast({ message: 'Payment confirmed', type: 'success' });
+                                      }
                                     } else {
                                       const j = await res.json();
-                                      setToast({ message: j?.error || 'Failed to confirm', type: 'error' });
+                                      if (isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)) {
+                                        setToast({ message: j?.error || 'Failed to confirm', type: 'error' });
+                                      }
                                     }
-                                  } catch (e) { setToast({ message: 'Network error', type: 'error' }); }
+                                  } catch (e) {
+                                    if (
+                                      (e instanceof DOMException && e.name === 'AbortError') ||
+                                      (e instanceof Error && e.name === 'AbortError') ||
+                                      !isScopeCurrent(capturedUserId, capturedGeneration, capturedDaoId, controller.signal)
+                                    ) {
+                                      return;
+                                    }
+                                    setToast({ message: 'Network error', type: 'error' });
+                                  } finally {
+                                    actionControllersRef.current.delete(controller);
+                                  }
                                 }} className="px-2 py-1 bg-green-600 rounded text-xs">Confirm</button>
                               )}
                             </div>
@@ -1748,22 +2228,22 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                       </div>
                     </div>
                   )}
-                <div className="bg-slate-700 rounded-lg p-3">
-                  <p className="text-sm text-slate-300">Total Votes Cast</p>
-                  <p className="text-2xl font-bold text-white">{data?.governanceStats?.votesCast || 0}</p>
+                <div className="bg-muted/60 border border-border rounded-lg p-3">
+                  <p className="text-sm text-muted-foreground">Total Votes Cast</p>
+                  <p className="text-2xl font-bold text-foreground">{data?.governanceStats?.votesCast || 0}</p>
                 </div>
-                <div className="bg-slate-700 rounded-lg p-3">
-                  <p className="text-sm text-slate-300">Governance Power</p>
-                  <p className="text-2xl font-bold text-white">{data?.governanceStats?.governancePower || 0}%</p>
+                <div className="bg-muted/60 border border-border rounded-lg p-3">
+                  <p className="text-sm text-muted-foreground">Governance Power</p>
+                  <p className="text-2xl font-bold text-foreground">{data?.governanceStats?.governancePower || 0}%</p>
                 </div>
-                <div className="bg-slate-700 rounded-lg p-3">
-                  <p className="text-sm text-slate-300">DAO Member In</p>
-                  <p className="text-2xl font-bold text-white">{data?.governanceStats?.daoMemberCount || 0}</p>
+                <div className="bg-muted/60 border border-border rounded-lg p-3">
+                  <p className="text-sm text-muted-foreground">DAO Member In</p>
+                  <p className="text-2xl font-bold text-foreground">{data?.governanceStats?.daoMemberCount || 0}</p>
                 </div>
-                <div className="bg-slate-700 rounded-lg p-3">
-                  <p className="text-sm text-slate-300">Influence Rank</p>
-                  <p className="text-2xl font-bold text-white">#{data?.governanceStats?.influenceRank || 0}</p>
-                  <p className="text-xs text-slate-400">of users</p>
+                <div className="bg-muted/60 border border-border rounded-lg p-3">
+                  <p className="text-sm text-muted-foreground">Influence Rank</p>
+                  <p className="text-2xl font-bold text-foreground">#{data?.governanceStats?.influenceRank || 0}</p>
+                  <p className="text-xs text-muted-foreground">of users</p>
                 </div>
                 
                 {data?.activeProposals?.length > 0 && (
@@ -1797,7 +2277,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
           {/* ACTIVE PROPOSALS */}
           {data?.activeProposals && data.activeProposals.length > 0 && (
             <div className={SECONDARY_SURFACE}>
-              <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
+              <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
                 🗳️ Active Proposals ({data.activeProposals.length})
               </h3>
               <div className="space-y-3">
@@ -1821,39 +2301,31 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
             {/* ACTIVE ESCROWS */}
             {data?.activeEscrows && data.activeEscrows.length > 0 && (
               <div className={SECONDARY_SURFACE}>
-                <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
+                <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
                   🔒 Active Escrows ({data.activeEscrows.length})
                 </h3>
                 <div className="space-y-3">
                   {data.activeEscrows.slice(0, PREVIEW_LIMITS.ESCROWS).map((escrow: EscrowInfo) => (
-                    <Link key={escrow.id} to={`/escrow/${escrow.id}`}>
-                      <div className="bg-slate-700 rounded-lg p-4 hover:bg-slate-600 transition-colors cursor-pointer hover:shadow-sm">
+                    <Link key={escrow.id} to={`/escrow/${escrow.id}`} className="block">
+                      <div className="bg-muted/60 border border-border rounded-lg p-4 hover:bg-muted transition-colors cursor-pointer">
                         <div className="flex items-start justify-between mb-2 gap-2">
                           <div className="flex-1 min-w-0">
-                            <h4 className="text-white font-medium">
-                              ${escrow.amount} {escrow.currency}
+                            <h4 className="text-foreground font-medium">
+                              {escrow.amount} {escrow.currency}
                             </h4>
-                            <p className="text-slate-300 text-sm mt-1 line-clamp-2">{(escrow as any).description}</p>
-                            <p className="text-xs text-slate-400 mt-1">With: {(escrow as any).participantName}</p>
+                            <p className="text-muted-foreground text-sm mt-1 line-clamp-2">{(escrow as any).description}</p>
+                            <p className="text-xs text-muted-foreground mt-1">With: {(escrow as any).participantName}</p>
                           </div>
                           <Badge className={STATUS_COLORS[escrow.status as keyof typeof STATUS_COLORS] || STATUS_COLORS.active}>
                             {STATUS_ICONS[escrow.status as keyof typeof STATUS_ICONS]} {escrow.status}
                           </Badge>
                         </div>
-                        <p className="text-xs text-slate-400 mb-3">
-                          <Heart className="h-3 w-3 inline mr-1" />
-                          {(escrow as any).daysLeft ?? '—'} days left
-                        </p>
-                        <div className="flex gap-2 flex-wrap">
-                          <Button size="sm" variant="outline" className="flex-1">
-                            Details
-                          </Button>
-                          <Button size="sm" variant="outline" className="flex-1">
-                            Complete
-                          </Button>
-                          <Button size="sm" variant="outline" className="flex-1">
-                            Dispute
-                          </Button>
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                          <span>
+                            <Heart className="h-3 w-3 inline mr-1" aria-hidden="true" />
+                            {(escrow as any).daysLeft ?? '—'} days left
+                          </span>
+                          <span className="font-medium text-primary">Open escrow →</span>
                         </div>
                       </div>
                     </Link>
@@ -1861,7 +2333,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                 </div>
                 {data.activeEscrows.length > PREVIEW_LIMITS.ESCROWS && (
                   <Link to="/escrow" className="mt-4 block">
-                    <Button variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs w-full">
+                    <Button variant="ghost" className="text-primary text-xs w-full">
                       View All Escrows ({data.activeEscrows.length}) →
                     </Button>
                   </Link>
@@ -1871,7 +2343,7 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
             
             {/* RECENT ACTIVITY */}
             <div className={SECONDARY_SURFACE}>
-              <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
+              <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
                 📊 Recent Activity
               </h3>
               <div className="space-y-2">
@@ -1894,31 +2366,35 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
           {/* REFERRAL PROGRAM */}
           {data?.referralStats && (
             <div className={SECONDARY_SURFACE}>
-              <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
-                🎁 Referral Program & Earnings
+              <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
+                🎁 Referral Program &amp; Earnings
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
-                <div className="bg-slate-700 rounded-lg p-4">
-                  <p className="text-sm text-slate-300">Total Earnings</p>
-                  <p className="text-3xl font-bold text-white">${Number(data.referralStats.totalEarnings ?? 0).toFixed(2)}</p>
-                  <p className="text-xs text-slate-400 mt-1">USDC</p>
+                <div className="bg-muted/60 border border-border rounded-lg p-4">
+                  <p className="text-sm text-muted-foreground">Total Earnings</p>
+                  <p className="text-3xl font-bold text-foreground">
+                    {data.referralStats.totalEarnings == null
+                      ? 'Unavailable'
+                      : `$${Number(data.referralStats.totalEarnings).toFixed(2)}`}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">USDC</p>
                 </div>
-                <div className="bg-slate-700 rounded-lg p-4">
-                  <p className="text-sm text-slate-300">Active Referrals</p>
-                  <p className="text-3xl font-bold text-white">{data.referralStats.activeReferrals}</p>
-                  <p className="text-xs text-slate-400 mt-1">users</p>
+                <div className="bg-muted/60 border border-border rounded-lg p-4">
+                  <p className="text-sm text-muted-foreground">Active Referrals</p>
+                  <p className="text-3xl font-bold text-foreground">{data.referralStats.activeReferrals ?? 0}</p>
+                  <p className="text-xs text-muted-foreground mt-1">users</p>
                 </div>
-                <div className="bg-slate-700 rounded-lg p-4">
-                  <p className="text-sm text-slate-300">Earning Rate</p>
-                  <p className="text-3xl font-bold text-white">5%</p>
-                  <p className="text-xs text-slate-400 mt-1">of first transaction</p>
+                <div className="bg-muted/60 border border-border rounded-lg p-4">
+                  <p className="text-sm text-muted-foreground">Earning Rate</p>
+                  <p className="text-3xl font-bold text-foreground">5%</p>
+                  <p className="text-xs text-muted-foreground mt-1">of first transaction</p>
                 </div>
               </div>
               
-              <div className="bg-slate-700 rounded-lg p-4 mb-4">
-                <p className="text-sm text-slate-300 mb-2">Your Referral Link</p>
-                <div className="flex items-center gap-2 bg-slate-600 rounded p-3">
-                  <code className="text-xs text-white flex-1 break-all">{data.referralStats.referralLink}</code>
+              <div className="bg-muted/60 border border-border rounded-lg p-4 mb-4">
+                <p className="text-sm text-muted-foreground mb-2">Your Referral Link</p>
+                <div className="flex items-center gap-2 bg-background border border-border rounded p-3">
+                  <code className="text-xs text-foreground flex-1 break-all">{data.referralStats.referralLink}</code>
                   <Button
                     size="sm"
                     variant="outline"
@@ -1929,42 +2405,46 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
                   </Button>
                 </div>
                 <div className="flex gap-2 mt-3 flex-wrap">
-                  <Button variant="outline" className="text-xs flex-1 min-w-[120px]">
+                  <Button
+                    variant="outline"
+                    className="text-xs flex-1 min-w-[120px] min-h-10"
+                    onClick={() => {
+                      const msg = encodeURIComponent(`Join my community on Mtaa DAO: ${data.referralStats.referralLink}`);
+                      window.open(`sms:?body=${msg}`, '_blank');
+                    }}
+                  >
                     Share via SMS
                   </Button>
-                  <Button variant="outline" className="text-xs flex-1 min-w-[120px]">
+                  <Button
+                    variant="outline"
+                    className="text-xs flex-1 min-w-[120px] min-h-10"
+                    onClick={() => {
+                      const subject = encodeURIComponent('Join Mtaa DAO');
+                      const body = encodeURIComponent(`Join my community on Mtaa DAO: ${data.referralStats.referralLink}`);
+                      window.open(`mailto:?subject=${subject}&body=${body}`, '_blank');
+                    }}
+                  >
                     Share via Email
                   </Button>
-                  <Button variant="outline" className="text-xs flex-1 min-w-[120px]">
+                  <Button
+                    variant="outline"
+                    className="text-xs flex-1 min-w-[120px] min-h-10"
+                    onClick={() => {
+                      const msg = encodeURIComponent(`Join my community on Mtaa DAO: ${data.referralStats.referralLink}`);
+                      window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener,noreferrer');
+                    }}
+                  >
                     Share via WhatsApp
                   </Button>
                 </div>
               </div>
               
-              <div>
-                <h4 className="text-sm font-bold text-white mb-3">Active Referrals</h4>
-                <div className="space-y-2">
-                  {[1, 2, 3].map((i) => (
-                    <div key={i} className="bg-slate-700 rounded-lg p-3 flex items-center justify-between">
-                      <div>
-                        <p className="text-sm text-white font-medium">User {i}</p>
-                        <p className="text-xs text-slate-400">Completed {i} transaction(s)</p>
-                      </div>
-                      <p className="text-sm font-medium text-green-400">+${(25.75 * i).toFixed(2)}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              
               <div className="flex gap-2 mt-4 flex-wrap">
                 <Link to="/referrals" className="flex-1 min-w-[200px]">
-                  <Button variant="outline" className="w-full text-xs">
-                    View All Referrals
+                  <Button variant="outline" className="w-full text-xs min-h-10">
+                    Manage Referrals &amp; Payouts
                   </Button>
                 </Link>
-                <Button variant="outline" className="flex-1 min-w-[200px] text-xs">
-                  Withdraw Earnings
-                </Button>
               </div>
             </div>
           )}
@@ -1972,36 +2452,43 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
           {/* DAO CHAT */}
           {data?.daoChat && (
             <div className={SECONDARY_SURFACE}>
-              <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
-                💬 DAO Chat - {data.daoChat.daoName}
+              <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
+                💬 Community Chat - {data.daoChat.daoName}
               </h3>
-              <div className="space-y-2 max-h-64 overflow-y-auto bg-slate-700 rounded-lg p-4 mb-4">
-                {data.daoChat.messages?.slice(-PREVIEW_LIMITS.CHAT_MESSAGES).map((msg: ChatMessage) => (
-                  <div key={msg.id} className="text-sm">
-                    <span className="font-medium text-white">{(msg as any).author || 'Anonymous'}:</span>
-                    <span className="text-slate-300 ml-2">{(msg as any).text || (msg as any).message}</span>
-                    <span className="text-xs text-slate-500 ml-2">
-                      {new Date((msg as any).timestamp || Date.now()).toLocaleTimeString()}
-                    </span>
-                  </div>
-                ))}
+              <div className="space-y-2 max-h-64 overflow-y-auto bg-muted/60 border border-border rounded-lg p-4 mb-4">
+                {data.daoChat.messages && data.daoChat.messages.length > 0 ? (
+                  data.daoChat.messages.slice(-PREVIEW_LIMITS.CHAT_MESSAGES).map((msg: ChatMessage) => (
+                    <div key={msg.id} className="text-sm">
+                      <span className="font-medium text-foreground">{(msg as any).author || 'Member'}:</span>
+                      <span className="text-muted-foreground ml-2">{(msg as any).text || (msg as any).message}</span>
+                      <span className="text-xs text-muted-foreground/70 ml-2">
+                        {new Date((msg as any).timestamp || Date.now()).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-sm text-muted-foreground">No recent messages yet.</p>
+                )}
               </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Type message..."
-                  className="flex-1 bg-slate-700 rounded px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  aria-label="Chat message"
-                />
-                <Button variant="outline" className="text-xs h-auto">
-                  Send
-                </Button>
-              </div>
-              <Link to="/daos" className="mt-3 block">
-                <Button variant="ghost" className="text-orange-400 hover:text-orange-300 text-xs w-full">
-                  View All Messages →
+              <Link to={activeDaoId ? `/dao/${activeDaoId}/chat` : '/daos'} className="block">
+                <Button variant="outline" className="w-full text-xs min-h-10">
+                  Open Community Chat →
                 </Button>
               </Link>
+              {activeDaoId && (
+                <div className="pt-2 border-t border-border flex flex-col gap-2 sm:flex-row">
+                  <Link to={`/dao/${activeDaoId}/treasury`} className="flex-1">
+                    <Button variant="outline" className="w-full text-xs min-h-10">
+                      Operating Treasury →
+                    </Button>
+                  </Link>
+                  <Link to={`/dao/${activeDaoId}/treasury#investments`} className="flex-1">
+                    <Button variant="default" className="w-full text-xs min-h-10">
+                      Investment Vaults →
+                    </Button>
+                  </Link>
+                </div>
+              )}
             </div>
           )}
           
@@ -2049,13 +2536,20 @@ const IntelligenceRail = React.memo(({ data }: IntelligenceRailProps) => {
         {/* BATCH TRANSFER MODAL */}
         {showBatchTransferModal && (
           <Suspense fallback={<div>Loading...</div>}>
-            <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center overflow-auto">
-              <div className="bg-slate-900 rounded-xl max-w-2xl w-full m-4 max-h-[90vh] overflow-auto">
-                <div className="flex items-center justify-between p-6 border-b border-slate-700">
-                  <h2 className="text-xl font-bold text-white">Batch Transfer</h2>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="batch-transfer-modal-title"
+              className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center overflow-auto"
+            >
+              <div className="bg-card text-card-foreground border border-border rounded-xl max-w-2xl w-full m-4 max-h-[90vh] overflow-auto">
+                <div className="flex items-center justify-between p-6 border-b border-border">
+                  <h2 id="batch-transfer-modal-title" className="text-xl font-bold text-foreground">Batch Transfer</h2>
                   <button
+                    type="button"
+                    aria-label="Close batch transfer dialog"
                     onClick={() => setShowBatchTransferModal(false)}
-                    className="text-slate-400 hover:text-white transition-colors"
+                    className="text-muted-foreground hover:text-foreground transition-colors min-h-10 min-w-10 flex items-center justify-center rounded-md"
                   >
                     ✕
                   </button>

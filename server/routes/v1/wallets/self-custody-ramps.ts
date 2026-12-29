@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { isAuthenticated, requireAdmin } from '../../../auth';
 import { KotaniSelfCustodyRampService, RampServiceError } from '../../../services/kotaniSelfCustodyRampService';
 import { logger } from '../../../utils/logger';
+import { getKotaniRampAssetPair, KOTANI_RAMP_ASSET_PAIRS } from '../../../../shared/kotaniRampAssets';
 
 const router = Router();
 
@@ -14,15 +15,31 @@ const fiatAmountSchema = z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/, 'KES
 const amountSchema = z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d{1,18})?$/, 'Enter a valid positive amount.')
   .refine((value) => Number(value) > 0, 'Amount must be greater than zero.');
 
+const rampAssetFields = {
+  chain: z.enum(['CELO', 'ETHEREUM', 'BASE']).default('CELO'),
+  token: z.enum(['CUSD', 'USDC', 'USDT']).default('CUSD'),
+};
 const onrampQuoteSchema = z.object({
+  ...rampAssetFields,
   phoneNumber: phoneSchema,
   walletAddress: addressSchema,
   fiatAmount: fiatAmountSchema,
+  daoId: z.string().min(1).max(128).optional(),
+  purpose: z.string().max(64).optional(),
+  cycle: z.string().max(64).optional(),
+  contributorId: z.string().min(1).max(128).optional(),
+}).refine(({ chain, token }) => Boolean(getKotaniRampAssetPair(chain, token)), {
+  message: 'This stablecoin and network pair is not supported by the KotaniPay ramp.',
+  path: ['token'],
 });
 const offrampQuoteSchema = z.object({
+  ...rampAssetFields,
   phoneNumber: phoneSchema,
   walletAddress: addressSchema,
   cryptoAmount: amountSchema,
+}).refine(({ chain, token }) => Boolean(getKotaniRampAssetPair(chain, token)), {
+  message: 'This stablecoin and network pair is not supported by the KotaniPay ramp.',
+  path: ['token'],
 });
 const transactionHashSchema = z.object({
   transactionHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/, 'Enter a valid transaction hash.'),
@@ -199,7 +216,12 @@ router.get('/admin/webhook-inbox', requireAdmin, asyncRoute(async (_req, res) =>
 router.get('/availability', (_req, res) => {
   return res.json({
     success: true,
-    data: { enabled: KotaniSelfCustodyRampService.isAvailable(), chain: 'CELO', token: 'CUSD' },
+    data: {
+      enabled: KotaniSelfCustodyRampService.isAvailable(),
+      chain: 'CELO',
+      token: 'CUSD',
+      assets: KOTANI_RAMP_ASSET_PAIRS.map(({ assetId, chain, token }) => ({ assetId, chain, token })),
+    },
   });
 });
 

@@ -5,7 +5,7 @@
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
-import { authenticateToken } from '../middleware/auth';
+import { isAuthenticated } from '../auth';
 import { validateRequest } from '../middleware/validation';
 import { requirePINVerification, checkAmountThreshold } from '../middleware/pin-verification';
 import {
@@ -42,7 +42,7 @@ const validatePathSchema = z.object({
  */
 router.post(
   '/',
-  authenticateToken,
+  isAuthenticated,
   requirePINVerification,
   checkAmountThreshold('5000'), // Require PIN for amounts > $5k
   validateRequest(createTransferSchema),
@@ -81,7 +81,7 @@ router.post(
  * GET /api/transfers/history
  * Get user's transfer history (all transfers)
  */
-router.get('/history', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/history', isAuthenticated, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user?.id;
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
@@ -107,7 +107,7 @@ router.get('/history', authenticateToken, async (req: Request, res: Response, ne
  */
 router.get(
   '/account/:accountId',
-  authenticateToken,
+  isAuthenticated,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { accountId } = req.params;
@@ -161,7 +161,7 @@ router.post(
  */
 router.get(
   '/total/:fromAccountId/:toAccountId',
-  authenticateToken,
+  isAuthenticated,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { fromAccountId, toAccountId } = req.params;
@@ -187,7 +187,7 @@ router.get(
  * GET /api/transfers/statistics
  * Get transfer statistics for user
  */
-router.get('/statistics', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/statistics', isAuthenticated, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user?.id;
 

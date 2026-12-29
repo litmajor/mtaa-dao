@@ -347,13 +347,29 @@ export default function PaymentModal({ open, onClose }: PaymentModalProps) {
                 <CheckCircle className="w-10 h-10 text-white" />
               </div>
               <h3 className="text-xl font-bold text-gray-800 mb-2">Payment Successful!</h3>
-              <p className="text-gray-600 mb-6">Your transaction has been processed successfully.</p>
-              <button
-                onClick={onClose}
-                className="bg-gradient-to-r from-green-600 to-emerald-600 text-white font-semibold py-3 px-8 rounded-2xl hover:from-green-700 hover:to-emerald-700 transition-all duration-200"
-              >
-                Continue
-              </button>
+              <p className="text-gray-600 mb-6">
+                Your transaction has been processed. Move settled funds directly to your self-custody wallet or Chama treasury.
+              </p>
+              <div className="flex flex-col sm:flex-row justify-center gap-3">
+                <a
+                  href="/wallet"
+                  className="bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-semibold py-3 px-6 rounded-2xl hover:from-emerald-700 hover:to-teal-700 transition-all duration-200"
+                >
+                  Move to My Wallet
+                </a>
+                <a
+                  href="/daos"
+                  className="border border-gray-300 text-gray-800 font-semibold py-3 px-6 rounded-2xl hover:bg-gray-100 transition-all duration-200"
+                >
+                  Send to Chama Treasury
+                </a>
+                <button
+                  onClick={onClose}
+                  className="text-gray-600 font-medium py-3 px-4 rounded-2xl hover:bg-gray-100 transition-all duration-200"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           )}
 

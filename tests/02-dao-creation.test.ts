@@ -204,7 +204,7 @@ describe("02 · DAO Creation — All Types", () => {
       const v1Impl = (await factory.getVaultDetails(v1)).implementation;
 
       // Update implementation (deploy new impl)
-      const NewImpl = await ethers.getContractFactory("MaonoVault_Phase1B");
+      const NewImpl = await ethers.getContractFactory("MaonoVault");
       const newImpl = await NewImpl.deploy();
       await newImpl.waitForDeployment();
       await factory.connect(platformAdmin).setVaultImplementation(await newImpl.getAddress());

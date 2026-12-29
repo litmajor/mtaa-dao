@@ -134,57 +134,143 @@ export async function acceptInvitation(
   inviteToken: string,
   userId: string
 ) {
-  try {
-    const invitation = await db
-      .select()
+  const result = await db.transaction(async (tx) => {
+    const [invitation] = await tx.select()
       .from(daoInvitations)
       .where(eq(daoInvitations.inviteLink, inviteToken))
-      .then(rows => rows[0]);
+      .for('update')
+      .limit(1);
 
-    if (!invitation) {
-      throw new Error('Invitation not found');
-    }
-
-    if (invitation.status !== 'pending') {
-      throw new Error(`Invitation already ${invitation.status}`);
-    }
-
+    if (!invitation) throw new Error('Invalid invitation');
+    if (invitation.status === 'revoked') throw new Error('Invitation has been revoked');
+    if (invitation.status === 'rejected') throw new Error('Invitation has already been rejected');
+    if (invitation.status === 'accepted') throw new Error('Invitation has already been used');
+    if (invitation.status !== 'pending') throw new Error(`Invitation already ${invitation.status}`);
     if (invitation.expiresAt && new Date() > new Date(invitation.expiresAt)) {
-      throw new Error('Invitation has expired');
+      await tx.update(daoInvitations).set({ status: 'expired', updatedAt: new Date() })
+        .where(eq(daoInvitations.id, invitation.id));
+      return null;
     }
 
-    // Update invitation status
-    await db
-      .update(daoInvitations)
+    const [user] = await tx.select({
+      id: users.id,
+      email: users.email,
+      phone: users.phone,
+    }).from(users).where(eq(users.id, userId)).limit(1);
+    if (!user) throw new Error('Authenticated account not found');
+
+    if (invitation.recipientUserId && invitation.recipientUserId !== userId) {
+      throw new Error('This invitation belongs to a different account');
+    }
+    if (invitation.invitedEmail &&
+        (!user.email || user.email.trim().toLowerCase() !== invitation.invitedEmail.trim().toLowerCase())) {
+      throw new Error('This invitation was sent to a different email address');
+    }
+    if (invitation.invitedPhone) {
+      const normalize = (value: string) => value.replace(/\D/g, '').replace(/^0/, '254');
+      if (!user.phone || normalize(user.phone) !== normalize(invitation.invitedPhone)) {
+        throw new Error('This invitation was sent to a different phone number');
+      }
+    }
+
+    await tx.update(daoInvitations)
       .set({
         status: 'accepted',
         acceptedAt: new Date(),
         recipientUserId: userId,
-        updatedAt: new Date()
+        updatedAt: new Date(),
       })
-      .where(eq(daoInvitations.id, invitation.id));
+      .where(and(
+        eq(daoInvitations.id, invitation.id),
+        eq(daoInvitations.status, 'pending'),
+      ));
 
-    // Create DAO membership
-    const [membership] = await db
-      .insert(daoMemberships)
-      .values({
-        id: uuidv4(),
-        userId,
-        daoId: invitation.daoId,
-        role: invitation.role,
-        status: 'approved',
-        joinedAt: new Date(),
-        createdAt: new Date(),
-        updatedAt: new Date()
-      })
-      .returning();
+    const [existingMembership] = await tx.select({ id: daoMemberships.id })
+      .from(daoMemberships)
+      .where(and(
+        eq(daoMemberships.daoId, invitation.daoId),
+        eq(daoMemberships.userId, userId),
+      ))
+      .limit(1);
+
+    let membership;
+    if (existingMembership) {
+      [membership] = await tx.update(daoMemberships)
+        .set({
+          role: invitation.role,
+          status: 'approved',
+          isBanned: false,
+          joinedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(daoMemberships.id, existingMembership.id))
+        .returning();
+    } else {
+      [membership] = await tx.insert(daoMemberships)
+        .values({
+          id: uuidv4(),
+          userId,
+          daoId: invitation.daoId,
+          role: invitation.role,
+          status: 'approved',
+          joinedAt: new Date(),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+    }
 
     logger.info(`Invitation accepted: ${invitation.id}, User: ${userId}`);
+    const inviterId = invitation.invitedBy;
+    const acceptedDaoId = invitation.daoId;
+    if (inviterId && inviterId !== userId) {
+      setTimeout(() => {
+        (async () => {
+          try {
+            const [{ db: storageDb }, { users }, { and, eq, isNull, sql }, { ActivityService, ActivityType }] = await Promise.all([
+              import('../storage'),
+              import('../../shared/schema'),
+              import('drizzle-orm'),
+              import('../services/activity-service'),
+            ]);
+            await storageDb
+              .update(users)
+              .set({ referredBy: inviterId })
+              .where(and(eq(users.id, userId), isNull(users.referredBy)));
+            try {
+              await storageDb.execute(sql`
+                INSERT INTO referrals ("id", "referrerId", "referredUserId", "isActive", "createdAt")
+                VALUES (${crypto.randomUUID()}, ${inviterId}, ${userId}, true, NOW())
+                ON CONFLICT ("referrerId", "referredUserId") DO UPDATE SET "isActive" = true
+              `);
+            } catch (refInsertErr) {
+              logger.error(`Failed to insert referrals row on invitation acceptance: ${refInsertErr}`);
+            }
+            await ActivityService.awardPoints(
+              inviterId,
+              acceptedDaoId,
+              ActivityType.INVITE,
+              `Invited member ${userId} accepted DAO invitation`,
+              undefined,
+              { invitedUserId: userId, invitationId: invitation.id }
+            );
+          } catch (attrErr) {
+            logger.warn(`Non-blocking invitation referral attribution failed: ${attrErr}`);
+          }
+        })();
+      }, 0);
+    }
     return membership;
-  } catch (err) {
+  }).catch((err) => {
     logger.error(`Error accepting invitation: ${err}`);
     throw err;
+  });
+  if (!result) {
+    const error = new Error('Invitation has expired');
+    logger.error(`Error accepting invitation: ${error}`);
+    throw error;
   }
+  return result;
 }
 
 /**
@@ -192,37 +278,69 @@ export async function acceptInvitation(
  */
 export async function rejectInvitation(
   inviteToken: string,
-  rejectionReason?: string
+  rejectionReason?: string,
+  userId?: string,
 ) {
-  try {
-    const invitation = await db
-      .select()
+  const expired = await db.transaction(async (tx) => {
+    const [invitation] = await tx.select()
       .from(daoInvitations)
       .where(eq(daoInvitations.inviteLink, inviteToken))
-      .then(rows => rows[0]);
+      .for('update')
+      .limit(1);
 
-    if (!invitation) {
-      throw new Error('Invitation not found');
+    if (!invitation) throw new Error('Invalid invitation');
+    if (invitation.status === 'revoked') throw new Error('Invitation has been revoked');
+    if (invitation.status === 'accepted') throw new Error('Invitation has already been used');
+    if (invitation.status === 'rejected') throw new Error('Invitation has already been rejected');
+    if (invitation.status !== 'pending') throw new Error(`Invitation already ${invitation.status}`);
+    if (invitation.expiresAt && new Date() > new Date(invitation.expiresAt)) {
+      await tx.update(daoInvitations).set({ status: 'expired', updatedAt: new Date() })
+        .where(eq(daoInvitations.id, invitation.id));
+      return true;
+    }
+    if (userId) {
+      const [user] = await tx.select({
+        id: users.id,
+        email: users.email,
+        phone: users.phone,
+      }).from(users).where(eq(users.id, userId)).limit(1);
+      if (!user) throw new Error('Authenticated account not found');
+      if (invitation.recipientUserId && invitation.recipientUserId !== userId) {
+        throw new Error('This invitation belongs to a different account');
+      }
+      if (invitation.invitedEmail &&
+          (!user.email || user.email.trim().toLowerCase() !== invitation.invitedEmail.trim().toLowerCase())) {
+        throw new Error('This invitation was sent to a different email address');
+      }
+      if (invitation.invitedPhone) {
+        const normalize = (value: string) => value.replace(/\D/g, '').replace(/^0/, '254');
+        if (!user.phone || normalize(user.phone) !== normalize(invitation.invitedPhone)) {
+          throw new Error('This invitation was sent to a different phone number');
+        }
+      }
     }
 
-    if (invitation.status !== 'pending') {
-      throw new Error(`Invitation already ${invitation.status}`);
-    }
-
-    await db
-      .update(daoInvitations)
+    await tx.update(daoInvitations)
       .set({
         status: 'rejected',
         rejectedAt: new Date(),
-        rejectionReason,
-        updatedAt: new Date()
+        rejectionReason: typeof rejectionReason === 'string' ? rejectionReason.slice(0, 500) : undefined,
+        updatedAt: new Date(),
       })
-      .where(eq(daoInvitations.id, invitation.id));
-
+      .where(and(
+        eq(daoInvitations.id, invitation.id),
+        eq(daoInvitations.status, 'pending'),
+      ));
     logger.info(`Invitation rejected: ${invitation.id}`);
-  } catch (err) {
+    return false;
+  }).catch((err) => {
     logger.error(`Error rejecting invitation: ${err}`);
     throw err;
+  });
+  if (expired) {
+    const error = new Error('Invitation has expired');
+    logger.error(`Error rejecting invitation: ${error}`);
+    throw error;
   }
 }
 
@@ -396,6 +514,73 @@ export async function createInvitationHandler(req: Request, res: Response) {
  * Handler: GET /api/invitations/pending
  * Get pending invitations for current user
  */
+export async function inspectInvitationHandler(req: Request, res: Response) {
+  try {
+    const { inviteToken } = req.params;
+    const [invitation] = await db
+      .select({
+        id: daoInvitations.id,
+        daoId: daoInvitations.daoId,
+        role: daoInvitations.role,
+        status: daoInvitations.status,
+        expiresAt: daoInvitations.expiresAt,
+        invitedBy: daoInvitations.invitedBy,
+      })
+      .from(daoInvitations)
+      .where(eq(daoInvitations.inviteLink, inviteToken))
+      .limit(1);
+
+    if (!invitation) return res.status(404).json({ error: 'Invalid invitation' });
+
+    let status = invitation.status || 'pending';
+    if (status === 'pending' && invitation.expiresAt && new Date() > new Date(invitation.expiresAt)) {
+      status = 'expired';
+    }
+
+    const [dao] = await db
+      .select({
+        id: daos.id,
+        name: daos.name,
+        description: daos.description,
+        daoType: daos.daoType,
+        memberCount: daos.memberCount,
+      })
+      .from(daos)
+      .where(eq(daos.id, invitation.daoId))
+      .limit(1);
+
+    if (!dao) return res.status(404).json({ error: 'Invitation community no longer exists' });
+
+    let inviterName: string | undefined;
+    if (invitation.invitedBy) {
+      const [inviter] = await db.select({
+        name: users.name,
+        username: users.username,
+      }).from(users).where(eq(users.id, invitation.invitedBy)).limit(1);
+      inviterName = inviter?.name || inviter?.username || undefined;
+    }
+
+    return res.json({
+      id: invitation.id,
+      daoId: invitation.daoId,
+      role: invitation.role,
+      status,
+      expiresAt: invitation.expiresAt,
+      dao: {
+        id: dao.id,
+        name: dao.name,
+        description: dao.description,
+        daoType: dao.daoType,
+        memberCount: dao.memberCount,
+      },
+      invitedBy: inviterName ? { name: inviterName } : undefined,
+    });
+  } catch (err) {
+    logger.error(`Handler error inspecting invitation: ${err}`);
+    return res.status(500).json({ error: 'Failed to inspect invitation' });
+  }
+}
+
 export async function getPendingInvitationsHandler(req: Request, res: Response) {
   try {
     const userId = req.user?.id;
@@ -441,8 +626,10 @@ export async function rejectInvitationHandler(req: Request, res: Response) {
   try {
     const { inviteToken } = req.params;
     const { reason } = req.body;
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    await rejectInvitation(inviteToken, reason);
+    await rejectInvitation(inviteToken, reason, userId);
     res.json({ status: 'rejected' });
   } catch (err) {
     logger.error(`Handler error: ${err}`);

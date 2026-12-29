@@ -36,7 +36,12 @@ const walletAddress = '0x0000000000000000000000000000000000000001';
 const escrowAddress = '0x0000000000000000000000000000000000000002';
 const transactionHash = `0x${'a'.repeat(64)}`;
 
-function createTransaction(direction: 'onramp' | 'offramp', status = 'pending') {
+function createTransaction(
+  direction: 'onramp' | 'offramp',
+  status = 'pending',
+  token = 'CUSD',
+  chain = 'CELO',
+) {
   return {
     id: 'transaction-1',
     referenceId: 'ramp-1',
@@ -50,8 +55,8 @@ function createTransaction(direction: 'onramp' | 'offramp', status = 'pending') 
     phoneNumber: '+254712345678',
     walletAddress,
     depositAddress: escrowAddress,
-    chain: 'CELO',
-    token: 'CUSD',
+    chain,
+    token,
     transactionHash: direction === 'offramp' ? transactionHash : null,
     refundTransactionHash: null,
     cryptoAmountSettled: null,
@@ -147,5 +152,20 @@ describe('Kotani self-custody ramp reconciliation', () => {
       status: 'refunded',
       refundTransactionHash: transactionHash,
     });
+  });
+
+  it('reconciles an exact USDT refund using the saved token and chain', async () => {
+    dbState.transaction = createTransaction('offramp', 'refund_pending', 'USDT', 'CELO');
+    const result = await KotaniSelfCustodyRampService.reconcileWebhook({
+      referenceId: 'ramp-1',
+      receiverAddress: walletAddress,
+      chain: 'CELO',
+      token: 'USDT',
+      refundTransactionHash: transactionHash,
+      refundAmount: '10.000000',
+    }, 'refund.completed');
+
+    expect(result).toMatchObject({ status: 'refunded' });
+    expect(dbState.updates[0]).toMatchObject({ status: 'refunded' });
   });
 });

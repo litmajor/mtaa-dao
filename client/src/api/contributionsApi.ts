@@ -22,12 +22,17 @@ export interface ContributionPayload {
   contributorName?: string;
   contributorPhone?: string;
   note?: string;
+  idempotencyKey?: string;
 }
 
-export async function getContributionLedger(daoId: string, options?: { limit?: number; offset?: number }) {
+export async function getContributionLedger(
+  daoId: string,
+  options?: { limit?: number; offset?: number; member?: 'me' },
+) {
   const params = new URLSearchParams();
   if (options?.limit) params.append('limit', options.limit.toString());
   if (options?.offset) params.append('offset', options.offset.toString());
+  if (options?.member) params.append('member', options.member);
   
   const queryString = params.toString() ? `?${params.toString()}` : '';
   const response = await requestJson<any>(`/api/v1/daos/${daoId}/treasury/contributions${queryString}`);
@@ -41,21 +46,20 @@ export async function getContributionLedger(daoId: string, options?: { limit?: n
       transactionHash: contribution.mpesaRef,
       paymentMethod: contribution.method,
     })),
-    summary: {
-      totalCollected: contributions
-        .filter((entry: any) => ['approved', 'completed', 'rotation_pending'].includes(entry.status))
-        .reduce((sum: number, entry: any) => sum + Number(entry.amount || 0), 0),
-      totalOutstanding: contributions
-        .filter((entry: any) => entry.status === 'pending')
-        .reduce((sum: number, entry: any) => sum + Number(entry.amount || 0), 0),
-    },
+    summary: Array.isArray(response?.summary)
+      ? response.summary
+      : [],
+    summaryScopedTo: options?.member === 'me' ? 'authenticated_member' : 'full_dao_ledger',
+    pagination: response?.pagination || null,
   };
 }
 
 export async function recordContribution(daoId: string, payload: ContributionPayload) {
   const amount = payload.amountKES ?? payload.amount;
+  const idempotencyKey = payload.idempotencyKey || `dao-contribution:${daoId}:${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`;
   const response = await requestJson<any>(`/api/v1/daos/${daoId}/treasury/contributions`, {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({
       amount,
       currency: payload.currency || 'KES',
@@ -74,8 +78,12 @@ export async function recordContribution(daoId: string, payload: ContributionPay
 
 export async function initiateMpesaContribution(daoId: string, payload: ContributionPayload) {
   const amount = payload.amountKES ?? payload.amount;
+  const idempotencyKey = payload.idempotencyKey || (payload.cycle
+    ? `dao-rotation:${daoId}:${payload.cycle}`
+    : `dao-contribution:${daoId}:${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`);
   return requestJson<any>(`/api/v1/daos/${daoId}/treasury/contributions/mpesa`, {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({
       amount,
       memberId: payload.memberId || payload.contributorId,
@@ -84,6 +92,16 @@ export async function initiateMpesaContribution(daoId: string, payload: Contribu
       cycle: payload.cycle,
     }),
   });
+}
+
+export async function getContributionStatus(daoId: string, contributionId: string) {
+  const response = await requestJson<any>(`/api/v1/daos/${daoId}/treasury/contributions/${contributionId}`);
+  return response?.contribution;
+}
+
+export async function getContributionReconciliation(daoId: string, contributionId: string) {
+  const response = await requestJson<any>(`/api/v1/daos/${daoId}/treasury/contributions/${contributionId}`);
+  return response?.contribution?.reconciliation ?? null;
 }
 
 export async function exportContributionLedger(daoId: string): Promise<Blob> {

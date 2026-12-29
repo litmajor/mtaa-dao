@@ -678,10 +678,10 @@ router.get('/analytics', requireSuperAdmin, async (req, res) => {
     try {
       // Try to get blockchain data from tokenService if available
       const { TokenService } = await import('../services/tokenService');
-      if (process.env.RPC_URL && process.env.PRIVATE_KEY) {
+      if (process.env.RPC_URL) {
         const tokenService = new TokenService(
           process.env.RPC_URL,
-          process.env.PRIVATE_KEY,
+          undefined,
           process.env.NETWORK === 'mainnet' ? 'mainnet' : 'testnet'
         );
 

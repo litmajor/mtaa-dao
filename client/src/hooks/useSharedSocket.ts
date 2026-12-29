@@ -4,6 +4,8 @@ import { useAuth } from '@/contexts/auth-context';
 import { WS_PATHS } from '../../../server/websocket/websocket-events';
 
 let sharedSocket: Socket | null = null;
+let activeSocketSubscribers = 0;
+let activeSocketIdentityKey: string | null = null;
 
 function createSharedSocket(): Socket {
   const socketUrl = (import.meta.env as any)?.VITE_API_URL || undefined;
@@ -41,17 +43,27 @@ export function disconnectSharedSocket(): void {
 }
 
 export function useSharedSocket() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, identityTransition } = useAuth();
+  const { userId, identityGeneration, isTransitionSettled } = identityTransition;
+  const effectiveUserId = isAuthenticated && isTransitionSettled ? userId : null;
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
-    if (!isAuthenticated || typeof window === 'undefined') {
+    if (!effectiveUserId || typeof window === 'undefined') {
+      activeSocketIdentityKey = null;
       disconnectSharedSocket();
       setSocket(null);
       setIsConnected(false);
       return;
     }
+
+    const identityKey = `${effectiveUserId}:${identityGeneration}`;
+    if (activeSocketIdentityKey && activeSocketIdentityKey !== identityKey) {
+      disconnectSharedSocket();
+    }
+    activeSocketIdentityKey = identityKey;
+    activeSocketSubscribers += 1;
 
     const currentSocket = getSharedSocket();
     setSocket(currentSocket);
@@ -71,8 +83,13 @@ export function useSharedSocket() {
       currentSocket.off('connect', handleConnect);
       currentSocket.off('disconnect', handleDisconnect);
       currentSocket.off('connect_error', handleConnectError);
+      activeSocketSubscribers = Math.max(0, activeSocketSubscribers - 1);
+      if (activeSocketSubscribers === 0) {
+        activeSocketIdentityKey = null;
+        disconnectSharedSocket();
+      }
     };
-  }, [isAuthenticated]);
+  }, [effectiveUserId, identityGeneration]);
 
   return { socket, isConnected };
 }

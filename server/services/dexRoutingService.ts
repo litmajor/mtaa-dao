@@ -147,61 +147,6 @@ class DexRoutingService {
       success: false,
       error: 'Server-signed DEX swaps are disabled. Use the non-custodial prepare/sign/confirm flow.',
     };
-    productionDexRouting.initializeWallet('celo');
-    let recipientAddress: string | undefined;
-    let slippageTolerance = 0.5;
-    let selectedDex = dex;
-
-    if (typeof recipientAddressOrSlippage === 'string' && ethers.isAddress(recipientAddressOrSlippage)) {
-      recipientAddress = recipientAddressOrSlippage;
-      if (typeof slippageToleranceOrDex === 'number') {
-        slippageTolerance = slippageToleranceOrDex;
-      } else if (typeof slippageToleranceOrDex === 'string' && /^\d+(\.\d+)?$/.test(slippageToleranceOrDex)) {
-        slippageTolerance = Number(slippageToleranceOrDex);
-      }
-      if (typeof slippageToleranceOrDex === 'string' && !/^\d+(\.\d+)?$/.test(slippageToleranceOrDex)) {
-        selectedDex = slippageToleranceOrDex;
-      }
-    } else {
-      if (typeof recipientAddressOrSlippage === 'number') {
-        slippageTolerance = recipientAddressOrSlippage;
-      } else if (typeof recipientAddressOrSlippage === 'string' && /^\d+(\.\d+)?$/.test(recipientAddressOrSlippage)) {
-        slippageTolerance = Number(recipientAddressOrSlippage);
-      }
-      if (typeof slippageToleranceOrDex === 'string' && !/^\d+(\.\d+)?$/.test(slippageToleranceOrDex)) {
-        selectedDex = slippageToleranceOrDex;
-      }
-    }
-
-    if (!recipientAddress) {
-      return {
-        success: false,
-        error: 'A valid recipientAddress is required to execute a swap.',
-      };
-    }
-
-    try {
-      const order = await this.toSwapOrder(fromAsset, toAsset, amountIn, Number(slippageTolerance) || 0.5, 'celo');
-      const route = await this.routeOrderForChain(order, 'celo', selectedDex);
-      const result = await productionDexRouting.executeSwap(order, route, 'celo', recipientAddress);
-      const amountOut = typeof (result as { amountOutActual?: number }).amountOutActual === 'number'
-        ? (result as { amountOutActual?: number }).amountOutActual
-        : order.amount;
-
-      return {
-        success: true,
-        transactionHash: result.txHash,
-        amountOut,
-        actualRate: route.expectedPrice,
-        gasUsed: result.gasCostActual,
-      };
-    } catch (error) {
-      logger.error(`[DexRoutingService] Swap execution failed for ${fromAsset}→${toAsset}:`, error);
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Swap execution failed',
-      };
-    }
   }
 
   async executeTreasurySwap(
@@ -215,35 +160,6 @@ class DexRoutingService {
       success: false,
       error: 'Server-signed treasury swaps are disabled. Use governance-approved non-custodial execution.',
     };
-    if (!recipientAddress || !ethers.isAddress(recipientAddress)) {
-      return {
-        success: false,
-        error: 'A valid recipientAddress is required to execute a treasury swap.',
-      };
-    }
-
-    try {
-      const order = await this.toSwapOrder(fromAsset, toAsset, amountIn, Number(slippageTolerance) || 0.5, 'celo');
-      const route = await routeTreasuryOrder(order);
-      const result = await executeTreasurySwap(order, recipientAddress);
-      const amountOut = typeof (result as { amountOutActual?: number }).amountOutActual === 'number'
-        ? (result as { amountOutActual?: number }).amountOutActual
-        : order.amount;
-
-      return {
-        success: true,
-        transactionHash: result.txHash,
-        amountOut,
-        actualRate: route.expectedPrice,
-        gasUsed: result.gasCostActual,
-      };
-    } catch (error) {
-      logger.error(`[DexRoutingService] Treasury swap execution failed for ${fromAsset}→${toAsset}:`, error);
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Treasury swap execution failed',
-      };
-    }
   }
 
   async executeMultipleSwaps(

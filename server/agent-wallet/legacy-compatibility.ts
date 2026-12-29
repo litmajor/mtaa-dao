@@ -29,15 +29,10 @@ export class NetworkConfig {
  */
 export class WalletManager {
   /**
-   * Create a new random wallet
+   * Retired: server-side wallet/mnemonic generation is disabled.
    */
-  static createWallet() {
-    const wallet = ethers.Wallet.createRandom();
-    return {
-      address: wallet.address,
-      privateKey: wallet.privateKey,
-      mnemonic: wallet.mnemonic?.phrase || '',
-    };
+  static createWallet(): never {
+    throw new Error('CUSTODIAL_KEY_GENERATION_RETIRED: Wallets must be generated client-side.');
   }
 
   /**
@@ -76,19 +71,10 @@ export class WalletManager {
   }
 
   /**
-   * Create wallet from mnemonic
+   * Retired: server-side mnemonic recovery is disabled.
    */
-  static createWalletFromMnemonic(mnemonic: string, index: number = 0) {
-    try {
-      const creds = recoverWalletFromMnemonic(mnemonic, `m/44'/60'/0'/0/${index}`);
-      return {
-        address: creds.address,
-        privateKey: creds.privateKey,
-        mnemonic: creds.mnemonic || mnemonic
-      };
-    } catch {
-      throw new Error('Invalid mnemonic');
-    }
+  static createWalletFromMnemonic(_mnemonic: string, _index: number = 0): never {
+    throw new Error('CUSTODIAL_KEY_GENERATION_RETIRED: Mnemonic recovery must run client-side.');
   }
 }
 

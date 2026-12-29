@@ -765,6 +765,11 @@ export async function castVote(
 ) {
   const proposal = state.proposals.get(proposalId);
   if (!proposal) throw new Error(`Proposal ${proposalId} not found`);
+  if (Array.from(state.votes.values()).some(
+    (vote) => vote.proposalId === proposalId && vote.voterWalletId === voterWalletId,
+  )) {
+    throw new Error('Already voted on this proposal');
+  }
   const voteId = makeId("vote");
   const record: VoteRecord = {
     id: voteId,

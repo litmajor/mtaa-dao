@@ -132,6 +132,11 @@ router.get(
       res.json({
         success: true,
         daoId,
+        accounting: {
+          basis: 'indexed_cusd_treasury_positions',
+          recordedWalletTransactionJournal: 'separate',
+          pendingBalanceMeaning: 'pending_withdrawals_only',
+        },
         balances: {
           total: balance.total,
           available: balance.available,

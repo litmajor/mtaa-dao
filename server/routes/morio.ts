@@ -47,7 +47,14 @@ async function userHasDaoAccess(userId: string, daoId: string): Promise<boolean>
   const membership = await db
     .select()
     .from(daoMemberships)
-    .where(and(eq(daoMemberships.daoId, daoId), eq(daoMemberships.userId, userId)))
+    .where(
+      and(
+        eq(daoMemberships.daoId, daoId),
+        eq(daoMemberships.userId, userId),
+        eq(daoMemberships.status, 'approved'),
+        eq(daoMemberships.isBanned, false)
+      )
+    )
     .limit(1);
   return membership.length > 0;
 }

@@ -7,6 +7,7 @@ import "./index.css";
 import { installTokens } from "./styles/tokens";
 import { ToastProvider } from "./components/ui/ToastProvider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getQueryFn } from "./lib/queryClient";
 import { HelmetProvider } from "react-helmet-async";
 import AppLoading from "./components/ui/app-loading";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -18,6 +19,7 @@ import { wagmiConfig } from "./config/wagmi";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      queryFn: getQueryFn({ on401: "throw" }),
       retry: 1,
       refetchOnWindowFocus: false,
       staleTime: 1000 * 60 * 5, // 5 minutes

@@ -5,6 +5,7 @@ import { daos, users, proposals, votes, telegramAuditLog } from '../../shared/sc
 import { eq, and, desc } from 'drizzle-orm';
 import { processVoteCallback } from '../telegram/callbacks/vote.callback';
 import { recordTelegramStartAttribution } from '../services/referral-engine';
+import { ProposalVoteError, recordProposalVote } from '../services/proposalVotingIntegrity';
 
 const router = Router();
 
@@ -342,46 +343,13 @@ async function handleVote(
       return;
     }
 
-    const existingVote = await db.query.votes.findFirst({
-      where: and(
-        eq(votes.proposalId, proposalId),
-        eq(votes.userId, user.id)
-      ),
-    });
-
-    if (existingVote) {
-      await sendTelegramMessage(
-        chatId,
-        '❌ You have already voted on this proposal. Cannot vote twice.'
-      );
-      return;
-    }
-
-    await db.transaction(async (tx) => {
-      await tx.insert(votes).values({
-        proposalId,
-        userId: user.id,
-        daoId: proposal.daoId,
-        voteType: voteValue ? 'yes' : 'no',
-        weight: '1.00',
-        votingPower: String(votingPower),
-        isDelegated: false,
-      });
-
-      const nextYesVotes = (proposal.yesVotes ?? 0) + (voteValue ? 1 : 0);
-      const nextNoVotes = (proposal.noVotes ?? 0) + (voteValue ? 0 : 1);
-      const nextForVotes = (proposal.forVotes ?? 0) + (voteValue ? 1 : 0);
-      const nextAgainstVotes = (proposal.againstVotes ?? 0) + (voteValue ? 0 : 1);
-
-      await tx.update(proposals)
-        .set({
-          yesVotes: nextYesVotes,
-          noVotes: nextNoVotes,
-          forVotes: nextForVotes,
-          againstVotes: nextAgainstVotes,
-          updatedAt: new Date(),
-        })
-        .where(eq(proposals.id, proposalId));
+    await recordProposalVote({
+      proposalId,
+      daoId: proposal.daoId,
+      userId: user.id,
+      voteType: voteValue ? 'yes' : 'no',
+      votingPower: String(votingPower),
+      incrementLegacyCountAliases: true,
     });
 
     await sendTelegramMessage(
@@ -390,6 +358,10 @@ async function handleVote(
     );
   } catch (error) {
     console.error('Vote command error:', error);
+    if (error instanceof ProposalVoteError && error.code === 'duplicate_vote') {
+      await sendTelegramMessage(chatId, '❌ You have already voted on this proposal. Cannot vote twice.');
+      return;
+    }
     await sendTelegramMessage(
       chatId,
       '❌ Error processing your vote. Please try again.'

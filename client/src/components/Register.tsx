@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Eye, EyeOff, Mail, Lock, AlertCircle, UserPlus, Check, Phone, Send, Sparkles, Shield, Zap, ArrowLeft } from 'lucide-react';
 import { HeroLogo } from '@/components/ui/logo';
+import { normalizePhoneNumber } from '@shared/phoneUtils';
 import OAuthConfirmationDialog from './OAuthConfirmationDialog';
 
 export default function StunningRegister() {
@@ -30,6 +31,22 @@ export default function StunningRegister() {
   const [oauthConfirmProvider] = useState<'google' | 'telegram'>(() =>
     new URLSearchParams(window.location.search).get('provider') === 'google' ? 'google' : 'telegram'
   );
+  const [referralCode] = useState<string>(() => {
+    const fromQuery = new URLSearchParams(window.location.search).get('ref')?.trim();
+    if (fromQuery) {
+      try {
+        sessionStorage.setItem('mtaa_referral_code', fromQuery);
+      } catch {
+        // ignore storage errors
+      }
+      return fromQuery;
+    }
+    try {
+      return sessionStorage.getItem('mtaa_referral_code')?.trim() || '';
+    } catch {
+      return '';
+    }
+  });
   
   // Extended country code map with popular African countries first
   const countryCodes: Record<string, { flag: string; name: string }> = {
@@ -91,7 +108,7 @@ export default function StunningRegister() {
   // Update full phone when country code or phone number changes
   useEffect(() => {
     if (method === 'phone') {
-      const fullPhone = `${countryCode}${phoneNumber}`;
+      const fullPhone = normalizePhoneNumber(`${countryCode}${phoneNumber}`, countryCode);
       setPhone(fullPhone);
       
       if (countryCodes[countryCode]) {
@@ -210,7 +227,8 @@ export default function StunningRegister() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
           ...(method === 'email' ? { email } : { phone }),
-          password
+          password,
+          ...(referralCode ? { referralCode } : {})
         })
       });
 
@@ -240,13 +258,20 @@ export default function StunningRegister() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...(method === 'email' ? { email } : { phone }),
-          otp
+          otp,
+          ...(referralCode ? { referralCode } : {})
         })
       });
 
       if (!response.ok) {
         const data = await response.json();
         throw new Error(data.error || 'OTP verification failed');
+      }
+
+      try {
+        sessionStorage.removeItem('mtaa_referral_code');
+      } catch {
+        // ignore storage errors
       }
 
       setStep('success');
@@ -433,9 +458,12 @@ export default function StunningRegister() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      window.location.href = '/api/auth/telegram/init?mode=register';
+                    }}
                     className="w-full flex items-center justify-center py-4 px-6 bg-slate-800/50 hover:bg-slate-700/50 border border-slate-600 rounded-lg text-white transition-all duration-300 transform hover:scale-105 backdrop-blur-sm group"
                   >
-                    <Send className="w-6 h-6 mr-3 transition-transform duration-300 group-hover:scale-110" />
+                    <Send className="w-6 h-6 mr-3 text-sky-400 transition-transform duration-300 group-hover:scale-110" />
                     <span className="font-medium">Continue with Telegram</span>
                   </button>
                 </div>
@@ -559,7 +587,7 @@ export default function StunningRegister() {
                           id="register-phone"
                           type="tel"
                           className="w-full pl-12 pr-4 py-4 bg-slate-800/50 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-transparent transition-all duration-300 backdrop-blur-sm group-hover:bg-slate-800/70"
-                          placeholder="712345678"
+                          placeholder="0712345678 or 0112345678"
                           value={phoneNumber}
                           onChange={(e) => setPhoneNumber(e.target.value.replace(/\D/g, ''))}
                           required

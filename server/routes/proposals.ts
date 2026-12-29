@@ -5,6 +5,7 @@ import { eq, and, desc, sql } from 'drizzle-orm';
 import { isAuthenticated } from '../auth';
 import { createRateLimiter } from '../middleware/rateLimiting';
 import { z } from 'zod';
+import { ProposalVoteError, recordProposalVote } from '../services/proposalVotingIntegrity';
 
 const router = express.Router();
 
@@ -286,39 +287,18 @@ router.post('/:proposalId/emoji-vote', isAuthenticated, proposalVoteLimiter, asy
       return res.status(400).json({ error: 'Invalid vote option' });
     }
 
-    // Check if already voted
-    const existing = await db.select().from(votes)
-      .where(
-        and(
-          eq(votes.proposalId, proposalId),
-          eq(votes.userId, userId)
-        )
-      )
-      .limit(1);
-
-    if (existing.length > 0) {
-      return res.status(400).json({ error: 'Already voted on this proposal' });
-    }
-
     // Get proposal details for activity award
     const proposalData = await db.select().from(proposals)
       .where(eq(proposals.id, proposalId))
       .limit(1);
 
-    // Record vote (only happens once per user per proposal - DB constraint)
-    await db.insert(votes).values({
+    await recordProposalVote({
       proposalId,
-      userId: isAnonymous ? 'guest' : userId,
-      daoId: req.body.daoId || (proposalData.length > 0 ? proposalData[0].daoId : ''),
+      userId,
+      daoId: req.body.daoId,
       voteType: vote,
-      votingPower: '1',
+      isAnonymous,
     });
-
-    // Update proposal counts
-    const updateField = vote === 'yes' ? 'yesVotes' : vote === 'no' ? 'noVotes' : 'abstainVotes';
-    await db.update(proposals)
-      .set({ [updateField]: sql`${proposals[updateField]} + 1` })
-      .where(eq(proposals.id, proposalId));
 
     // Award activity points (fire and forget)
     // Points are awarded once per vote since votes are unique per user per proposal (enforced by DB)
@@ -337,6 +317,9 @@ router.post('/:proposalId/emoji-vote', isAuthenticated, proposalVoteLimiter, asy
 
     res.json({ success: true, vote, isAnonymous, pointsAwarded: !isAnonymous ? 5 : 0 });
   } catch (error: any) {
+    if (error instanceof ProposalVoteError) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
     console.error('Emoji vote error:', error);
     res.status(500).json({ error: 'Failed to submit vote' });
   }

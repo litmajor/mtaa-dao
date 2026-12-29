@@ -3,9 +3,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   HeaderNav,
-  HeaderNavItem,
-  NotificationItem,
-  UserMenuItem,
+  type HeaderNavItem,
+  type NotificationItem,
+  type UserMenuItem,
 } from './header-nav';
 
 describe('HeaderNav', () => {
@@ -164,7 +164,7 @@ describe('HeaderNav', () => {
     const bellButtons = screen.getAllByRole('button');
     
     // Find the bell button (it's the one with the count badge)
-    const notificationButton = bellButtons.find(btn => 
+    const notificationButton = bellButtons.find((btn: HTMLElement) =>
       btn.querySelector('[class*="bg-red-500"]')
     );
     
@@ -192,7 +192,7 @@ describe('HeaderNav', () => {
     );
     
     const buttons = screen.getAllByRole('button');
-    const notificationButton = buttons.find(btn => 
+    const notificationButton = buttons.find((btn: HTMLElement) =>
       btn.querySelector('[class*="bg-red-500"]')
     );
     
@@ -220,7 +220,7 @@ describe('HeaderNav', () => {
     );
     
     const buttons = screen.getAllByRole('button');
-    const notificationButton = buttons.find(btn => 
+    const notificationButton = buttons.find((btn: HTMLElement) =>
       btn.querySelector('[class*="bg-red-500"]')
     );
     
@@ -404,7 +404,7 @@ describe('HeaderNav', () => {
     );
     
     const buttons = screen.getAllByRole('button');
-    const notificationButton = buttons.find(btn => 
+    const notificationButton = buttons.find((btn: HTMLElement) =>
       btn.querySelector('[class*="bg-red-500"]')
     );
     

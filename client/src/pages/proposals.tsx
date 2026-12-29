@@ -14,6 +14,10 @@ import { ProposalLeaderboard } from "../components/proposal_leaderboard";
 import DaoChat from "../components/dao-chat";
 import { authFetchWrapper } from "@/utils/authClient";
 import { t } from '@/lib/uiLabels';
+import { useAuth } from '@/contexts/auth-context';
+import { useDaoContext } from '@/contexts/dao-context';
+import { WorkspaceHeader } from '@/components/layouts/WorkspaceHeader';
+import { EmptyState, ErrorState, LoadingState } from '@/components/ui/fintech-states';
 
 export default function Proposals() {
   const [selectedProposal, setSelectedProposal] = useState<any>(null);
@@ -21,6 +25,8 @@ export default function Proposals() {
   const [filter, setFilter] = useState("all");
   const [showChat, setShowChat] = useState(false);
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const { selectedDao, selectedDaoId } = useDaoContext();
 
   // Fetch proposals (live data)
   // There is no global /api/proposals route; /api/dashboard/proposals returns active
@@ -97,19 +103,25 @@ export default function Proposals() {
     const hrs = timeRemainingHours(proposal?.endsAt);
     const statusColor = proposal?.status === 'active' ? 'bg-blue-500' : proposal?.status === 'resolved' ? 'bg-green-500' : 'bg-slate-500';
     return (
-      <div className="w-full flex items-center justify-between gap-4 py-3 px-3 rounded-md bg-slate-800/40">
+      <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-3 px-4 rounded-lg bg-card border border-border">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
-            <span className={`inline-block px-2 py-0.5 text-xs rounded ${statusColor} text-white`}>{proposal?.status || 'unknown'}</span>
-            <h3 className="text-sm font-semibold text-white truncate cursor-pointer" onClick={() => handleProposalClick(proposal)}>{proposal?.title}</h3>
+            <span className={`inline-block px-2 py-0.5 text-xs rounded ${statusColor} text-white shrink-0`}>{proposal?.status || 'unknown'}</span>
+            <button
+              type="button"
+              className="text-sm font-semibold text-foreground truncate text-left hover:underline"
+              onClick={() => handleProposalClick(proposal)}
+            >
+              {proposal?.title}
+            </button>
           </div>
-          <div className="text-xs text-slate-400 mt-1 truncate">{proposal?.proposer || proposal?.author || 'Unknown'} • {proposal?.daoName || 'DAO'}</div>
+          <div className="text-xs text-muted-foreground mt-1 truncate">{proposal?.proposer || proposal?.author || 'Unknown'} • {proposal?.daoName || 'Community'}</div>
 
           <div className="mt-2">
-            <div className="w-full bg-slate-700 rounded-full h-2 overflow-hidden">
-              <div className="bg-emerald-400 h-2" style={{ width: `${s.yesPct}%` }} />
+            <div className="w-full bg-muted rounded-full h-2 overflow-hidden">
+              <div className="bg-emerald-500 h-2" style={{ width: `${s.yesPct}%` }} />
             </div>
-            <div className="flex items-center gap-3 text-xs text-slate-400 mt-1">
+            <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
               <div>{s.yesPct}% / {s.noPct}%</div>
               <div>{s.totalVotes} votes</div>
               <div>{hrs === Infinity ? 'No deadline' : `${hrs}h left`}</div>
@@ -117,9 +129,9 @@ export default function Proposals() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="default" onClick={() => { setSelectedProposal(proposal); setShowVotingModal(true); }}>Vote</Button>
-          <Button size="sm" variant="outline" onClick={() => handleProposalClick(proposal)}>View</Button>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button size="sm" variant="default" className="min-h-10" onClick={() => { setSelectedProposal(proposal); setShowVotingModal(true); }}>Vote</Button>
+          <Button size="sm" variant="outline" className="min-h-10" onClick={() => handleProposalClick(proposal)}>View</Button>
         </div>
       </div>
     );
@@ -136,79 +148,84 @@ export default function Proposals() {
 
 
   if (proposalsLoading) {
-    return <div className="p-8 text-center text-lg">Loading {t('proposals').toLowerCase()}...</div>;
+    return (
+      <div className="max-w-7xl mx-auto p-8 flex justify-center">
+        <LoadingState label={`Loading ${t('proposals').toLowerCase()}...`} />
+      </div>
+    );
   }
   if (proposalsError) {
     return (
-      <div className="p-8 text-center">
-        <p className="text-red-500 mb-4">Failed to load {t('proposals').toLowerCase()}: {proposalsError.message}</p>
-        <Button variant="outline" onClick={() => refetchProposals()}>Retry</Button>
+      <div className="max-w-4xl mx-auto p-8">
+        <ErrorState
+          title={`Failed to load ${t('proposals').toLowerCase()}`}
+          message={proposalsError.message}
+          onRetry={() => void refetchProposals()}
+        />
       </div>
     );
   }
   if (!proposals || proposals.length === 0) {
     return (
-      <div className="max-w-2xl mx-auto py-10 px-4 text-center">
-          <h2 className="text-2xl font-bold mb-4">No {t('proposals').toLowerCase()} yet</h2>
-          <p className="text-gray-600 mb-6">Be the first to suggest what your group should do!</p>
-          <Button className="bg-gradient-mtaa text-white px-6 py-3 rounded-xl font-semibold hover:opacity-90" onClick={() => navigate('/daos')} title="Ideas are proposed inside a group — pick one first">
-            <Plus className="mr-2 h-4 w-4" />
-            Suggest an Idea
-          </Button>
-        </div>
+      <div className="max-w-2xl mx-auto py-10 px-4">
+        <EmptyState
+          title={`No ${t('proposals').toLowerCase()} yet`}
+          description="Be the first to suggest what your community should do. Pick a community to create a proposal."
+          actionLabel="Choose a community"
+          onAction={() => navigate('/daos')}
+        />
+      </div>
     );
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-10">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-8">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900 mb-2">Group Decisions</h1>
-          <p className="text-gray-600">Decision Operations Center — prioritize and act.</p>
-        </div>
-        <div className="flex items-center space-x-3">
-          <Button 
-            variant={showChat ? "default" : "outline"}
-            onClick={() => setShowChat(!showChat)}
-            className={showChat ? "bg-mtaa-purple text-white" : ""}
-          >
-            <MessageSquare className="mr-2 h-4 w-4" />
-            {showChat ? "Hide Chat" : "Group Chat"}
-          </Button>
-          <Button className="bg-gradient-mtaa text-white px-6 py-3 rounded-xl font-semibold hover:opacity-90" onClick={() => navigate('/daos')} title="Ideas are proposed inside a group — pick one first">
-            <Plus className="mr-2 h-4 w-4" />
-            Suggest an Idea
-          </Button>
-        </div>
-      </div>
+      <WorkspaceHeader
+        environment="okedi"
+        title="Community decisions"
+        description="Review active proposals, vote on community decisions and track quorum."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant={showChat ? "default" : "outline"}
+              onClick={() => setShowChat(!showChat)}
+            >
+              <MessageSquare className="mr-2 h-4 w-4" aria-hidden="true" />
+              {showChat ? "Hide Chat" : "Group Chat"}
+            </Button>
+            <Button
+              onClick={() => navigate(selectedDaoId ? `/dao/${selectedDaoId}/governance` : '/daos')}
+            >
+              <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+              Suggest an Idea
+            </Button>
+          </div>
+        }
+      />
 
       {/* Filters */}
-      <div className="flex items-center space-x-4 mb-4">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
-          variant={filter === "all" ? "default" : "outline"}
+          variant={filter === "all" ? "primary" : "outline"}
+          aria-pressed={filter === "all"}
           onClick={() => setFilter("all")}
-          className={filter === "all" ? "bg-mtaa-orange text-white" : ""}
         >
           All
         </Button>
         <Button
-          variant={filter === "active" ? "default" : "outline"}
+          variant={filter === "active" ? "primary" : "outline"}
+          aria-pressed={filter === "active"}
           onClick={() => setFilter("active")}
-          className={filter === "active" ? "bg-mtaa-orange text-white" : ""}
         >
           Active
         </Button>
         <Button
-          variant={filter === "ended" ? "default" : "outline"}
+          variant={filter === "ended" ? "primary" : "outline"}
+          aria-pressed={filter === "ended"}
           onClick={() => setFilter("ended")}
-          className={filter === "ended" ? "bg-mtaa-orange text-white" : ""}
         >
           Ended
-        </Button>
-        <Button variant="outline" size="sm">
-          <Filter className="mr-2 h-4 w-4" />
-          More Filters
         </Button>
       </div>
 
@@ -217,33 +234,34 @@ export default function Proposals() {
         {/* Proposals Section (primary) */}
         <div className="space-y-6 lg:col-span-2">
           {filteredProposals?.length === 0 ? (
-            <div className="text-center py-12">
-              <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                <Plus className="h-8 w-8 text-gray-400" />
-              </div>
-              <h3 className="text-lg font-medium text-gray-900 mb-2">No proposals found</h3>
-              <p className="text-gray-600 mb-4">Be the first to create a proposal for your community</p>
-              <Button className="bg-gradient-mtaa text-white px-6 py-3 rounded-xl font-semibold hover:opacity-90">
-                <Plus className="mr-2 h-4 w-4" />
-                Create Proposal
-              </Button>
-            </div>
+            <EmptyState
+              title="No proposals match this filter"
+              description="Try switching filters or create a proposal inside one of your communities."
+              actionLabel={filter !== 'all' ? 'Show all proposals' : 'Choose a community'}
+              onAction={() => {
+                if (filter !== 'all') {
+                  setFilter('all');
+                } else {
+                  navigate('/daos');
+                }
+              }}
+            />
           ) : (
             <div>
               {/* Governance Summary Layer */}
-              <div className="flex flex-wrap items-center gap-3 mb-4">
-                <div className="px-3 py-1 rounded bg-slate-800/50 text-white text-sm">{activeCount} Active Proposals</div>
-                <div className="px-3 py-1 rounded bg-slate-800/30 text-sm">{participationApprox}% Participation</div>
-                <div className="px-3 py-1 rounded bg-amber-700/10 text-sm">{criticalVotes} Critical</div>
-                <div className="px-3 py-1 rounded bg-orange-600/10 text-sm">{endingSoon.length} Ending Soon</div>
-                <div className="px-3 py-1 rounded bg-slate-800/20 text-sm">Treasury Impact: ${treasuryImpactTotal.toLocaleString()}</div>
+              <div className="flex flex-wrap items-center gap-2 mb-4">
+                <div className="px-3 py-1.5 rounded-md bg-card border border-border text-foreground text-sm font-medium">{activeCount} Active Proposals</div>
+                <div className="px-3 py-1.5 rounded-md bg-card border border-border text-muted-foreground text-sm">{participationApprox}% Participation</div>
+                <div className="px-3 py-1.5 rounded-md bg-warning/10 border border-warning/30 text-warning text-sm">{criticalVotes} Critical</div>
+                <div className="px-3 py-1.5 rounded-md bg-primary/10 border border-primary/30 text-primary text-sm">{endingSoon.length} Ending Soon</div>
+                <div className="px-3 py-1.5 rounded-md bg-card border border-border text-muted-foreground text-sm">Treasury Impact: ${treasuryImpactTotal.toLocaleString()}</div>
               </div>
 
               {/* Active Decision Layer (featured) */}
               {featuredSet.length > 0 && (
                 <div className="grid gap-4 mb-6 lg:grid-cols-2">
                   {featuredSet.map((p:any) => (
-                    <div key={p.id} className="p-4 bg-slate-800/40 rounded-md">
+                    <div key={p.id} className="p-4 bg-card border border-border rounded-xl">
                       {p.proposalType === 'poll' ? (
                         <PollProposalCard proposal={p} />
                       ) : (
@@ -273,17 +291,35 @@ export default function Proposals() {
 
         {/* Chat Panel (collapsible slide-in) */}
         {showChat && (
-          <div className="fixed right-4 top-16 w-96 max-w-full h-[80vh] bg-slate-900/95 rounded-md shadow-lg z-50 overflow-hidden">
-            <div className="flex items-center justify-between p-2 border-b border-slate-700">
-              <div className="text-sm font-semibold">Discussion</div>
+          <div
+            role="dialog"
+            aria-label="Community discussion"
+            className="fixed right-4 top-20 w-96 max-w-[calc(100vw-2rem)] h-[75vh] bg-card text-card-foreground border border-border rounded-xl shadow-xl z-50 overflow-hidden flex flex-col"
+          >
+            <div className="flex items-center justify-between p-3 border-b border-border">
+              <div className="text-sm font-semibold text-foreground">
+                {selectedDao ? `${selectedDao.name} Discussion` : 'Community Discussion'}
+              </div>
               <Button size="sm" variant="ghost" onClick={() => setShowChat(false)}>Close</Button>
             </div>
-            <div className="p-2 h-full overflow-auto">
-              <DaoChat 
-                daoId="default-dao" // TODO: Get actual DAO ID from context
-                daoName="Community DAO"
-                currentUserId="user-123" // TODO: Get actual user ID from auth
-              />
+            <div className="p-3 flex-1 overflow-auto">
+              {selectedDaoId && user?.id ? (
+                <DaoChat
+                  daoId={selectedDaoId}
+                  daoName={selectedDao?.name || 'Community'}
+                  currentUserId={user.id}
+                />
+              ) : (
+                <EmptyState
+                  title="Select a community"
+                  description="Choose a community from the selector or Communities page to open its discussion."
+                  actionLabel="Browse communities"
+                  onAction={() => {
+                    setShowChat(false);
+                    navigate('/daos');
+                  }}
+                />
+              )}
             </div>
           </div>
         )}

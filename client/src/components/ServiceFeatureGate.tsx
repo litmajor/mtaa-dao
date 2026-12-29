@@ -79,19 +79,19 @@ export const ServiceFeatureGate: React.FC<ServiceFeatureGateProps> = ({
     <div
       className={
         inline
-          ? 'rounded-2xl border border-[#FF7F3F]/30 bg-card text-card-foreground p-6 shadow-sm'
-          : 'w-full max-w-xl rounded-2xl border border-[#FF7F3F]/30 bg-card text-card-foreground p-8 shadow-lg'
+            ? 'rounded-2xl border border-warning/30 bg-card text-card-foreground p-6 shadow-sm'
+            : 'w-full max-w-xl rounded-2xl border border-warning/30 bg-card text-card-foreground p-8 shadow-lg'
       }
       role="region"
       aria-label={heading}
     >
       <div className="flex items-start gap-4">
-        <div className="w-11 h-11 rounded-xl bg-[#FF7F3F]/15 border border-[#FF7F3F]/30 flex items-center justify-center flex-shrink-0">
-          <Lock className="w-5 h-5 text-[#FF7F3F]" aria-hidden="true" />
+        <div className="w-11 h-11 rounded-xl bg-warning/15 border border-warning/30 flex items-center justify-center flex-shrink-0">
+          <Lock className="w-5 h-5 text-warning" aria-hidden="true" />
         </div>
         <div className="flex-1 min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF7F3F]/15 px-2.5 py-0.5 text-xs font-semibold text-[#FF7F3F]">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-warning/15 px-2.5 py-0.5 text-xs font-semibold text-warning">
               <Wrench className="w-3 h-3" aria-hidden="true" />
               Feature Gated
             </span>
@@ -108,7 +108,7 @@ export const ServiceFeatureGate: React.FC<ServiceFeatureGateProps> = ({
             {fallbackHref && (
               <Link
                 to={fallbackHref}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#FF7F3F] px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-[#E56D2E] transition-colors"
+                className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:brightness-95 transition-colors"
               >
                 {fallbackLabel}
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />

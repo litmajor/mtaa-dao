@@ -26,6 +26,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { authClient } from '@/utils/authClient';
+import { useAuth } from '@/contexts/auth-context';
 import { Money } from '@/components/ui/money';
 import {
   EmptyState,
@@ -35,7 +36,7 @@ import {
 } from '@/components/ui/fintech-states';
 
 type ActivityCategory = 'alert' | 'deposit' | 'withdrawal' | 'swap' | 'lending' | 'bot' | 'transfer';
-type ActivityStatus = 'pending' | 'confirmed' | 'completed' | 'failed';
+type ActivityStatus = 'pending' | 'confirmed' | 'completed' | 'failed' | 'unknown';
 
 interface ActivityItem {
   id: string;
@@ -66,11 +67,14 @@ function formatRelativeTime(date: Date): string {
 }
 
 function normalizeStatus(raw: unknown): ActivityStatus {
-  const s = String(raw || '').toLowerCase();
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!s) return 'unknown' as ActivityStatus;
   if (s.includes('fail') || s.includes('error') || s.includes('revert')) return 'failed';
   if (s.includes('pend') || s.includes('init') || s.includes('await') || s.includes('bridg')) return 'pending';
   if (s.includes('confirm')) return 'confirmed';
-  return 'completed';
+  if (s.includes('complete') || s.includes('settle') || s === 'success' || s === 'successful' || s === 'paid') return 'completed';
+  if (s === 'recorded') return 'confirmed';
+  return 'unknown';
 }
 
 function mapTxCategory(txType: string): { category: ActivityCategory; direction: 'in' | 'out' | 'neutral'; label: string } {
@@ -92,6 +96,7 @@ function mapTxCategory(txType: string): { category: ActivityCategory; direction:
 
 export default function ActivityPage() {
   const navigate = useNavigate();
+  const { identityTransition: { userId, isTransitionSettled } } = useAuth();
   const [activeTab, setActiveTab] = useState<'all' | 'alerts' | 'deposits' | 'withdrawals' | 'defi'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'failed'>('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -104,14 +109,15 @@ export default function ActivityPage() {
     refetch,
     isFetching,
   } = useQuery<ActivityItem[]>({
-    queryKey: ['unified-activity-feed'],
-    queryFn: async () => {
+    queryKey: ['identity', userId, 'activity', 'unified-feed'],
+    enabled: isTransitionSettled && Boolean(userId),
+    queryFn: async ({ signal }) => {
       const [txRes, rampRes, alertRes, notifRes, botRes] = await Promise.allSettled([
-        authClient.get<any>('/api/v1/wallets/transactions'),
-        authClient.get<any>('/api/v1/yuki/ramps/history'),
-        authClient.get<any>('/api/v1/yuki/alerts'),
-        authClient.get<any>('/api/notifications'),
-        authClient.get<any>('/api/v1/yuki/strategies/executions'),
+        authClient.get<any>('/api/v1/wallets/transactions', { signal }),
+        authClient.get<any>('/api/v1/yuki/ramps/history', { signal }),
+        authClient.get<any>('/api/v1/yuki/alerts', { signal }),
+        authClient.get<any>('/api/notifications', { signal }),
+        authClient.get<any>('/api/v1/yuki/strategies/executions', { signal }),
       ]);
 
       const feed: ActivityItem[] = [];
@@ -131,8 +137,8 @@ export default function ActivityPage() {
             direction: meta.direction,
             title: tx.description || `${meta.label} ${tx.currency || ''}`.trim(),
             subtitle: tx.walletAddress ? `Wallet ${String(tx.walletAddress).slice(0, 6)}…${String(tx.walletAddress).slice(-4)}` : 'Wallet Transaction',
-            amount: Number(tx.amount || 0),
-            currency: tx.currency || 'CELO',
+            amount: tx.amount === null || tx.amount === undefined ? undefined : Number(tx.amount),
+            currency: typeof tx.currency === 'string' && tx.currency.trim() ? tx.currency.trim() : undefined,
             status: normalizeStatus(tx.status),
             timestamp: new Date(tx.createdAt || Date.now()),
             reference: tx.transactionHash || tx.id,
@@ -156,7 +162,13 @@ export default function ActivityPage() {
               : `Cash Out ${r.sourceToken || 'USDC'} → M-Pesa KES`,
             subtitle: `${r.chain || 'celo'} • ${r.phoneNumber || 'Mobile Money'}`,
             amount: Number(r.fiatAmount || r.cryptoAmount || 0),
-            currency: isDeposit ? 'KES' : r.sourceToken || 'USDC',
+            currency: isDeposit
+              ? 'KES'
+              : typeof r.sourceToken === 'string' && r.sourceToken.trim()
+                ? r.sourceToken.trim()
+                : typeof r.currency === 'string' && r.currency.trim()
+                  ? r.currency.trim()
+                  : undefined,
             status: normalizeStatus(r.status),
             timestamp: new Date(r.createdAt || Date.now()),
             reference: r.referenceId || r.id,
@@ -298,13 +310,13 @@ export default function ActivityPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white py-6 px-4 sm:px-6">
+    <div className="min-h-screen bg-background text-foreground py-6 px-4 sm:px-6">
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold text-white">Activity &amp; Alerts</h1>
-            <p className="text-sm text-slate-400 mt-1">
+            <h1 className="text-3xl font-bold text-foreground">Activity &amp; Alerts</h1>
+            <p className="text-sm text-muted-foreground mt-1">
               Live deposits, withdrawals, swaps, lending actions, bots, and security alerts
             </p>
           </div>
@@ -314,9 +326,8 @@ export default function ActivityPage() {
               size="sm"
               onClick={() => void refetch()}
               disabled={isFetching}
-              className="border-slate-700 text-slate-200 hover:bg-slate-800"
             >
-              <RefreshCw className={`w-4 h-4 mr-1.5 ${isFetching ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 mr-1.5 ${isFetching ? 'animate-spin' : ''}`} aria-hidden="true" />
               Refresh
             </Button>
             <Button
@@ -324,9 +335,8 @@ export default function ActivityPage() {
               size="sm"
               onClick={exportCsv}
               disabled={filtered.length === 0}
-              className="border-slate-700 text-slate-200 hover:bg-slate-800"
             >
-              <Download className="w-4 h-4 mr-1.5" />
+              <Download className="w-4 h-4 mr-1.5" aria-hidden="true" />
               Export CSV
             </Button>
           </div>
@@ -334,34 +344,35 @@ export default function ActivityPage() {
 
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card className="bg-slate-900/90 border-slate-800 p-4">
-            <p className="text-xs text-slate-400">Active Alerts</p>
-            <p className="text-2xl font-bold text-amber-400 tabular-nums mt-1">{counts.alerts}</p>
+          <Card className="bg-card border-border p-4">
+            <p className="text-xs text-muted-foreground">Active Alerts</p>
+            <p className="text-2xl font-bold text-warning tabular-nums mt-1">{counts.alerts}</p>
           </Card>
-          <Card className="bg-slate-900/90 border-slate-800 p-4">
-            <p className="text-xs text-slate-400">Deposits</p>
-            <p className="text-2xl font-bold text-emerald-400 tabular-nums mt-1">{counts.deposits}</p>
+          <Card className="bg-card border-border p-4">
+            <p className="text-xs text-muted-foreground">Deposits</p>
+            <p className="text-2xl font-bold text-success tabular-nums mt-1">{counts.deposits}</p>
           </Card>
-          <Card className="bg-slate-900/90 border-slate-800 p-4">
-            <p className="text-xs text-slate-400">Withdrawals</p>
-            <p className="text-2xl font-bold text-rose-400 tabular-nums mt-1">{counts.withdrawals}</p>
+          <Card className="bg-card border-border p-4">
+            <p className="text-xs text-muted-foreground">Withdrawals</p>
+            <p className="text-2xl font-bold text-danger tabular-nums mt-1">{counts.withdrawals}</p>
           </Card>
-          <Card className="bg-slate-900/90 border-slate-800 p-4">
-            <p className="text-xs text-slate-400">Pending Items</p>
-            <p className="text-2xl font-bold text-sky-400 tabular-nums mt-1">{counts.pending}</p>
+          <Card className="bg-card border-border p-4">
+            <p className="text-xs text-muted-foreground">Pending Items</p>
+            <p className="text-2xl font-bold text-info tabular-nums mt-1">{counts.pending}</p>
           </Card>
         </div>
 
         {/* Search & Filters */}
-        <Card className="bg-slate-900/90 border-slate-800 p-4 space-y-4">
-          <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2">
-            <Search className="w-4 h-4 text-slate-400" />
+        <Card className="bg-card border-border p-4 space-y-4">
+          <div className="flex items-center gap-2 bg-background border border-input rounded-lg px-3 py-2">
+            <Search className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
             <input
               type="text"
+              aria-label="Search activity"
               placeholder="Search deposits, withdrawals, alerts, hashes..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="bg-transparent outline-none flex-1 text-sm text-white placeholder:text-slate-500"
+              className="bg-transparent outline-none flex-1 text-sm text-foreground placeholder:text-muted-foreground"
             />
           </div>
 
@@ -461,10 +472,10 @@ export default function ActivityPage() {
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
-                  {typeof item.amount === 'number' && item.amount > 0 && (
+                  {typeof item.amount === 'number' && (
                     <Money
                       amount={item.amount}
-                      currency={item.currency || 'CELO'}
+                      currency={item.currency}
                       direction={item.direction}
                       size="sm"
                     />
@@ -493,12 +504,12 @@ export default function ActivityPage() {
               </DialogHeader>
 
               <div className="space-y-4">
-                {typeof selectedItem.amount === 'number' && selectedItem.amount > 0 && (
+                {typeof selectedItem.amount === 'number' && (
                   <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 flex items-center justify-between">
                     <span className="text-xs text-slate-400">Amount</span>
                     <Money
                       amount={selectedItem.amount}
-                      currency={selectedItem.currency || 'CELO'}
+                      currency={selectedItem.currency}
                       direction={selectedItem.direction}
                       size="lg"
                     />
@@ -526,10 +537,11 @@ export default function ActivityPage() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-label="Copy reference"
                       onClick={() => navigator.clipboard?.writeText(selectedItem.reference || '')}
                       className="text-slate-300 hover:text-white"
                     >
-                      <Copy className="w-4 h-4" />
+                      <Copy className="w-4 h-4" aria-hidden="true" />
                     </Button>
                   </div>
                 )}

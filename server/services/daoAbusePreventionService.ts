@@ -10,11 +10,20 @@ const COOLDOWN_DAYS = 7;
 const MIN_SOCIAL_PROOF = 2; // Minimum verifiers needed
 const DAO_NFT_COST_MTAA = 10;
 
-interface DaoCreationCheck {
+export interface DaoCreationCheck {
   canCreate: boolean;
   reason?: string;
   cooldownEndsAt?: Date;
   verificationsNeeded?: number;
+}
+
+type DaoAbuseExecutor = Pick<typeof db, 'select' | 'insert'>;
+
+export class DaoCreationEligibilityError extends Error {
+  constructor(readonly check: DaoCreationCheck) {
+    super(check.reason || 'DAO creation is not currently allowed');
+    this.name = 'DaoCreationEligibilityError';
+  }
 }
 
 interface SocialVerificationRequest {
@@ -29,14 +38,16 @@ export class DaoAbusePreventionService {
   /**
    * Check if user can create a new DAO
    */
-  async canUserCreateDao(userId: string): Promise<DaoCreationCheck> {
+  async canUserCreateDao(userId: string, executor: DaoAbuseExecutor = db): Promise<DaoCreationCheck> {
     try {
       // 1. Check phone/wallet verification
-      const user = await db.query.users.findFirst({
-        where: eq(users.id, userId)
-      });
+      const [user] = await executor.select({
+        phoneVerified: users.phoneVerified,
+        walletAddress: users.walletAddress,
+        walletVerifiedAt: users.walletVerifiedAt,
+      }).from(users).where(eq(users.id, userId)).limit(1);
 
-      if (!user || (!user.phoneVerified && !user.walletAddress)) {
+      if (!user || (!user.phoneVerified && !(user.walletAddress && user.walletVerifiedAt))) {
         return {
           canCreate: false,
           reason: 'Phone number or wallet verification required before creating a DAO'
@@ -44,10 +55,12 @@ export class DaoAbusePreventionService {
       }
 
       // 2. Check cooldown period - get last DAO creation from tracker
-      const lastCreation = await db.query.daoCreationTracker.findFirst({
-        where: eq(daoCreationTracker.userId, userId),
-        orderBy: [desc(daoCreationTracker.createdAt)]
-      });
+      const [lastCreation] = await executor.select({
+        createdAt: daoCreationTracker.createdAt,
+      }).from(daoCreationTracker)
+        .where(eq(daoCreationTracker.userId, userId))
+        .orderBy(desc(daoCreationTracker.createdAt))
+        .limit(1);
 
       if (lastCreation?.createdAt) {
         const cooldownEnd = new Date(lastCreation.createdAt);
@@ -72,15 +85,28 @@ export class DaoAbusePreventionService {
   /**
    * Record DAO creation and enforce limits
    */
-  async recordDaoCreation(userId: string, daoId: string, verificationMethod: 'phone' | 'wallet') {
+  async recordDaoCreation(
+    userId: string,
+    daoId: string,
+    verificationMethod: 'phone' | 'wallet',
+    executor: DaoAbuseExecutor = db,
+    spawnReference?: string,
+  ) {
     try {
       // Record in creation tracker
-      await db.insert(daoCreationTracker).values({
+      const record = {
         userId,
         daoId,
         verificationMethod,
-        isVerified: true
-      });
+        isVerified: true,
+        ...(spawnReference ? { spawnReference } : {}),
+      };
+      const insert = executor.insert(daoCreationTracker).values(record);
+      if (spawnReference) {
+        await insert;
+      } else {
+        await insert.onConflictDoNothing();
+      }
 
       this.logger.info(`DAO creation recorded for user ${userId}`, { daoId, verificationMethod });
     } catch (error: any) {

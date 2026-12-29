@@ -2,9 +2,10 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { useQueryClient } from '@tanstack/react-query';
 import authChannel from '../utils/authChannel';
 import {
-  AUTH_QUERY_KEY,
   applySignedOut,
+  revalidateAuthSession,
   useAuth as useAuthStore,
+  type IdentityTransitionState,
   type AuthSessionUser,
 } from '../hooks/useAuth';
 import type { UserRole } from './navigation-context';
@@ -37,6 +38,7 @@ export interface AuthUser {
 
 export interface AuthContextType {
   user: AuthUser | null;
+  identityTransition: IdentityTransitionState;
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
@@ -47,7 +49,20 @@ export interface AuthContextType {
   refreshSession: () => Promise<void>;
 }
 
+export type { IdentityTransitionState } from '../hooks/useAuth';
+
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+export async function handleAuthChannelEvent(
+  queryClient: ReturnType<typeof useQueryClient>,
+  event: { type: string },
+): Promise<void> {
+  if (event.type === 'logout') {
+    await applySignedOut(queryClient);
+  } else if (event.type === 'login') {
+    await revalidateAuthSession(queryClient);
+  }
+}
 
 const NAV_ROLES: UserRole[] = ['admin', 'manager', 'user', 'viewer'];
 
@@ -86,13 +101,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // per component. Other tabs re-verify against the cookie session rather than trusting a broadcast payload.
   useEffect(() => {
     const unsubscribe = authChannel.onAuthMessage((event) => {
-      if (event.type === 'logout') {
-        applySignedOut(queryClient);
-      } else if (event.type === 'login') {
-        void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY as unknown as unknown[] });
-      }
+      void handleAuthChannelEvent(queryClient, event);
     });
-    const handleSessionInvalid = () => applySignedOut(queryClient);
+    const handleSessionInvalid = () => {
+      void applySignedOut(queryClient);
+    };
     window.addEventListener('auth:session-invalid', handleSessionInvalid);
     return () => {
       unsubscribe();
@@ -145,6 +158,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const value = useMemo<AuthContextType>(() => ({
     user: authUser,
+    identityTransition: store.identityTransition,
     isAuthenticated: store.isAuthenticated,
     isLoading: store.isLoading,
     error: localError ?? store.error,
@@ -153,7 +167,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     switchRole,
     clearError,
     refreshSession,
-  }), [authUser, store.isAuthenticated, store.isLoading, store.error, localError, login, logout, switchRole, clearError, refreshSession]);
+  }), [authUser, store.identityTransition, store.isAuthenticated, store.isLoading, store.error, localError, login, logout, switchRole, clearError, refreshSession]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
@@ -169,6 +183,11 @@ export const useAuth = (): AuthContextType => {
     // Return a safe default to prevent crashes
     return {
       user: null,
+      identityTransition: {
+        userId: null,
+        identityGeneration: 0,
+        isTransitionSettled: false,
+      },
       isAuthenticated: false,
       isLoading: true,
       error: null,

@@ -59,7 +59,31 @@ interface YukiStoreState {
   addAlert: (alert: YukiAlert) => void;
   setPreFilledTrade: (trade: any) => void;
   clearPreFilledTrade: () => void;
+  resetUserState: () => void;
 }
+
+const INITIAL_USER_STATE = {
+  activePersona: null,
+  wsConnected: false,
+  wsConnectionState: 'idle' as WsConnectionState,
+  reconnectAttempts: 0,
+  portfolioTotals: null,
+  positions: [],
+  openOrders: [],
+  connectedExchanges: [],
+  strategies: [],
+  marketOverview: null,
+  currentSentiment: null,
+  activeSignals: [],
+  riskSettings: null,
+  stakingPositions: [],
+  rebalancingStatus: null,
+  algoStatus: null,
+  trades: [],
+  pendingCrossChainTxs: [],
+  alerts: [],
+  preFilledTrade: null,
+};
 
 export const useYukiStore = create<YukiStoreState>((set, get) => ({
   activePersona: null,
@@ -122,4 +146,5 @@ export const useYukiStore = create<YukiStoreState>((set, get) => ({
   addAlert: (alert) => set((state) => ({ alerts: [alert, ...state.alerts].slice(0, 50) })),
   setPreFilledTrade: (trade) => set({ preFilledTrade: trade }),
   clearPreFilledTrade: () => set({ preFilledTrade: null }),
+  resetUserState: () => set(INITIAL_USER_STATE),
 }));

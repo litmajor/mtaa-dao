@@ -126,4 +126,78 @@ describe('authClient refresh logic', () => {
 
     await expect(authClient.get('/api/features/flags')).resolves.toEqual(payload);
   });
+
+  it('does not start a request when the caller signal is already aborted', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch');
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(authClient.get('/api/cancelled', { signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('propagates external cancellation to the in-flight fetch without treating it as auth failure', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation((_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }),
+    );
+    const controller = new AbortController();
+    const request = authClient.get('/api/cancelled', { signal: controller.signal });
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    const requestSignal = fetchMock.mock.calls[0][1]?.signal;
+    expect(requestSignal).not.toBe(controller.signal);
+
+    controller.abort();
+
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requestSignal?.aborted).toBe(true);
+    expect(authChannel.postAuthMessage).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('composes the caller signal and internal timeout, and clears the timeout after the response', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(
+      makeResponse(200, { success: true, data: { ok: true } }),
+    );
+    const controller = new AbortController();
+
+    await expect(authClient.get('/api/fast', {
+      signal: controller.signal,
+      timeoutMs: 1000,
+    })).resolves.toEqual({ ok: true });
+
+    const requestSignal = fetchMock.mock.calls[0][1]?.signal;
+    expect(requestSignal).not.toBe(controller.signal);
+    expect(requestSignal?.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts the composed fetch signal when the internal timeout expires', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation((_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }),
+    );
+    const controller = new AbortController();
+    const request = authClient.get('/api/slow', {
+      signal: controller.signal,
+      timeoutMs: 1000,
+    });
+    const requestAssertion = expect(request).rejects.toThrow('Request timed out');
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    const requestSignal = fetchMock.mock.calls[0][1]?.signal;
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await requestAssertion;
+    expect(requestSignal?.aborted).toBe(true);
+    expect(controller.signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

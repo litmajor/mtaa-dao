@@ -6,6 +6,7 @@ import { users } from '../../shared/schema';
 import { eq, or } from 'drizzle-orm';
 import { generateTokens, verifyPassword } from '../auth';
 import { redis } from '../services/redis';
+import { normalizePhoneNumber } from '../../shared/phoneUtils';
 
 // Account lockout configuration
 const MAX_FAILED_ATTEMPTS = 5;
@@ -14,7 +15,11 @@ const LOCKOUT_DURATION_SECONDS = LOCKOUT_DURATION_MINUTES * 60;
 
 export async function authLoginHandler(req: Request, res: Response) {
   try {
-    const { email, phone, password } = req.body;
+    const rawEmail = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const rawPhone = typeof req.body.phone === 'string' ? normalizePhoneNumber(req.body.phone) : '';
+    const email = rawEmail;
+    const phone = rawPhone;
+    const { password } = req.body;
     const identifier = email || phone;
 
     console.log('[LOGIN] Login attempt for:', identifier);

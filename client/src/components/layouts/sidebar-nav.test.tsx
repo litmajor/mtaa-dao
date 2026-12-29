@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { SidebarNav, SidebarNavItem } from './sidebar-nav';
+import { SidebarNav, type SidebarNavItem } from './sidebar-nav';
 
 describe('SidebarNav', () => {
   const mockItems: SidebarNavItem[] = [
@@ -39,7 +39,8 @@ describe('SidebarNav', () => {
     );
     
     const dashboardButton = screen.getByText('Dashboard').closest('button');
-    expect(dashboardButton).toHaveClass('bg-blue-50', 'text-blue-600');
+    expect(dashboardButton).toHaveClass('bg-blue-50');
+    expect(dashboardButton).toHaveClass('text-blue-600');
   });
 
   it('handles navigation click', async () => {

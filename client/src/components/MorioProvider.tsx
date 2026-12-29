@@ -39,6 +39,11 @@ export function MorioProvider({ children, userId, daoId }: MorioProviderProps) {
     setInitialMessage(undefined);
   };
 
+  useEffect(() => {
+    setIsOpen(false);
+    setInitialMessage(undefined);
+  }, [userId]);
+
   // Auto-show Morio on certain pages or first visit
   useEffect(() => {
     const hasSeenMorio = localStorage.getItem('morio-intro-seen');

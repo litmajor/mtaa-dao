@@ -33,6 +33,7 @@ describe('Tier 3: DAO Creation', () => {
       plan: 'growth',
       subscriptionPlan: 'growth',
       billingStatus: 'active',
+      phoneVerified: true,
       createdAt: new Date(),
       updatedAt: new Date(),
     } as const);
