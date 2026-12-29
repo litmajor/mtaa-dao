@@ -59,6 +59,27 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
     uint256 public constant PROTOCOL_WITHDRAW_FEE_BPS = 25; // 0.25%
     uint256 public constant PROTOCOL_REBALANCE_FEE_BPS = 15; // 0.15%
 
+    // --- Non-custodial bounds -------------------------------------------------
+    // Nothing here lets the admin or manager take depositor funds out of the vault. What they can still
+    // do (trade between registered assets, change the oracle or router) is bounded and delayed so
+    // depositors can leave first, and exitInKind never depends on the oracle, the router or a pause.
+    uint256 public constant CONFIG_DELAY = 3 days;
+    uint256 public constant MAX_SLIPPAGE_BPS_CAP = 500;       // 5% per swap, hard cap
+    uint256 public constant MAX_LOCKUP = 7 days;
+    uint256 public constant MAX_DAILY_TURNOVER_BPS = 2500;    // at most 25% of NAV swapped in a rolling day
+    uint256 public constant MAX_ASSETS = 20;
+
+    enum ConfigKind { ORACLE, ROUTER, STABLECOIN }
+    struct PendingConfig { address value; uint256 executableAfter; }
+    mapping(ConfigKind => PendingConfig) public pendingConfig;
+
+    uint256 public turnoverWindowStart;
+    uint256 public turnoverUsed; // USD, 1e8
+    event ConfigProposed(ConfigKind indexed kind, address value, uint256 executableAfter);
+    event ConfigCancelled(ConfigKind indexed kind);
+    event StablecoinUpdated(address indexed stablecoin);
+    event ExitInKind(address indexed investor, uint256 sharesBurned);
+
     // Track user's last deposit timestamp for withdrawal lockup enforcement
     mapping(address => uint256) private lastDepositTime;
     
@@ -116,21 +137,25 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
      * @param _feeCollector Address to collect performance fees
      * @param _priceOracle Address of price oracle contract
      * @param _uniswapRouter Address of Uniswap router
+     * @param _admin Receives every role; the deployer keeps none
      */
     constructor(
         string memory name,
         string memory symbol,
         address _feeCollector,
         address _priceOracle,
-        address _uniswapRouter
+        address _uniswapRouter,
+        address _admin
     ) ERC20(name, symbol) {
+        require(_admin != address(0), "Invalid admin");
         require(_feeCollector != address(0), "Invalid fee collector");
         require(_priceOracle != address(0), "Invalid price oracle");
         require(_uniswapRouter != address(0), "Invalid router");
         
-        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
-        _grantRole(MANAGER_ROLE, msg.sender);
-        _grantRole(REBALANCER_ROLE, msg.sender);
+        // The deployer keeps nothing. The admin should be a multisig or quorum treasury, never a single key.
+        _grantRole(DEFAULT_ADMIN_ROLE, _admin);
+        _grantRole(MANAGER_ROLE, _admin);
+        _grantRole(REBALANCER_ROLE, _admin);
         
         feeCollector = _feeCollector;
         priceOracle = _priceOracle;
@@ -138,7 +163,7 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
         
         performanceFee = 200; // 2%
         minimumInvestment = 10 * 1e8; // $10 USD
-        maxSlippageBps = 50; // 0.5% default
+        maxSlippageBps = 50; // 0.5% default (hard cap MAX_SLIPPAGE_BPS_CAP)
         withdrawalLockupPeriod = 0;
     }
 
@@ -162,11 +187,15 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
         require(initialAllocation <= 10000, "Allocation cannot exceed 100%");
         
         bytes32 symbolHash = keccak256(abi.encodePacked(symbol));
-        
-        // Only add to active list if not already registered
-        if (!assets[symbolHash].isActive) {
-            activeAssetSymbols.push(symbolHash);
+
+        // A symbol is registered once. Re-registering would reset its tracked balance and could point it at
+        // another token, so a registered symbol is deactivated, never rewritten.
+        require(assets[symbolHash].tokenAddress == address(0), "Symbol already registered");
+        require(activeAssetSymbols.length < MAX_ASSETS, "Too many assets");
+        for (uint256 i = 0; i < activeAssetSymbols.length; ++i) {
+            require(assets[activeAssetSymbols[i]].tokenAddress != tokenAddress, "Token already registered");
         }
+        activeAssetSymbols.push(symbolHash);
         
         assets[symbolHash] = Asset({
             tokenAddress: tokenAddress,
@@ -372,17 +401,21 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
 
     // --- Admin setters for new config ---
 
-    function setStablecoin(address _stablecoin) external onlyRole(DEFAULT_ADMIN_ROLE) {
+    /// @notice First-time stablecoin only. Changing it later goes through proposeConfig and its delay.
+    function initializeStablecoin(address _stablecoin) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        require(stablecoin == address(0), "Stablecoin already set");
         require(_stablecoin != address(0), "Invalid stablecoin");
         stablecoin = _stablecoin;
+        emit StablecoinUpdated(_stablecoin);
     }
 
     function setMaxSlippageBps(uint256 bps) external onlyRole(MANAGER_ROLE) {
-        require(bps <= 1000, "Max slippage too high");
+        require(bps <= MAX_SLIPPAGE_BPS_CAP, "Max slippage too high");
         maxSlippageBps = bps;
     }
 
     function setWithdrawalLockupPeriod(uint256 secondsLock) external onlyRole(MANAGER_ROLE) {
+        require(secondsLock <= MAX_LOCKUP, "Lockup too long");
         withdrawalLockupPeriod = secondsLock;
         emit MinimumInvestmentUpdated(minimumInvestment); // reuse event for visibility (no dedicated event)
     }
@@ -417,6 +450,7 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
             address token = tokenAddresses[i];
             uint256 amt = amounts[i];
             bool buy = isBuy[i];
+            _requireActiveAsset(token);
 
             if (buy) {
                 // Buy token using stablecoin
@@ -436,6 +470,7 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
 
                 uint256 stablePrice = IPriceOracle(priceOracle).getPrice(stablecoin);
                 require(stablePrice > 0, "Stablecoin oracle malfunction");
+                _spendTurnover((amt * stablePrice) / (10 ** stableDecimals));
 
                 uint256 expectedTarget = (amt * stablePrice * (10 ** assetDecimals)) / (pricePerUnit * (10 ** stableDecimals));
                 uint256 minOut = (expectedTarget * (10000 - maxSlippageBps)) / 10000;
@@ -466,6 +501,7 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
                 // normalize decimals so result is in stablecoin token units
                 // formula: expectedStable = (amt * assetPricePerUnit * (10 ** stableDecimals)) / (stablePrice * (10 ** assetDecimals))
                 uint256 expectedStable = (amt * assetPricePerUnit * (10 ** stableDecimals)) / (stablePrice * (10 ** assetDecimals));
+                _spendTurnover((amt * assetPricePerUnit) / (10 ** assetDecimals));
 
                 // Account for the AMM's pool fee (30 bps) so honest executions
                 // that pay the pool fee do not falsely revert. Reserve the remaining
@@ -506,7 +542,7 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
         uint256 stablecoinAmount,
         uint256 minAmountOut
     ) external onlyRole(MANAGER_ROLE) nonReentrant returns (uint256 amountReceived) {
-        require(stablecoinAddress != address(0), "Invalid stablecoin");
+        require(stablecoinAddress != address(0) && stablecoinAddress == stablecoin, "Invalid stablecoin");
         require(stablecoinAmount > 0, "Amount must be > 0");
         
         bytes32 symbolHash = keccak256(abi.encodePacked(targetAssetSymbol));
@@ -557,6 +593,7 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
         }
 
         require(priceDiffBps <= maxSlippageBps, "Price deviates from oracle");
+        _spendTurnover((stablecoinAmount * stablePrice) / (10 ** stableDecimals));
 
         // Ensure manager-provided minAmountOut is not lower than allowed minimum
         require(minAmountOut >= allowedMin, "minAmountOut too low");
@@ -802,27 +839,40 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @notice Update price oracle address
-     * @param newOracle New oracle address
+     * @notice Propose a new oracle, router or stablecoin. It takes effect no sooner than CONFIG_DELAY from
+     *         now, in public, so depositors can exit in kind before it applies.
      */
-    function setPriceOracle(address newOracle) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(newOracle != address(0), "Invalid oracle");
-        priceOracle = newOracle;
-        emit OracleUpdated(newOracle);
+    function proposeConfig(ConfigKind kind, address value) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        require(value != address(0), "Invalid address");
+        uint256 when_ = block.timestamp + CONFIG_DELAY;
+        pendingConfig[kind] = PendingConfig(value, when_);
+        emit ConfigProposed(kind, value, when_);
+    }
+
+    function executeConfig(ConfigKind kind) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        PendingConfig memory p = pendingConfig[kind];
+        require(p.value != address(0), "Nothing proposed");
+        require(block.timestamp >= p.executableAfter, "Delay not over");
+        delete pendingConfig[kind];
+        if (kind == ConfigKind.ORACLE) {
+            priceOracle = p.value;
+            emit OracleUpdated(p.value);
+        } else if (kind == ConfigKind.ROUTER) {
+            uniswapRouter = p.value;
+            emit RouterUpdated(p.value);
+        } else {
+            stablecoin = p.value;
+            emit StablecoinUpdated(p.value);
+        }
+    }
+
+    function cancelConfig(ConfigKind kind) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        delete pendingConfig[kind];
+        emit ConfigCancelled(kind);
     }
 
     /**
-     * @notice Update Uniswap router address
-     * @param newRouter New router address
-     */
-    function setUniswapRouter(address newRouter) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(newRouter != address(0), "Invalid router");
-        uniswapRouter = newRouter;
-        emit RouterUpdated(newRouter);
-    }
-
-    /**
-     * @notice Pause all investments and withdrawals
+     * @notice Pause new investments. Exits are never paused: withdraw and exitInKind stay open.
      */
     function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
         _pause();
@@ -835,25 +885,76 @@ contract MultiAssetVault is ERC20, AccessControl, ReentrancyGuard, Pausable {
         _unpause();
     }
 
+    // =========================================================================
+    // NON-CUSTODIAL EXIT
+    // =========================================================================
+
     /**
-     * @notice Emergency withdraw of specific asset
-     * @param symbol Asset symbol to withdraw
-     * @param amount Amount to withdraw
-     * @param recipient Recipient address
+     * @notice Leave with your share of everything the vault actually holds: the stablecoin and each
+     *         registered asset, in kind. It uses no oracle and no router, it ignores pause, and one
+     *         broken token cannot block it, so it works whatever the admin or manager do.
+     * @dev    No performance or protocol fee is taken on this path.
      */
-    function emergencyWithdrawAsset(
-        string memory symbol,
-        uint256 amount,
-        address recipient
-    ) external onlyRole(DEFAULT_ADMIN_ROLE) nonReentrant {
-        require(recipient != address(0), "Invalid recipient");
-        
-        bytes32 symbolHash = keccak256(abi.encodePacked(symbol));
-        require(assets[symbolHash].isActive, "Asset not active");
-        require(assets[symbolHash].balance >= amount, "Insufficient balance");
-        
-        assets[symbolHash].balance -= amount;
-        IERC20(assets[symbolHash].tokenAddress).safeTransfer(recipient, amount);
+    function exitInKind(uint256 shares) external nonReentrant {
+        require(shares > 0, "Zero shares");
+        require(balanceOf(msg.sender) >= shares, "Insufficient shares");
+        if (withdrawalLockupPeriod > 0) {
+            // Shares received by transfer have no deposit record and no lockup.
+            require(block.timestamp >= lastDepositTime[msg.sender] + withdrawalLockupPeriod, "Withdrawal locked");
+        }
+
+        uint256 supply = totalSupply();
+        uint256 bookValueRedeemed = (shares * totalValueLocked) / supply;
+        _burn(msg.sender, shares);
+        totalValueLocked -= bookValueRedeemed;
+
+        _payShare(stablecoin, shares, supply);
+        for (uint256 i = 0; i < activeAssetSymbols.length; ++i) {
+            bytes32 h = activeAssetSymbols[i];
+            address token = assets[h].tokenAddress;
+            if (token == stablecoin) continue; // already paid above
+            _payShare(token, shares, supply);
+            try IERC20(token).balanceOf(address(this)) returns (uint256 left) {
+                assets[h].balance = left;
+            } catch {}
+        }
+
+        emit ExitInKind(msg.sender, shares);
+    }
+
+    /// @dev A token that reverts or returns nothing is skipped, so it cannot lock everyone else in.
+    function _payShare(address token, uint256 shares, uint256 supply) internal {
+        if (token == address(0)) return;
+        try IERC20(token).balanceOf(address(this)) returns (uint256 bal) {
+            uint256 amount = Math.mulDiv(bal, shares, supply);
+            if (amount > 0) {
+                try IERC20(token).transfer(msg.sender, amount) returns (bool) {} catch {}
+            }
+        } catch {}
+    }
+
+    // =========================================================================
+    // SWAP BOUNDS
+    // =========================================================================
+
+    /// @dev Swaps may only touch registered, active assets.
+    function _requireActiveAsset(address token) internal view {
+        for (uint256 i = 0; i < activeAssetSymbols.length; ++i) {
+            Asset storage a = assets[activeAssetSymbols[i]];
+            if (a.tokenAddress == token && a.isActive) return;
+        }
+        revert("Asset not active");
+    }
+
+    /// @dev At most MAX_DAILY_TURNOVER_BPS of NAV can be swapped in a rolling day, so a manager cannot grind
+    ///      value away by swapping the same funds back and forth at the allowed slippage.
+    function _spendTurnover(uint256 usd) internal {
+        if (block.timestamp >= turnoverWindowStart + 1 days) {
+            turnoverWindowStart = block.timestamp;
+            turnoverUsed = 0;
+        }
+        turnoverUsed += usd;
+        uint256 nav = calculateTotalAssetValue() + getStablecoinValue();
+        require(turnoverUsed <= (nav * MAX_DAILY_TURNOVER_BPS) / 10000, "Daily swap limit");
     }
 }
-
