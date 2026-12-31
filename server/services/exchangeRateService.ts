@@ -44,7 +44,7 @@ export class ExchangeRateService {
    * Tries Celo Mento first, then Chainlink, then exchangerate-api.com.
    * Throws if all live sources fail and no cached rate is available.
    */
-  static async getUSDtoKESRate(): Promise<number> {
+  static async getUSDtoKESRate(options: { allowStale?: boolean } = {}): Promise<number> {
     // Serve from cache if still fresh
     if (cachedRate && Date.now() - cachedRate.timestamp < CACHE_TTL_MS) {
       logger.info(`[ExchangeRate] Cached rate (${cachedRate.source}): ${cachedRate.rate} KES/USD`);
@@ -77,6 +77,9 @@ export class ExchangeRateService {
 
     // 4. Serve stale cache with a warning
     if (cachedRate) {
+      if (options.allowStale === false) {
+        throw new Error('[ExchangeRate] Live KES/USD rate unavailable and stale rates are disallowed.');
+      }
       const staleAgeMin = Math.round((Date.now() - cachedRate.timestamp) / 60000);
       logger.warn(`[ExchangeRate] All live sources failed — serving stale rate (${staleAgeMin}m old): ${cachedRate.rate} KES/USD`);
       return cachedRate.rate;

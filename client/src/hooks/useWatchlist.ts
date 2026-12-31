@@ -9,7 +9,7 @@ import {
   getMarketPrices,
   type Watchlist,
   type WatchlistItem,
-  type WatchlistItemType,
+  type WatchlistItemParams,
   type WatchlistAlertMetric,
   type WatchlistAlertDirection,
 } from '@/api/yukiApi';
@@ -27,6 +27,16 @@ export interface WatchlistItemWithLiveValue extends WatchlistItem {
 
 export interface WatchlistWithLiveValues extends Omit<Watchlist, 'items'> {
   items: WatchlistItemWithLiveValue[];
+}
+
+export function parseMarketPrices(data: { prices: Record<string, { price: number | null }> }): Map<string, number> {
+  const prices = new Map<string, number>();
+  for (const [symbol, entry] of Object.entries(data.prices)) {
+    if (typeof entry.price === 'number' && Number.isFinite(entry.price) && entry.price > 0) {
+      prices.set(symbol.toUpperCase(), entry.price);
+    }
+  }
+  return prices;
 }
 
 export function useWatchlist() {
@@ -60,12 +70,13 @@ export function useWatchlist() {
     for (const wl of watchlists) {
       for (const item of wl.items) {
         if (item.item_type === 'symbol' && item.target_name) {
-          tickers.add(item.target_name); // target_name for a symbol row is the ticker, resolved server-side
+          tickers.add(item.target_name.toUpperCase());
         }
       }
     }
 
     if (tickers.size === 0) {
+      setLivePrices(new Map());
       if (pollHandleRef.current) {
         clearInterval(pollHandleRef.current);
         pollHandleRef.current = null;
@@ -73,35 +84,26 @@ export function useWatchlist() {
       return;
     }
 
+    let active = true;
+    let inFlight = false;
     const fetchPrices = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const data = await getMarketPrices([...tickers]);
-        // ASSUMPTION: getMarketPrices returns { [ticker]: { price: number, ... } }
-        // or an array of { symbol, price }. I haven't seen the response shape
-        // of GET /yuki/market/prices, only the request side in yukiApi.ts.
-        // Adjust the parsing below to match once verified.
-        const next = new Map<string, number>();
-        if (Array.isArray(data)) {
-          for (const entry of data) {
-            if (entry && typeof entry === 'object' && 'symbol' in entry && 'price' in entry) {
-              const symbol = String((entry as Record<string, unknown>).symbol);
-              const price = (entry as Record<string, unknown>).price;
-              if (typeof price === 'number') next.set(symbol, price);
-            }
-          }
-        } else if (data && typeof data === 'object') {
-          for (const [ticker, val] of Object.entries(data)) {
-            if (val && typeof val === 'object') {
-              const price = (val as Record<string, unknown>).price ?? (val as Record<string, unknown>).last;
-              if (typeof price === 'number') next.set(ticker, price);
-            }
-          }
-        }
-        setLivePrices(next);
+        if (!active) return;
+        const next = parseMarketPrices(data);
+        setLivePrices((previous) => {
+          const merged = new Map(
+            [...previous].filter(([symbol]) => tickers.has(symbol))
+          );
+          for (const [symbol, price] of next) merged.set(symbol, price);
+          return merged;
+        });
       } catch (err) {
-        // Don't blow away previously-known prices on a transient failure --
-        // stale-but-present beats blanking the UI every 15s on a flaky call.
         console.error('[useWatchlist] Failed to fetch live prices', err);
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -109,6 +111,7 @@ export function useWatchlist() {
     pollHandleRef.current = setInterval(fetchPrices, PRICE_POLL_INTERVAL_MS);
 
     return () => {
+      active = false;
       if (pollHandleRef.current) {
         clearInterval(pollHandleRef.current);
         pollHandleRef.current = null;
@@ -130,13 +133,7 @@ export function useWatchlist() {
   const addItem = useCallback(
     async (
       watchlistId: string,
-      params: {
-        itemType: WatchlistItemType;
-        targetId: string;
-        alertMetric?: WatchlistAlertMetric;
-        alertDirection?: WatchlistAlertDirection;
-        alertThreshold?: number;
-      }
+      params: WatchlistItemParams
     ) => {
       const newItem = await apiAddWatchlistItem(watchlistId, params);
       setWatchlists((prev) =>
@@ -184,8 +181,9 @@ export function useWatchlist() {
   const watchlistsWithLiveValues: WatchlistWithLiveValues[] = watchlists.map((w) => ({
     ...w,
     items: w.items.map((item) => {
-      if (item.item_type === 'symbol' && item.target_name && livePrices.has(item.target_name)) {
-        return { ...item, liveValue: livePrices.get(item.target_name)!, liveValueSource: 'live' as const };
+      const ticker = item.target_name?.toUpperCase();
+      if (item.item_type === 'symbol' && ticker && livePrices.has(ticker)) {
+        return { ...item, liveValue: livePrices.get(ticker)!, liveValueSource: 'live' as const };
       }
       return { ...item, liveValue: null, liveValueSource: 'unavailable' as const };
     }),

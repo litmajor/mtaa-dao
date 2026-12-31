@@ -409,7 +409,7 @@ router.get('/markets', asyncHandler(async (req: Request, res: Response) => {
             ask: ticker?.ask || 0,
             price: ticker?.last || 0,
             volume: ticker?.volume || 0,
-            quoteVolume: ticker?.quoteVolume || 0,
+            quoteVolume: ticker?.volume || 0,
             percentage: ticker?.percentage ?? null,
             timestamp: ticker?.timestamp || Date.now()
           };

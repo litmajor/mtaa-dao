@@ -18,9 +18,9 @@ const usdPeggedCurrencies = ['USD', 'CUSD', 'USDC', 'USDT', 'DAI'];
 // Validation schemas
 const transferSchema = z.object({
   receiverId: z.string().min(1).max(255),
-  amountUSD: z.number().finite().min(0.01).max(100000).refine(
+  amountToken: z.number().finite().min(0.01).max(9999999999).refine(
     (amount) => Math.abs(amount * 100 - Math.round(amount * 100)) < 1e-8,
-    'Amount must have at most 2 decimal places',
+    'Token amount must have at most 2 decimal places',
   ),
   currency: z.string().trim().min(1).max(16)
     .refine((currency) => usdPeggedCurrencies.includes(currency.toUpperCase()), 'P2P transfers require a USD-denominated stablecoin')
@@ -146,6 +146,8 @@ router.post('/send', isAuthenticated, transferPinLimiter, async (req: Request, r
       data: {
         transferId: result.transfer.transferId,
         amount: result.amount,
+        amountUSD: result.amountUSD,
+        currency: result.transfer.currency,
         amountKES: result.amountKES,
         receiver: result.receiver,
         status: result.transfer.status,
@@ -215,8 +217,14 @@ router.get('/history', async (req: Request, res) => {
       data: transfers.map((t) => ({
         transferId: t.transferId,
         type: t.senderId === userId ? 'sent' : 'received',
-        amount: parseFloat(t.amountUSD),
-        amountKES: parseFloat(t.amountKES),
+        amount: t.amountToken !== null ? parseFloat(t.amountToken) : parseFloat(t.amountUSD),
+        amountUSD: t.amountToken !== null ? parseFloat(t.amountUSD) : null,
+        valuationStatus: t.amountToken !== null ? 'verified' : 'legacy-unverified',
+        amountKES: t.amountToken !== null ? parseFloat(t.amountKES) : null,
+        valuationPriceUsd: t.valuationPriceUsd === null ? null : parseFloat(t.valuationPriceUsd),
+        valuationSourceIdentity: t.valuationSourceIdentity,
+        valuationObservedAt: t.valuationObservedAt,
+        valuationPolicyVersion: t.valuationPolicyVersion,
         currency: t.currency,
         status: t.status,
         reference: t.reference,
@@ -273,8 +281,16 @@ router.get('/:transferId', async (req: Request, res) => {
       data: {
         transferId: transfer.transferId,
         type: transfer.senderId === userId ? 'sent' : 'received',
-        amount: parseFloat(transfer.amountUSD),
-        amountKES: parseFloat(transfer.amountKES),
+        amount: transfer.amountToken !== null
+          ? parseFloat(transfer.amountToken)
+          : parseFloat(transfer.amountUSD),
+        amountUSD: transfer.amountToken !== null ? parseFloat(transfer.amountUSD) : null,
+        valuationStatus: transfer.amountToken !== null ? 'verified' : 'legacy-unverified',
+        amountKES: transfer.amountToken !== null ? parseFloat(transfer.amountKES) : null,
+        valuationPriceUsd: transfer.valuationPriceUsd === null ? null : parseFloat(transfer.valuationPriceUsd),
+        valuationSourceIdentity: transfer.valuationSourceIdentity,
+        valuationObservedAt: transfer.valuationObservedAt,
+        valuationPolicyVersion: transfer.valuationPolicyVersion,
         currency: transfer.currency,
         status: transfer.status,
         reference: transfer.reference,

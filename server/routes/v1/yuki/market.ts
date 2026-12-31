@@ -17,6 +17,7 @@ import { isAuthenticated } from '../../../auth';
 import { logger } from '../../../utils/logger';
 import { pool } from '../../../db';
 import { ccxtService } from '../../../services/ccxtService';
+import { marketUniverseBuilder } from '../../../services/marketUniverseBuilder';
 import { priceOracle } from '../../../services/priceOracle';
 import { dexService } from '../../../services/dexRoutingService';
 import { orderRouter } from '../../../services/orderRouter';
@@ -154,6 +155,85 @@ if (process.env.NODE_ENV !== 'test') {
   setTimeout(() => void warmTopMarketsCache(), 3_000).unref();
   setInterval(() => void warmTopMarketsCache(), 120_000).unref();
 }
+
+// GET /v1/yuki/market/universe - Cached CEX asset coverage, without loading every ticker.
+router.get('/universe', isAuthenticated, async (req: Request, res: Response) => {
+  const parsePositiveInteger = (value: unknown, fallback: number): number => {
+    const parsed = Number.parseInt(String(value ?? ''), 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  };
+  const page = parsePositiveInteger(req.query.page, 1);
+  const pageSize = Math.min(parsePositiveInteger(req.query.pageSize, 50), 100);
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().toUpperCase() : '';
+  const exchange = typeof req.query.exchange === 'string' ? req.query.exchange.trim().toLowerCase() : '';
+  const coverage = typeof req.query.coverage === 'string' ? req.query.coverage : 'all';
+
+  if (!['all', 'arbitrage', 'single', 'dex'].includes(coverage)) {
+    return res.status(400).json({
+      success: false,
+      error: { message: 'coverage must be all, arbitrage, single, or dex' },
+    });
+  }
+
+  const availableExchanges = ccxtService.getAvailableExchanges();
+  if (exchange && exchange !== 'all' && !availableExchanges.includes(exchange)) {
+    return res.status(400).json({
+      success: false,
+      error: { message: `Unsupported exchange: ${exchange}`, available: availableExchanges },
+    });
+  }
+
+  try {
+    let assets = marketUniverseBuilder.getUniverse();
+    if (assets.length === 0) {
+      assets = await marketUniverseBuilder.buildUniverse(availableExchanges);
+    }
+
+    if (assets.length === 0) {
+      return res.status(503).json({
+        success: false,
+        error: { message: 'Market universe is not available yet' },
+      });
+    }
+
+    const filtered = assets.filter((asset) => {
+      if (search && ![
+        asset.symbol,
+        asset.coingeckoId ?? '',
+        asset.chain ?? '',
+        asset.category ?? '',
+      ].some((value) => value.toUpperCase().includes(search))) {
+        return false;
+      }
+      if (exchange && exchange !== 'all' && !asset.availableOn.includes(exchange)) return false;
+      if (coverage === 'arbitrage' && !asset.arbitrageEligible) return false;
+      if (coverage === 'single' && asset.arbitrageEligible) return false;
+      if (coverage === 'dex' && !asset.dexMarkets?.length) return false;
+      return true;
+    });
+
+    const offset = (page - 1) * pageSize;
+    return res.json({
+      success: true,
+      data: {
+        assets: filtered.slice(offset, offset + pageSize),
+        total: filtered.length,
+        page,
+        pageSize,
+        availableExchanges,
+        stats: marketUniverseBuilder.getStats(),
+      },
+    });
+  } catch (error) {
+    logger.error('[MARKET] Failed to read market universe', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return res.status(503).json({
+      success: false,
+      error: { message: 'Unable to load market universe' },
+    });
+  }
+});
 
 // GET /v1/yuki/market/top - Aggregated top assets across exchanges
 router.get('/top', async (req: Request, res: Response) => {

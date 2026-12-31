@@ -33,7 +33,11 @@ export interface ChainlinkObservation {
   address: string;
   priceUsd: number;
   roundId: string;
+  answerRaw: string;
+  answeredInRound: string;
+  description: string;
   updatedAtMs: number;
+  startedAtMs: number;
   observedAtMs: number;
   ageSeconds: number;
   heartbeatSeconds: number;
@@ -303,7 +307,8 @@ export class ChainlinkFeedReader {
       }
 
       const contract = new ethers.Contract(feed.address, AGGREGATOR_V3_ABI, rpc);
-      const [decimals, roundData] = await Promise.all([
+      const [description, decimals, roundData] = await Promise.all([
+        contract.description({ blockTag: block.number }) as Promise<string>,
         contract.decimals({ blockTag: block.number }) as Promise<number>,
         contract.latestRoundData({ blockTag: block.number }) as Promise<{
           roundId: bigint;
@@ -313,13 +318,16 @@ export class ChainlinkFeedReader {
           answeredInRound: bigint;
         }>,
       ]);
-      const { roundId, answer, updatedAt, answeredInRound } = roundData;
+      const { roundId, answer, startedAt, updatedAt, answeredInRound } = roundData;
 
+      if (description.trim() !== feed.expectedDescription) {
+        throw new Error(`Feed description mismatch for ${feed.symbol}`);
+      }
       if (answeredInRound < roundId) {
         throw new Error(`Incomplete Chainlink round for ${feed.symbol}`);
       }
       if (answer <= 0n) throw new Error(`Non-positive Chainlink answer for ${feed.symbol}`);
-      if (updatedAt <= 0n || updatedAt > BigInt(block.timestamp)) {
+      if (startedAt <= 0n || updatedAt <= 0n || updatedAt > BigInt(block.timestamp)) {
         throw new Error(`Invalid or future-dated Chainlink update for ${feed.symbol}`);
       }
 
@@ -346,11 +354,88 @@ export class ChainlinkFeedReader {
         address: feed.address,
         priceUsd,
         roundId: roundId.toString(),
+        answerRaw: answer.toString(),
+        answeredInRound: answeredInRound.toString(),
+        description,
         updatedAtMs: Number(updatedAt) * 1000,
+        startedAtMs: Number(startedAt) * 1000,
         observedAtMs: block.timestamp * 1000,
         ageSeconds,
         heartbeatSeconds: feed.heartbeatSeconds,
         decimals: Number(decimals),
+      };
+    });
+  }
+
+  async readAtBlock(
+    feed: ChainlinkFeedConfig,
+    block: { number: number; hash: string; timestamp: number }
+  ): Promise<ChainlinkObservation> {
+    const provider = this.options.getProvider(feed.chainId);
+    return provider.call(async (rpc) => {
+      await this.assertRpcChain(rpc, feed);
+      const pinnedBlock = await rpc.getBlock(block.number);
+      if (!pinnedBlock?.hash || pinnedBlock.hash.toLowerCase() !== block.hash.toLowerCase()) {
+        throw new Error(`Pinned block hash mismatch while reading ${feed.symbol}`);
+      }
+
+      const contract = new ethers.Contract(feed.address, AGGREGATOR_V3_ABI, rpc);
+      const [description, decimalsValue, roundData] = await Promise.all([
+        contract.description({ blockTag: block.number }) as Promise<string>,
+        contract.decimals({ blockTag: block.number }) as Promise<number>,
+        contract.latestRoundData({ blockTag: block.number }) as Promise<{
+          roundId: bigint;
+          answer: bigint;
+          startedAt: bigint;
+          updatedAt: bigint;
+          answeredInRound: bigint;
+        }>,
+      ]);
+      const decimals = Number(decimalsValue);
+      const { roundId, answer, startedAt, updatedAt, answeredInRound } = roundData;
+      if (description.trim() !== feed.expectedDescription) {
+        throw new Error(`Feed description mismatch for ${feed.symbol}`);
+      }
+      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
+        throw new Error(`Invalid feed decimals for ${feed.symbol}`);
+      }
+      if (answeredInRound < roundId) throw new Error(`Incomplete Chainlink round for ${feed.symbol}`);
+      if (answer <= 0n) throw new Error(`Non-positive Chainlink answer for ${feed.symbol}`);
+      if (startedAt <= 0n || updatedAt <= 0n || updatedAt > BigInt(block.timestamp)) {
+        throw new Error(`Invalid or future-dated Chainlink update for ${feed.symbol}`);
+      }
+
+      const ageSeconds = block.timestamp - Number(updatedAt);
+      const heartbeatFactor = this.options.heartbeatFactor ?? DEFAULT_HEARTBEAT_FACTOR;
+      if (!Number.isFinite(heartbeatFactor) || heartbeatFactor < 1) {
+        throw new Error('Chainlink heartbeatFactor must be finite and at least 1');
+      }
+      const maxAgeSeconds = feed.heartbeatSeconds * heartbeatFactor;
+      if (ageSeconds < 0 || ageSeconds > maxAgeSeconds) {
+        throw new Error(
+          `Stale Chainlink price for ${feed.symbol}: ${ageSeconds}s old, maximum ${maxAgeSeconds}s`
+        );
+      }
+
+      const priceUsd = Number(ethers.formatUnits(answer, decimals));
+      if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
+        throw new Error(`Invalid normalized Chainlink price for ${feed.symbol}`);
+      }
+      return {
+        symbol: feed.symbol,
+        chainId: feed.chainId,
+        address: feed.address,
+        priceUsd,
+        roundId: roundId.toString(),
+        answerRaw: answer.toString(),
+        answeredInRound: answeredInRound.toString(),
+        description,
+        updatedAtMs: Number(updatedAt) * 1000,
+        startedAtMs: Number(startedAt) * 1000,
+        observedAtMs: block.timestamp * 1000,
+        ageSeconds,
+        heartbeatSeconds: feed.heartbeatSeconds,
+        decimals,
       };
     });
   }

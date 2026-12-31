@@ -2842,12 +2842,26 @@ export const rebalancingSettings = pgTable("rebalancing_settings", {
 export const assetPriceHistory = pgTable("asset_price_history", {
   id: uuid("id").primaryKey().defaultRandom(),
   assetSymbol: varchar("asset_symbol", { length: 10 }).notNull(),
-  priceUsd: decimal("price_usd", { precision: 18, scale: 2 }).notNull(),
+  priceUsd: decimal("price_usd", { precision: 24, scale: 8 }).notNull(),
   marketCap: decimal("market_cap", { precision: 20, scale: 2 }),
   volume24h: decimal("volume_24h", { precision: 20, scale: 2 }),
   priceChange24h: decimal("price_change_24h", { precision: 10, scale: 4 }),
+  valuationKind: varchar("valuation_kind", { length: 16 }),
+  sourceIdentity: text("source_identity"),
+  sourceDependencies: jsonb("source_dependencies").$type<string[]>(),
+  observedAt: timestamp("observed_at"),
+  policyVersion: text("policy_version"),
+  sourceEvidence: jsonb("source_evidence").$type<Array<{
+    source: string;
+    priceUsd: number;
+    asOf: string;
+    dependencyIds: string[];
+  }>>(),
   recordedAt: timestamp("recorded_at").defaultNow(),
-});
+}, (table) => ({
+  valuationLatestIdx: index("idx_asset_price_history_valuation_latest")
+    .on(table.assetSymbol, table.valuationKind, table.recordedAt),
+}));
 
 export const poolSwapTransactions = pgTable("pool_swap_transactions", {
   id: uuid("id").primaryKey().defaultRandom(),

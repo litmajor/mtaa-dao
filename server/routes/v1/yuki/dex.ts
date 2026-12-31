@@ -39,7 +39,7 @@ import {
 } from '../../../api/dex-screener';
 import { logger } from '../../../utils/logger';
 import { priceOracle } from '../../../services/priceOracle';
-import { dexscreenerClient } from '../../../services/dexscreenerClient';
+import { DEXSCREENER_SUPPORTED_CHAINS, dexscreenerClient } from '../../../services/dexscreenerClient';
 
 const router = express.Router();
 
@@ -527,23 +527,40 @@ router.post('/swap/batch', isAuthenticated, batchSwapLimiter, async (_req: Reque
  */
 router.get('/pools', async (req: Request, res: Response) => {
   try {
-    const { chain = 'ethereum', dex, limit = 20, minLiquidity = 10000 } = req.query;
+    const {
+      chain = 'ethereum',
+      dex,
+      limit = 20,
+      minLiquidity = 10000,
+      minVolume24h = 20000,
+    } = req.query;
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'solana', 'base', 'robinhood'];
-    
-    if (!supportedChains.includes(chainStr)) {
+    if (chainStr !== 'all' && !DEXSCREENER_SUPPORTED_CHAINS.includes(chainStr as typeof DEXSCREENER_SUPPORTED_CHAINS[number])) {
       return res.status(400).json({
         error: `Unsupported chain: ${chain}`,
-        supported: supportedChains
+        supported: DEXSCREENER_SUPPORTED_CHAINS,
       });
     }
 
     const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-    const parsedMinLiq = Number(minLiquidity) || 10000;
-    const rawPairs = await dexscreenerClient
-      .getTrendingPairsOnChain(chainStr, { minLiquidityUsd: parsedMinLiq, limit: parsedLimit })
-      .catch(() => []);
+    const requestedMinLiquidity = Number(minLiquidity);
+    const parsedMinLiq = Number.isFinite(requestedMinLiquidity) && requestedMinLiquidity >= 0
+      ? requestedMinLiquidity
+      : 10000;
+    const requestedMinVolume = Number(minVolume24h);
+    const parsedMinVolume = Number.isFinite(requestedMinVolume) && requestedMinVolume >= 0
+      ? requestedMinVolume
+      : 20000;
+    const chains = chainStr === 'all' ? DEXSCREENER_SUPPORTED_CHAINS : [chainStr];
+    const chainPairs = await Promise.all(
+      chains.map((chainId) => dexscreenerClient.getTrendingPairsOnChain(chainId, {
+        minLiquidityUsd: parsedMinLiq,
+        minVolume24h: parsedMinVolume,
+        limit: parsedLimit,
+      }))
+    );
+    const rawPairs = chainPairs.flat();
 
     const dexFilter = typeof dex === 'string' && dex !== 'all' ? dex.toLowerCase() : null;
     const pools = rawPairs
@@ -551,7 +568,7 @@ router.get('/pools', async (req: Request, res: Response) => {
       .map((p) => {
         const liq = Number(p.liquidity?.usd || 0);
         const vol24h = Number(p.volume?.h24 || 0);
-        const estApy = liq > 0 ? Number((((vol24h * 0.003 * 365) / liq) * 100).toFixed(2)) : 0;
+        const estimatedApy = liq > 0 ? Number((((vol24h * 0.003 * 365) / liq) * 100).toFixed(2)) : 0;
         return {
           id: p.pairAddress,
           chain: p.chainId || chainStr,
@@ -560,17 +577,19 @@ router.get('/pools', async (req: Request, res: Response) => {
           token1: p.quoteToken?.symbol || 'TOKEN1',
           liquidity: liq,
           volume24h: vol24h,
-          apy: estApy,
+          apy: estimatedApy,
           priceUsd: p.priceUsd ? Number(p.priceUsd) : undefined,
           priceChange24h: p.priceChange?.h24 ?? 0,
           pairAddress: p.pairAddress,
           url: p.url,
         };
-      });
+      })
+      .sort((a, b) => b.liquidity - a.liquidity);
 
     res.json({
       success: true,
       chain: chainStr,
+      supportedChains: DEXSCREENER_SUPPORTED_CHAINS,
       timestamp: new Date().toISOString(),
       count: pools.length,
       pools,
@@ -592,12 +611,10 @@ router.get('/opportunities', async (req: Request, res: Response) => {
     const { chain = 'ethereum', minAPY = 5, minLiquidity = 25000, limit = 20 } = req.query;
 
     const chainStr = String(chain).toLowerCase();
-    const supportedChains = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'bsc', 'celo', 'base', 'robinhood'];
-    
-    if (!supportedChains.includes(chainStr)) {
+    if (!DEXSCREENER_SUPPORTED_CHAINS.includes(chainStr as typeof DEXSCREENER_SUPPORTED_CHAINS[number])) {
       return res.status(400).json({
         error: `Unsupported chain: ${chain}`,
-        supported: supportedChains
+        supported: DEXSCREENER_SUPPORTED_CHAINS,
       });
     }
 

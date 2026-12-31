@@ -20,6 +20,7 @@ import { tokenRegistry } from './tokenRegistry';
 import { getCEXRelevantSymbols } from './tokenRegistry';
 import { TokenRegistry as CeloRegistry } from '../../shared/tokenRegistry';
 import { logger } from '../utils/logger';
+import { DEXSCREENER_SUPPORTED_CHAINS, type DexPair } from './dexscreenerClient';
 
 // Definitive incompatible set — union of both registries' Celo-native tokens
 const CEX_INCOMPATIBLE = new Set([
@@ -42,7 +43,18 @@ export interface MarketAsset {
   coingeckoId?: string; // from server tokenRegistry
   chain?: string; // canonical chain from server tokenRegistry
   category?: string; // native/stablecoin/wrapped/governance
-  dexAvailable?: boolean; // has liquidity on Celo DEXes (from DexScreener)
+  dexAvailable?: boolean;
+  dexAddressMapped?: boolean;
+  dexMarkets?: MarketDexCoverage[];
+}
+
+export interface MarketDexCoverage {
+  chain: string;
+  tokenAddress: string;
+  pairCount: number;
+  dexes: string[];
+  liquidityUsd: number;
+  volume24h: number;
 }
 
 /**
@@ -175,46 +187,68 @@ export class MarketUniverseBuilder {
       logger.warn('[MarketUniverse] Failed to register coingeckoIds with price oracle:', err?.message || err);
     }
 
-    // Enrich with DexScreener Celo data: mark tokens that actually have DEX
-    // liquidity on Celo and register any discovered coingeckoIds heuristically
+    // Match registered token addresses against indexed pools on supported chains.
     try {
       const { dexscreenerClient } = await import('./dexscreenerClient');
-      // Collect all known Celo token addresses from tokenRegistry
-      const celoAddrs = tokenRegistry.getTokensByChain('celo').map(t => (t.address || '').toLowerCase()).filter(a => !!a);
-      const dexData = await dexscreenerClient.enrichWithCeloDEXData(celoAddrs);
+      const assetsBySymbol = new Map(assets.map(asset => [asset.symbol.toUpperCase(), asset]));
+      const chainResults = await Promise.all(
+        DEXSCREENER_SUPPORTED_CHAINS.map(async chain => {
+          const tokens = tokenRegistry.getTokensByChain(chain).filter(token => token.address);
+          if (tokens.length === 0) {
+            return { chain, tokens, pairsByAddress: new Map<string, DexPair[]>() };
+          }
+          const pairsByAddress = await dexscreenerClient.getPairsForTokens(
+            chain,
+            tokens.map(token => token.address)
+          );
+          return { chain, tokens, pairsByAddress };
+        })
+      );
 
-      // Import oracle once for registrations
-      const { priceOracle } = await import('./priceOracle');
+      for (const { chain, tokens, pairsByAddress } of chainResults) {
+        for (const token of tokens) {
+          const assetSymbol = (token.cexSymbol || token.symbol).toUpperCase();
+          const asset = assetsBySymbol.get(assetSymbol);
+          if (!asset) continue;
+          asset.dexAddressMapped = true;
 
-      for (const asset of assets) {
-        const celoToken = tokenRegistry.getCeloDEXTokens().get(asset.symbol);
-        if (!celoToken) continue;
+          const pairs = pairsByAddress.get(token.address.toLowerCase()) ?? [];
+          if (pairs.length === 0) continue;
 
-        const dexInfo = dexData.get((celoToken.address || '').toLowerCase());
-        if (dexInfo && dexInfo.hasDEXData) {
-          asset.dexAvailable = true;
-
-          // Attempt to register a coingecko mapping from DexScreener discovery
-          // DexScreener doesn't provide coingeckoId directly; try tokenRegistry first
-          if (!asset.coingeckoId) {
-            // tokenRegistry may already have the mapping by symbol/address
+          if (chain === 'celo' && !asset.coingeckoId) {
             const registryMatch = tokenRegistry.filterTokens({ symbol: asset.symbol })[0];
-            if (registryMatch && registryMatch.coingeckoId) {
+            if (registryMatch?.coingeckoId) {
+              const { priceOracle } = await import('./priceOracle');
               priceOracle.registerSymbolMapping(asset.symbol, registryMatch.coingeckoId);
               asset.coingeckoId = registryMatch.coingeckoId;
             } else {
-              // Heuristic fallback: use lowercase symbol as a candidate CoinGecko id
               const candidate = asset.symbol.toLowerCase();
               if (/^[a-z0-9-]{1,64}$/.test(candidate)) {
+                const { priceOracle } = await import('./priceOracle');
                 priceOracle.registerSymbolMapping(asset.symbol, candidate);
+                asset.coingeckoId = candidate;
                 logger.debug(`[MarketUniverse] Heuristically registered ${asset.symbol} → ${candidate}`);
               }
             }
           }
+
+          const dexMarket: MarketDexCoverage = {
+            chain,
+            tokenAddress: token.address,
+            pairCount: pairs.length,
+            dexes: [...new Set(pairs.map(pair => pair.dexId))],
+            liquidityUsd: pairs.reduce((sum, pair) => sum + Number(pair.liquidity?.usd || 0), 0),
+            volume24h: pairs.reduce((sum, pair) => sum + Number(pair.volume?.h24 || 0), 0),
+          };
+          asset.dexMarkets = [...(asset.dexMarkets ?? []), dexMarket];
+          asset.dexAvailable = true;
         }
       }
+
+      const dexAssetCount = assets.filter(asset => asset.dexMarkets?.length).length;
+      logger.info(`[MarketUniverse] Matched DEX pools for ${dexAssetCount} assets across supported chains`);
     } catch (err: any) {
-      logger.warn(`[MarketUniverse] DexScreener enrichment failed: ${err?.message || err}`);
+      logger.warn(`[MarketUniverse] Cross-chain DexScreener enrichment failed: ${err?.message || err}`);
     }
 
     // Seed listed exchanges as candidates; candle availability is verified on fetch.
@@ -272,6 +306,7 @@ export class MarketUniverseBuilder {
       arbitrageEligible: this.universe.filter(a => a.arbitrageEligible).length,
       singleExchange: this.universe.filter(a => !a.arbitrageEligible).length,
       withMetadata: this.universe.filter(a => a.coingeckoId).length,
+      withDexMarkets: this.universe.filter(a => a.dexMarkets?.length).length,
       byExchangeCount: this.universe.reduce(
         (acc, a) => {
           const k = String(a.availableOn.length);

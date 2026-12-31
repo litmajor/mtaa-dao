@@ -42,6 +42,19 @@ import {
   type ChainlinkMode,
   type ChainlinkObservation,
 } from './chainlinkFeedReader';
+import {
+  CUSD_COMPOSITE_AUTHORITY_ID,
+  CUSD_COMPOSITE_IDENTITY,
+  CUSD_COMPOSITE_POLICY_VERSION,
+  DEFAULT_CUSD_COMPOSITE_ACTIVATION_POLICY,
+  getCUsdCompositeActivationBlockers,
+  readCeloCusdCompositeValuation,
+  type CUsdCompositeActivationPolicy,
+} from './cusdCompositeValuationAuthority';
+import {
+  applyPercentDiscount,
+  decimalStringToFiniteNumber,
+} from './exactDecimal';
 
 // ─────────────────────────────────────────────────────────────
 // Types
@@ -59,7 +72,14 @@ export interface PriceData {
   source?: PriceSource;
 }
 
-export type PriceSource = 'gateway' | 'coingecko' | 'ccxt' | 'dexscreener' | 'chainlink' | 'uniswap-v3';
+export type PriceSource =
+  | 'gateway'
+  | 'coingecko'
+  | 'ccxt'
+  | 'dexscreener'
+  | 'chainlink'
+  | 'uniswap-v3'
+  | 'cusd-composite';
 
 export interface ChainlinkValuationStatus {
   mode: ChainlinkMode;
@@ -85,6 +105,12 @@ export type ValuationConfidence = 'high' | 'medium' | 'low' | 'none';
 export interface ValuationPrice {
   symbol: string;
   priceUsd: number;
+  /** Exact decimal projection when the authority computes a fixed-point value. */
+  priceUsdExact?: string;
+  /** Exact post-haircut price, when the valuation has an exact price projection. */
+  haircutPriceUsdExact?: string;
+  /** Present only for an explicitly approved single-authority policy. */
+  authorityId?: string;
   confidence: ValuationConfidence;
   /** Sources that participated in the median */
   sourcesUsed: SourceQuote[];
@@ -285,6 +311,7 @@ interface FailureCooldown {
   dexscreener?: number;
   chainlink?: number;
   'uniswap-v3'?: number;
+  'cusd-composite'?: number;
 }
 
 interface DiscoveryState {
@@ -331,6 +358,11 @@ export class PriceOracleService {
   private chainlinkInvalidSymbols = new Set<string>();
   private chainlinkGlobalConfigInvalid = false;
   private chainlinkReady: Promise<void> = Promise.resolve();
+  /** Activation requires a reviewed source change; environment variables cannot enable it. */
+  private cusdCompositeActivationPolicy: CUsdCompositeActivationPolicy = {
+    ...DEFAULT_CUSD_COMPOSITE_ACTIVATION_POLICY,
+    requiredDepthNotionalsUsd: [],
+  };
 
   private rateLimitState: RateLimitState = {
     requestCount: 0,
@@ -408,9 +440,21 @@ export class PriceOracleService {
     );
     const applyHaircut = options.applyHaircut !== false;
     const allowlistVersion = this.allowlistVersion;
-    const cacheKey = `${upper}:${minSources}:${maxDeviationPct}:${applyHaircut ? 'haircut' : 'raw'}:${allowlistVersion}`;
-    const cached = this.valuationCache.get(cacheKey);
-    if (cached && Date.now() - cached.asOf.getTime() <= cfg.valuationMaxAgeMs) {
+    const compositeMode = upper === 'CUSD' && this.cusdCompositeActivationPolicy.enabled;
+    const cacheKey = `${upper}:${minSources}:${maxDeviationPct}:${applyHaircut ? 'haircut' : 'raw'}:${allowlistVersion}${compositeMode ? `:${CUSD_COMPOSITE_POLICY_VERSION}` : ''}`;
+    const circuitStatus = this.getValuationCircuitStatus(upper);
+    if (circuitStatus.frozen) {
+      logger.error('[PriceOracle:Valuation] Circuit open — cached valuation rejected', {
+        symbol: upper,
+        retryAt: circuitStatus.retryAt,
+      });
+      return null;
+    }
+    // Composite evidence depends on a specific current Chainlink round and pool state.
+    // Re-read it on every request rather than allowing a cached quote to bypass those checks.
+    const cached = compositeMode ? undefined : this.valuationCache.get(cacheKey);
+    const cachedAgeMs = cached ? Date.now() - cached.asOf.getTime() : Number.POSITIVE_INFINITY;
+    if (cached && cachedAgeMs >= 0 && cachedAgeMs <= cfg.valuationMaxAgeMs) {
       return cached;
     }
     const pending = this.pendingValuationRequests.get(cacheKey);
@@ -423,6 +467,46 @@ export class PriceOracleService {
     } finally {
       this.pendingValuationRequests.delete(cacheKey);
     }
+  }
+
+  async getValuationPolicyVersion(symbol: string): Promise<{
+    version: string;
+    maxQuoteAgeMs: number;
+    minSources: number;
+  } | null> {
+    await this.allowlistReady;
+    await this.chainlinkReady;
+    const upper = symbol.toUpperCase();
+    const allow = this.valuationAllowlist.get(upper);
+    if (!allow) return null;
+
+    const feed = this.chainlinkFeeds.get(upper);
+    const compositeEnabled = upper === 'CUSD' && this.cusdCompositeActivationPolicy.enabled;
+    const compositeBlockers = compositeEnabled
+      ? getCUsdCompositeActivationBlockers(this.cusdCompositeActivationPolicy, this.chainlinkFeeds.get('USDT'))
+      : [];
+    const compositeApproved = compositeEnabled &&
+      compositeBlockers.length === 0 &&
+      allow.chain?.toLowerCase() === 'celo' &&
+      allow.contractAddress?.toLowerCase() === CUSD_COMPOSITE_IDENTITY.assetAddress.toLowerCase() &&
+      !this.chainlinkGlobalConfigInvalid &&
+      !this.chainlinkInvalidSymbols.has('USDT') &&
+      !this.chainlinkDisabled.has('USDT');
+    return {
+      version: [
+        'strict-v1',
+        this.allowlistVersion,
+        compositeApproved ? 1 : cfg.valuationMinSources,
+        cfg.valuationMaxAgeMs,
+        allow.maxDeviationPct,
+        feed ? `${feed.address}:${feed.mode}` : 'no-chainlink-feed',
+        compositeEnabled ? `${CUSD_COMPOSITE_POLICY_VERSION}:${compositeApproved ? 'approved' : 'blocked'}` : 'generic',
+      ].join(':'),
+      maxQuoteAgeMs: compositeApproved
+        ? Math.min(60_000, cfg.valuationMaxAgeMs * 4)
+        : cfg.valuationMaxAgeMs * 4,
+      minSources: compositeApproved ? 1 : cfg.valuationMinSources,
+    };
   }
 
   /**
@@ -441,11 +525,44 @@ export class PriceOracleService {
       this.collectValuationQuotes(upper, allow),
       feed && feed.mode !== 'off' ? this.quoteChainlink(feed) : Promise.resolve(null),
     ]);
+    const compositeResult = upper === 'CUSD' && this.cusdCompositeActivationPolicy.enabled
+      ? await readCeloCusdCompositeValuation({
+          provider: defaultChainlinkProvider(42220),
+          chainlinkReader: this.chainlinkReader,
+          chainlinkFeed: this.chainlinkFeeds.get('USDT'),
+          policy: this.cusdCompositeActivationPolicy,
+        })
+      : null;
     const now = Date.now();
     const maxAgeMs = cfg.valuationMaxAgeMs * 4;
     const minSources = cfg.valuationMinSources;
     const bySource = new Map<string, SourceQuote>();
     for (const q of [...quotes, ...(chainlinkQuote ? [chainlinkQuote] : [])]) if (!bySource.has(q.source)) bySource.set(q.source, q);
+    const sourcePriority: Record<PriceSource, number> = {
+      'uniswap-v3': 0,
+      chainlink: 1,
+      ccxt: 2,
+      coingecko: 3,
+      dexscreener: 4,
+      gateway: 5,
+      'cusd-composite': 6,
+    };
+    const dependencyOwner = new Map<string, PriceSource>();
+    const overlappingSources = new Map<PriceSource, PriceSource>();
+    for (const quote of [...bySource.values()].sort(
+      (left, right) => sourcePriority[left.source] - sourcePriority[right.source]
+    )) {
+      const owner = this.getQuotePoolDependencies(quote.raw)
+        .map((dependency) => dependencyOwner.get(dependency))
+        .find((source) => source !== undefined);
+      if (owner) {
+        overlappingSources.set(quote.source, owner);
+      } else {
+        for (const dependency of this.getQuotePoolDependencies(quote.raw)) {
+          dependencyOwner.set(dependency, quote.source);
+        }
+      }
+    }
 
     const rows = (['ccxt', 'coingecko', 'dexscreener', 'uniswap-v3', 'chainlink'] as const).map((source) => {
       const q = bySource.get(source);
@@ -455,6 +572,7 @@ export class PriceOracleService {
         const ageMs = now - q.asOf;
         if (!Number.isFinite(q.priceUsd) || q.priceUsd <= 0) reason = 'invalid price';
         else if (ageMs < 0 || ageMs > maxAgeMs) reason = `stale or future-dated (${ageMs}ms; limit ${maxAgeMs}ms)`;
+        else if (overlappingSources.has(source)) reason = `shares underlying pool dependency with ${overlappingSources.get(source)}`;
         else if (source === 'chainlink' && feed?.mode !== 'quorum') reason = `read fine but the feed is in "${feed?.mode}" mode, which does not count toward quorum`;
         else countsTowardQuorum = true;
       } else if (source === 'chainlink' && !feed) {
@@ -504,6 +622,22 @@ export class PriceOracleService {
       sourcesInAgreement: inBand.length,
       hasTrustedSource,
       wouldPass: inBand.length >= minSources && hasTrustedSource,
+      compositeAuthority: compositeResult
+        ? compositeResult.available
+          ? {
+              authorityId: CUSD_COMPOSITE_AUTHORITY_ID,
+              available: true as const,
+              priceUsd: compositeResult.valuation.priceUsd,
+              observedAt: new Date(compositeResult.valuation.asOf).toISOString(),
+              countedAsOneAuthority: true as const,
+            }
+          : {
+              authorityId: CUSD_COMPOSITE_AUTHORITY_ID,
+              available: false as const,
+              reasons: compositeResult.reasons,
+              countedAsOneAuthority: false as const,
+            }
+        : { authorityId: CUSD_COMPOSITE_AUTHORITY_ID, enabled: false as const },
       circuitOpenUntil: (this.frozenUntil.get(upper) ?? 0) > now ? new Date(this.frozenUntil.get(upper)!).toISOString() : null,
       chainlinkConfigInvalid: this.chainlinkGlobalConfigInvalid || this.chainlinkInvalidSymbols.has(upper),
     };
@@ -528,6 +662,128 @@ export class PriceOracleService {
 
     const minSources = Math.max(cfg.valuationMinSources, options.minSources ?? 0);
     const maxDev = Math.min(allow.maxDeviationPct, options.maxDeviationPct ?? allow.maxDeviationPct);
+
+    if (upper === 'CUSD' && this.cusdCompositeActivationPolicy.enabled) {
+      await this.chainlinkReady;
+      const feed = this.chainlinkFeeds.get('USDT');
+      const blockers = getCUsdCompositeActivationBlockers(
+        this.cusdCompositeActivationPolicy,
+        feed,
+      );
+      if (
+        allow.chain?.toLowerCase() !== 'celo' ||
+        allow.contractAddress?.toLowerCase() !== CUSD_COMPOSITE_IDENTITY.assetAddress.toLowerCase()
+      ) {
+        blockers.push('CUSD allowlist asset identity does not match the approved USDm contract');
+      }
+      if (this.chainlinkGlobalConfigInvalid || this.chainlinkInvalidSymbols.has('USDT')) {
+        blockers.push('Chainlink feed configuration is invalid');
+      }
+      if (this.chainlinkDisabled.has('USDT')) {
+        blockers.push('USDT/USD feed failed startup validation');
+      }
+      if (blockers.length) {
+        this.note(upper, 'cusd-composite', blockers.join('; '));
+        logger.warn('[PriceOracle:Valuation] cUSD composite activation is blocked', {
+          symbol: upper,
+          blockers,
+        });
+        return null;
+      }
+      if (options.minSources !== undefined && options.minSources > 1) {
+        this.note(upper, 'cusd-composite', 'caller requires more than the one approved composite authority');
+        return null;
+      }
+
+      const result = await readCeloCusdCompositeValuation({
+        provider: defaultChainlinkProvider(42220),
+        chainlinkReader: this.chainlinkReader,
+        chainlinkFeed: feed,
+        policy: this.cusdCompositeActivationPolicy,
+        maxAgeMs: Math.min(60_000, cfg.valuationMaxAgeMs * 4),
+      });
+      if (!result.available) {
+        this.note(upper, 'cusd-composite', result.reasons.join('; '));
+        logger.warn('[PriceOracle:Valuation] cUSD composite unavailable', {
+          symbol: upper,
+          reasons: result.reasons,
+        });
+        return null;
+      }
+
+      const { valuation } = result;
+      const ageMs = Date.now() - valuation.asOf;
+      if (ageMs < 0 || ageMs > Math.min(60_000, cfg.valuationMaxAgeMs * 4)) {
+        this.note(upper, 'cusd-composite', `composite evidence expired before delivery (${ageMs}ms)`);
+        return null;
+      }
+      let haircutPriceUsdExact: string;
+      try {
+        haircutPriceUsdExact = options.applyHaircut === false
+          ? valuation.priceUsdExact
+          : applyPercentDiscount(valuation.priceUsdExact, allow.haircutPct);
+      } catch (error) {
+        this.note(
+          upper,
+          'cusd-composite',
+          `exact haircut calculation failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return null;
+      }
+      const haircutPriceUsd = decimalStringToFiniteNumber(haircutPriceUsdExact);
+      if (haircutPriceUsd === null || haircutPriceUsd <= 0) {
+        this.note(upper, 'cusd-composite', 'exact haircut price is not a finite positive number');
+        return null;
+      }
+
+      const last = this.lastGoodValuation.get(upper);
+      const anchor = this.valuationAnchor.get(upper);
+      const lastJump = last ? relDeviation(valuation.priceUsd, last.priceUsd) : 0;
+      const anchorJump = anchor ? relDeviation(valuation.priceUsd, anchor.priceUsd) : 0;
+      if (lastJump > cfg.circuitMaxJumpPct || anchorJump > cfg.circuitMaxJumpPct) {
+        this.frozenUntil.set(upper, Date.now() + cfg.circuitWindowMs);
+        logger.error('[PriceOracle:Valuation] cUSD composite circuit breaker tripped', {
+          symbol: upper,
+          previous: last?.priceUsd,
+          anchor: anchor?.priceUsd,
+          next: valuation.priceUsd,
+          jumpPct: Math.max(lastJump, anchorJump),
+        });
+        return null;
+      }
+
+      const valuationAt = Date.now();
+      this.lastGoodValuation.set(upper, { priceUsd: valuation.priceUsd, at: valuationAt });
+      if (!anchor) {
+        this.valuationAnchor.set(upper, { priceUsd: valuation.priceUsd, at: valuationAt });
+      } else {
+        const elapsedMs = Math.max(0, valuationAt - anchor.at);
+        const alpha = 1 - 0.5 ** (elapsedMs / CIRCUIT_ANCHOR_HALF_LIFE_MS);
+        this.valuationAnchor.set(upper, {
+          priceUsd: anchor.priceUsd + (valuation.priceUsd - anchor.priceUsd) * alpha,
+          at: valuationAt,
+        });
+      }
+
+      const compositeQuote: SourceQuote = {
+        source: 'cusd-composite',
+        priceUsd: valuation.priceUsd,
+        asOf: valuation.asOf,
+        raw: valuation.evidence,
+      };
+      return {
+        symbol: upper,
+        priceUsd: valuation.priceUsd,
+        priceUsdExact: valuation.priceUsdExact,
+        authorityId: CUSD_COMPOSITE_AUTHORITY_ID,
+        confidence: 'low',
+        sourcesUsed: [compositeQuote],
+        sourcesRejected: [],
+        asOf: new Date(valuation.asOf),
+        haircutPriceUsd,
+        haircutPriceUsdExact,
+      };
+    }
 
     await this.chainlinkReady;
     if (this.chainlinkGlobalConfigInvalid || this.chainlinkInvalidSymbols.has(upper)) {
@@ -567,7 +823,34 @@ export class PriceOracleService {
       if (!bySource.has(quote.source)) bySource.set(quote.source, quote);
     }
     accepted.length = 0;
-    accepted.push(...bySource.values());
+    const dependencyOwner = new Map<string, PriceSource>();
+    const sourcePriority: Record<PriceSource, number> = {
+      'uniswap-v3': 0,
+      chainlink: 1,
+      ccxt: 2,
+      coingecko: 3,
+      dexscreener: 4,
+      gateway: 5,
+      'cusd-composite': 6,
+    };
+    const independentQuotes = [...bySource.values()].sort(
+      (left, right) => sourcePriority[left.source] - sourcePriority[right.source]
+    );
+    for (const quote of independentQuotes) {
+      const dependencies = this.getQuotePoolDependencies(quote.raw);
+      const overlappingOwner = dependencies
+        .map((dependency) => dependencyOwner.get(dependency))
+        .find((owner) => owner !== undefined);
+      if (overlappingOwner) {
+        rejected.push({
+          ...quote,
+          reason: `shares underlying pool dependency with ${overlappingOwner}`,
+        });
+        continue;
+      }
+      accepted.push(quote);
+      for (const dependency of dependencies) dependencyOwner.set(dependency, quote.source);
+    }
 
     // Outlier rejection against the median of independent source families.
     const rawPrices = accepted.map((q) => q.priceUsd);
@@ -681,6 +964,30 @@ export class PriceOracleService {
     });
 
     return result;
+  }
+
+  private getQuotePoolDependencies(raw: unknown): string[] {
+    const dependencies = new Set<string>();
+    const visit = (value: unknown, depth: number): void => {
+      if (!value || typeof value !== 'object' || depth > 5) return;
+      if (Array.isArray(value)) {
+        value.slice(0, 50).forEach((item) => visit(item, depth + 1));
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      for (const [key, nested] of Object.entries(record)) {
+        if (
+          ['poolAddress', 'pairAddress', 'address'].includes(key) &&
+          typeof nested === 'string' &&
+          /^0x[0-9a-f]{40}$/i.test(nested)
+        ) {
+          dependencies.add(nested.toLowerCase());
+        }
+        visit(nested, depth + 1);
+      }
+    };
+    visit(raw, 0);
+    return [...dependencies];
   }
 
   getValuationCircuitStatus(symbol: string): { frozen: boolean; retryAt: number | null; remainingMs: number } {
@@ -1152,14 +1459,9 @@ export class PriceOracleService {
     try {
       const celoFeedConfig = this.chainlinkFeeds.get('CELO');
       const usdcFeedConfig = this.chainlinkFeeds.get('USDC');
-      if (!celoFeedConfig || !usdcFeedConfig) {
-        this.note('CUSD', 'uniswap-v3', `needs CELO and USDC entries in CHAINLINK_VALUATION_FEEDS as price references; missing: ${[!celoFeedConfig && 'CELO', !usdcFeedConfig && 'USDC'].filter(Boolean).join(', ')}`);
-        return null;
-      }
-
       const [celoFeed, usdcFeed] = await Promise.all([
-        this.quoteChainlink(celoFeedConfig),
-        this.quoteChainlink(usdcFeedConfig),
+        celoFeedConfig ? this.quoteChainlink(celoFeedConfig) : Promise.resolve(null),
+        usdcFeedConfig ? this.quoteChainlink(usdcFeedConfig) : Promise.resolve(null),
       ]);
       const referencePrices = {
         CELO: celoFeed?.priceUsd,
@@ -1173,7 +1475,7 @@ export class PriceOracleService {
       const summary = summarizeCusdUniswapPools(result.pools, minLiquidityUsd);
 
       if (!summary) {
-        this.note('CUSD', 'uniswap-v3', `no qualifying pool (floor $${minLiquidityUsd}); rejected: ${result.rejectedPools.map((r) => r.reason).join('; ') || 'none read'}${referencePrices.CELO && referencePrices.USDC ? '' : '; Chainlink reference read failed for ' + [!referencePrices.CELO && 'CELO', !referencePrices.USDC && 'USDC'].filter(Boolean).join(', ')}`);
+        this.note('CUSD', 'uniswap-v3', `no qualifying pool (floor $${minLiquidityUsd}); rejected: ${result.rejectedPools.map((r) => r.reason).join('; ') || 'none read'}${referencePrices.CELO && referencePrices.USDC ? '' : '; Chainlink USD reference unavailable for ' + [!referencePrices.CELO && 'CELO', !referencePrices.USDC && 'USDC'].filter(Boolean).join(', ')}`);
         logger.warn('[PriceOracle:Valuation] CUSD Uniswap quorum unavailable', {
           minLiquidityUsd,
           qualifyingPools: 0,

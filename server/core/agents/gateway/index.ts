@@ -185,12 +185,21 @@ export class GatewayAgent {
 
       const details: any = { price: price ?? null, liquidity: liquidity ?? null };
 
+      if (!Number.isFinite(price) || Number(price) <= 0) {
+        return this.createResponse(
+          message.type,
+          true,
+          { isSafeToExecute: false, details: { ...details, reason: 'price_unavailable' } },
+          requestId
+        );
+      }
+
       if (!liquidity || Number(liquidity) <= 0) {
         return this.createResponse(message.type, true, { isSafeToExecute: false, details: { ...details, reason: 'insufficient_liquidity' } }, requestId);
       }
 
       // Compute estimated impact as percent
-      const notional = (price || 1) * amt;
+      const notional = Number(price) * amt;
       const impactPct = (notional / Number(liquidity)) * 100;
       details.estimatedImpactPct = impactPct;
 

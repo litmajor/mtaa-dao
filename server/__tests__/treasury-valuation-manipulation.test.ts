@@ -95,10 +95,12 @@ describe('valuation manipulation: what a thin or controlled market can and canno
     expect(d.wouldPass).toBe(false);
   });
 
-  it('a small move inside the band is accepted (the band is what bounds the error)', async () => {
+  it('in-band market quotes without a trusted source remain unavailable', async () => {
     dex.getTokenPairsOnChain.mockResolvedValue([pair(CUSD, CELO_USDC, '1.004', '1.004', 500_000)]);
     const d: any = await oracle().diagnoseValuation('CUSD');
-    expect(d.wouldPass).toBe(true);
+    expect(d.sourcesInAgreement).toBe(2);
+    expect(d.hasTrustedSource).toBe(false);
+    expect(d.wouldPass).toBe(false);
   });
 
   it('many pools from one provider are one vote, not many', async () => {

@@ -27,6 +27,7 @@ const HeatmapView: React.FC<HeatmapViewProps> = ({
 
     const prices = exchanges.map((e) => e.price);
     const avgPrice = prices.reduce((a, b) => a + b) / prices.length;
+    const maxLiquidity = Math.max(...exchanges.map((e) => e.liquidity ?? 0));
 
     return exchanges.map((exchange) => {
       // Calculate deviation from average (normalized to -1 to 1)
@@ -56,8 +57,8 @@ const HeatmapView: React.FC<HeatmapViewProps> = ({
       }
 
       // Opacity based on liquidity (0.4 to 1.0)
-      const maxLiquidity = Math.max(...exchanges.map((e) => e.liquidity));
-      const opacity = 0.4 + (exchange.liquidity / maxLiquidity) * 0.6;
+      const liquidity = exchange.liquidity ?? 0;
+      const opacity = maxLiquidity > 0 ? 0.4 + (liquidity / maxLiquidity) * 0.6 : 0.4;
 
       // Calculate savings vs worst price
       const worstPrice = Math.max(...exchanges.map((e) => e.price));
@@ -229,18 +230,18 @@ const HeatmapView: React.FC<HeatmapViewProps> = ({
               <div className="flex justify-between items-center text-sm">
                 <span className="text-gray-600">Liquidity</span>
                 <span className="font-semibold text-gray-900">
-                  ${(exchange.liquidity / 1e6).toFixed(2)}M
+                  ${((exchange.liquidity ?? 0) / 1e6).toFixed(2)}M
                 </span>
               </div>
               <div className="flex justify-between items-center text-sm">
                 <span className="text-gray-600">Fees</span>
                 <span className="font-semibold text-gray-900">
-                  {(exchange.fees.maker * 100).toFixed(3)}%
+                  {((exchange.fees?.maker ?? 0) * 100).toFixed(3)}%
                 </span>
               </div>
               <div className="flex justify-between items-center text-sm">
                 <span className="text-gray-600">Uptime</span>
-                <span className="font-semibold text-gray-900">{exchange.uptime.toFixed(2)}%</span>
+                <span className="font-semibold text-gray-900">{(exchange.uptime ?? 0).toFixed(2)}%</span>
               </div>
             </div>
           </div>

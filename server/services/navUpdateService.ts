@@ -5,6 +5,11 @@ import { eq, and } from 'drizzle-orm';
 import { priceOracle } from './priceOracle';
 import { Logger } from '../utils/logger';
 import { ethers } from 'ethers';
+import {
+  addDecimalStrings,
+  decimalStringToFiniteNumber,
+  multiplyDecimalStringsAtScale,
+} from './exactDecimal';
 
 /**
  * Automated NAV Update Service
@@ -102,18 +107,38 @@ export class NAVUpdateService {
       const holdingValues = holdings.map((holding) => {
         const valuation = prices.get(holding.tokenSymbol.toUpperCase());
         const priceUsd = valuation?.haircutPriceUsd ?? valuation?.priceUsd;
+        const priceUsdExact = valuation?.haircutPriceUsdExact ??
+          (valuation?.haircutPriceUsd === undefined ? valuation?.priceUsdExact : undefined) ??
+          (priceUsd === undefined ? undefined : String(priceUsd));
         if (!valuation || priceUsd === undefined || !Number.isFinite(priceUsd) || priceUsd <= 0) {
           throw new Error(`No reliable valuation price available for ${holding.tokenSymbol}`);
         }
-
-        const balance = Number(holding.balance);
-        if (!Number.isFinite(balance) || balance < 0) {
+        if (
+          typeof priceUsdExact !== 'string' ||
+          decimalStringToFiniteNumber(priceUsdExact) !== priceUsd
+        ) {
+          throw new Error(`Exact valuation price is invalid for ${holding.tokenSymbol}`);
+        }
+        const balance = String(holding.balance);
+        const balanceNumber = decimalStringToFiniteNumber(balance);
+        if (balanceNumber === null || balanceNumber < 0) {
           throw new Error(`Invalid balance for ${holding.tokenSymbol} in vault ${vaultId}`);
         }
-
-        return { holding, valueUSD: balance * priceUsd };
+        const valueUSDExact = multiplyDecimalStringsAtScale(balance, priceUsdExact, 8);
+        const valueUSD = decimalStringToFiniteNumber(valueUSDExact);
+        if (valueUSD === null) {
+          throw new Error(`Calculated USD value is not finite for ${holding.tokenSymbol}`);
+        }
+        return { holding, valueUSD, valueUSDExact };
       });
-      const totalValueUSD = holdingValues.reduce((sum, item) => sum + item.valueUSD, 0);
+      const totalValueUSDExact = holdingValues.reduce(
+        (sum, item) => addDecimalStrings(sum, item.valueUSDExact),
+        '0',
+      );
+      const totalValueUSD = decimalStringToFiniteNumber(totalValueUSDExact);
+      if (totalValueUSD === null) {
+        throw new Error(`Calculated vault NAV is not finite for vault ${vaultId}`);
+      }
 
       await db.transaction(async (tx) => {
         for (const { holding, valueUSD } of holdingValues) {

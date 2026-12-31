@@ -213,12 +213,12 @@ const CreateDAOFlowContent: React.FC = () => {
   useEffect(() => {
     if (currentStep === 4 && treasury) {
       const celoUsd = typeof liveRatesData?.CELO === 'number' && liveRatesData.CELO > 0 ? liveRatesData.CELO : 0;
-      const cusdUsd = typeof liveRatesData?.cUSD === 'number' && liveRatesData.cUSD > 0 ? liveRatesData.cUSD : 1.0;
+      const cusdUsd = typeof liveRatesData?.cUSD === 'number' && liveRatesData.cUSD > 0 ? liveRatesData.cUSD : null;
       const usdcUsd = typeof liveRatesData?.USDC === 'number' && liveRatesData.USDC > 0 ? liveRatesData.USDC : 1.0;
       const daiUsd = typeof liveRatesData?.DAI === 'number' && liveRatesData.DAI > 0 ? liveRatesData.DAI : 1.0;
       const livePrices: Record<string, number> = {
         ...(celoUsd > 0 ? { 'CELO-CELO': celoUsd } : {}),
-        'cUSD-CELO': cusdUsd,
+        ...(cusdUsd !== null ? { 'cUSD-CELO': cusdUsd } : {}),
         'USDC-ETH': usdcUsd,
         'DAI-ETH': daiUsd,
         'USDC-BSC': usdcUsd,
@@ -1445,6 +1445,14 @@ const CreateDAOFlowContent: React.FC = () => {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
+            {liveRatesData && !(typeof liveRatesData.cUSD === 'number' && liveRatesData.cUSD > 0) && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  cUSD/USD oracle valuation is unavailable. cUSD values are excluded from treasury analysis rather than assumed to be $1.
+                </AlertDescription>
+              </Alert>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-3 bg-white dark:bg-slate-800 rounded-lg">
                 <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-semibold">Supported Assets</p>

@@ -496,24 +496,25 @@ router.get('/config', async (req: Request | any, res: Response | any) => {
   try {
     const config = await stakingService.getStakingConfig();
 
-    // Get real MTAA token price from oracle
-    let mtaaPrice = 0;
+    // USD estimates use only the strict valuation path; staking remains token-denominated.
+    let mtaaPrice: number | undefined;
     try {
-      const prices = await priceOracle.getPrices(['MTAA']);
-      mtaaPrice = prices.get('MTAA')?.priceUsd || 0;
+      const valuation = await priceOracle.getValuationPrice('MTAA');
+      mtaaPrice = valuation?.haircutPriceUsd ?? valuation?.priceUsd;
     } catch (e) {
-      console.warn('MTAA price not available from oracle');
+      console.warn('Strict MTAA valuation not available');
     }
 
     res.json({
       success: true,
       data: {
         mtaaAddress: config.mtaaAddress,
-        mtaaPrice: mtaaPrice || undefined,
+        mtaaPrice,
         minStakeAmount: config.minStakeAmount,
-        minStakeAmountUsd: mtaaPrice ? config.minStakeAmount * mtaaPrice : undefined,
+        minStakeAmountUsd: mtaaPrice === undefined ? undefined : config.minStakeAmount * mtaaPrice,
         maxStakeAmount: config.maxStakeAmount,
-        maxStakeAmountUsd: mtaaPrice ? config.maxStakeAmount * mtaaPrice : undefined,
+        maxStakeAmountUsd: mtaaPrice === undefined ? undefined : config.maxStakeAmount * mtaaPrice,
+        valuationStatus: mtaaPrice === undefined ? 'unavailable' : 'available',
         baseAPY: config.baseAPY,
         lockupPeriods: config.lockupPeriods,
         boostMultipliers: config.boostMultipliers,
@@ -547,21 +548,24 @@ router.get('/balance', [authenticateToken as any], async (req: any, res: any) =>
 
     const balance = await stakingService.getUserStakingBalance(userId);
 
-    // Get MTAA price for USD valuation
-    let mtaaPrice = 0;
+    // USD balance is informational; retain token balance when strict pricing is unavailable.
+    let mtaaPrice: number | undefined;
     try {
-      const prices = await priceOracle.getPrices(['MTAA']);
-      mtaaPrice = prices.get('MTAA')?.priceUsd || 0;
+      const valuation = await priceOracle.getValuationPrice('MTAA');
+      mtaaPrice = valuation?.haircutPriceUsd ?? valuation?.priceUsd;
     } catch (e) {
-      console.warn('MTAA price unavailable');
+      console.warn('Strict MTAA valuation unavailable');
     }
 
     res.json({
       success: true,
       data: {
         staked: balance.staked || (balance as any).totalStaked || 0,
-        stakedUsd: mtaaPrice ? (balance.staked || (balance as any).totalStaked || 0) * mtaaPrice : undefined,
-        mtaaPrice: mtaaPrice || undefined,
+        stakedUsd: mtaaPrice === undefined
+          ? undefined
+          : (balance.staked || (balance as any).totalStaked || 0) * mtaaPrice,
+        mtaaPrice,
+        valuationStatus: mtaaPrice === undefined ? 'unavailable' : 'available',
         rewards: balance.rewards || (balance as any).totalRewards || 0,
         available: balance.available || 0,
         totalStaked: (balance as any).totalStaked || balance.staked || 0,
@@ -626,25 +630,25 @@ router.post('/stake', [authenticateToken as any, requireSimulationEnabled('Simul
       });
     }
 
-    // Get real MTAA price for USD valuation
-    let mtaaPrice = 0;
-    let amountUsd = 0;
+    // USD reporting uses strict valuation but does not gate token-denominated staking.
+    let mtaaPrice: number | undefined;
     try {
-      const prices = await priceOracle.getPrices(['MTAA']);
-      mtaaPrice = prices.get('MTAA')?.priceUsd || 0;
-      amountUsd = amount * mtaaPrice;
+      const valuation = await priceOracle.getValuationPrice('MTAA');
+      mtaaPrice = valuation?.haircutPriceUsd ?? valuation?.priceUsd;
     } catch (e) {
-      console.warn('MTAA price unavailable, using base APY only');
+      console.warn('Strict MTAA valuation unavailable for USD reporting');
     }
 
+    const amountUsd = mtaaPrice === undefined ? undefined : amount * mtaaPrice;
     const stake = await stakingService.stakeTokens(userId, amount, lockupDays);
 
     res.json({
       success: true,
       data: {
         amount,
-        amountUsd: amountUsd || undefined,
-        mtaaPrice: mtaaPrice || undefined,
+        amountUsd,
+        mtaaPrice,
+        valuationStatus: mtaaPrice === undefined ? 'unavailable' : 'available',
         lockupDays,
         apy: (stake as any).apy || 10,
         estimatedRewardMonthly: (stake as any).estimatedRewardMonthly || (amount * 0.10 / 12),

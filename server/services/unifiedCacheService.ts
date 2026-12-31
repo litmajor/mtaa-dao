@@ -439,7 +439,7 @@ export class UnifiedCacheService {
       }
 
       if (!this.canUseRedis()) {
-        staleData = this.getMemoryCache<ExchangeMarket[]>(staleKey);
+        staleData = this.getMemoryCache<OHLCVCandle[]>(staleKey);
       }
 
       // If stale available, schedule lazy background refresh and return stale immediately

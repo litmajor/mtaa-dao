@@ -9,6 +9,18 @@
 
 import { logger } from '../utils/logger';
 
+export const DEXSCREENER_SUPPORTED_CHAINS = [
+  'ethereum',
+  'polygon',
+  'arbitrum',
+  'optimism',
+  'bsc',
+  'celo',
+  'solana',
+  'base',
+  'robinhood',
+] as const;
+
 // ============= TYPES =============
 
 export interface DexPair {
@@ -450,11 +462,18 @@ export class DexScreenerClient {
         );
         const pairs: DexPair[] = Array.isArray(data) ? data : (data.pairs || []);
 
+        const requestedAddresses = new Set(batch.map(address => address.toLowerCase()));
         for (const pair of pairs) {
           if (pair.chainId !== chainId) continue;
-          const addr = pair.baseToken.address.toLowerCase();
-          if (!result.has(addr)) result.set(addr, []);
-          result.get(addr)!.push(pair);
+          const pairAddresses = [
+            pair.baseToken.address.toLowerCase(),
+            pair.quoteToken.address.toLowerCase(),
+          ];
+          for (const address of pairAddresses) {
+            if (!requestedAddresses.has(address)) continue;
+            if (!result.has(address)) result.set(address, []);
+            result.get(address)!.push(pair);
+          }
         }
       } catch (err: any) {
         logger.warn(`[DexScreener] Batch ${chainId} failed:`, err.message);

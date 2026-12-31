@@ -11,15 +11,7 @@ import { Alert, AlertDescription } from '../ui/alert';
 import { useQuery } from '@tanstack/react-query';
 import { formatUnits } from 'viem';
 import { useAccount, useBalance } from 'wagmi';
-
-interface OracleSourceMeta {
-  rate: number | null;
-  kind?: 'stable_peg' | 'fiat_per_usd' | 'usd_per_token';
-  source?: string;
-  confidence?: string;
-  frozen?: boolean;
-  asOf?: string;
-}
+import { resolveUnitsPerUsd, type OracleSourceMeta } from '@/utils/exchange-rates';
 
 interface NormalizedRatesPayload {
   /** Units of currency per 1 USD (e.g. KES: 130.5, CELO: 1 / priceUsd), or null when unpriced */
@@ -47,42 +39,6 @@ const SUPPORTED_CURRENCIES = [
   { code: 'ZAR', name: 'South African Rand', symbol: 'R' },
   { code: 'CELO', name: 'Celo', symbol: 'CELO' },
 ];
-
-const USD_PEGGED_CODES = new Set(['USD', 'cUSD', 'CUSD', 'USDC', 'USDT', 'DAI', 'BUSD']);
-
-function resolveUnitsPerUsd(
-  rawRates: Record<string, number | null | { rate?: number }>,
-  sources: Record<string, OracleSourceMeta>,
-  code: string
-): number | null {
-  const sourceMeta = sources[code] ?? sources[code.toUpperCase()];
-  if (USD_PEGGED_CODES.has(code)) {
-    const raw = rawRates[code] ?? rawRates[code.toUpperCase()];
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-      return code === 'CUSD' || code === 'cUSD' ? 1.0 : raw;
-    }
-    if (raw && typeof raw === 'object' && typeof raw.rate === 'number' && raw.rate > 0) {
-      return raw.rate;
-    }
-    return 1.0;
-  }
-
-  const candidate = rawRates[code] ?? rawRates[code.toUpperCase()];
-  if (candidate === null || candidate === undefined) return null;
-  const num =
-    typeof candidate === 'number'
-      ? candidate
-      : typeof candidate === 'object' && typeof candidate.rate === 'number'
-        ? candidate.rate
-        : NaN;
-  if (!Number.isFinite(num) || num <= 0) return null;
-
-  // usd_per_token quotes (like CELO = $0.65 USD) invert to unitsPerUsd (1 / 0.65 CELO per $1)
-  if (sourceMeta?.kind === 'usd_per_token' || code === 'CELO') {
-    return 1 / num;
-  }
-  return num;
-}
 
 export default function ExchangeRateWidget({ walletId, onConvert }: ExchangeRateWidgetProps) {
   const [fromAmount, setFromAmount] = useState('1');

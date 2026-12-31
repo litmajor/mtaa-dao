@@ -1,0 +1,112 @@
+{
+  "collectedAt": "2026-12-30T10:19:29.236Z",
+  "rpc": "https://forno.celo.org",
+  "chainId": 42220,
+  "latestBlock": {
+    "number": 86725208,
+    "timestamp": 1798625966
+  },
+  "token": {
+    "address": "0x765DE816845861e75A25fCA122bb6898B8B1282a",
+    "hasCode": true,
+    "symbol": {
+      "ok": true,
+      "value": "USDm"
+    },
+    "name": {
+      "ok": true,
+      "value": "Mento Dollar"
+    },
+    "decimals": {
+      "ok": true,
+      "value": 18
+    }
+  },
+  "chainlink": {
+    "address": "0xe38A27BE4E7d866327e09736F3C570F256FFd048",
+    "hasCode": true,
+    "description": {
+      "ok": false,
+      "error": "missing revert data"
+    },
+    "decimals": {
+      "ok": false,
+      "error": "missing revert data"
+    },
+    "latestRound": {
+      "ok": false,
+      "error": "missing revert data"
+    }
+  },
+  "pools": [
+    {
+      "address": "0x34757893070B0FC5de37AaF2844255fF90F7F1E0",
+      "fee": 100,
+      "quote": "USDC",
+      "hasCode": true,
+      "token0": {
+        "ok": true,
+        "value": "0x765DE816845861e75A25fCA122bb6898B8B1282a"
+      },
+      "token1": {
+        "ok": true,
+        "value": "0xcebA9300f2b948710d2653dD7B07f33A8B32118C"
+      },
+      "activeLiquidity": "1197698540683015937",
+      "observationCardinality": 1500,
+      "twap300s": {
+        "meanTick": -276323
+      },
+      "balancesRaw": {
+        "token0": "45049930919119048314",
+        "token1": "278306536"
+      }
+    },
+    {
+      "address": "0x2d70cBAbf4d8e61d5317b62cBe912935FD94e0FE",
+      "fee": 100,
+      "quote": "CELO",
+      "hasCode": true,
+      "token0": {
+        "ok": true,
+        "value": "0x471EcE3750Da237f93B8E339c536989b8978a438"
+      },
+      "token1": {
+        "ok": true,
+        "value": "0x765DE816845861e75A25fCA122bb6898B8B1282a"
+      },
+      "activeLiquidity": "12397128257285182546467",
+      "observationCardinality": 2000,
+      "twap300s": {
+        "meanTick": -29841
+      },
+      "balancesRaw": {
+        "token0": "29919013912363202768291",
+        "token1": "3160751624547499234679"
+      }
+    },
+    {
+      "address": "0x079e7A44F42E9cd2442C3B9536244be634e8f888",
+      "fee": 3000,
+      "quote": "CELO",
+      "hasCode": true,
+      "token0": {
+        "ok": true,
+        "value": "0x471EcE3750Da237f93B8E339c536989b8978a438"
+      },
+      "token1": {
+        "ok": true,
+        "value": "0x765DE816845861e75A25fCA122bb6898B8B1282a"
+      },
+      "activeLiquidity": "801676207747024678789",
+      "observationCardinality": 1000,
+      "twap300s": {
+        "meanTick": -29859
+      },
+      "balancesRaw": {
+        "token0": "59125937588881653870784",
+        "token1": "2367766638997704110707"
+      }
+    }
+  ]
+}

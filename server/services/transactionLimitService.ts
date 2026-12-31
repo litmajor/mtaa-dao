@@ -5,6 +5,12 @@ import { kycTransactionHistory } from '../../shared/transactionLimitSchema';
 import { kycService, KYC_TIERS } from './kycService';
 import { exchangeRateService } from './exchangeRateService';
 import { eq, and, gte, lte, sql } from 'drizzle-orm';
+import {
+  addDecimalStrings,
+  compareDecimalStrings,
+  decimalStringToFiniteNumber,
+  multiplyDecimalStringsAtScale,
+} from './exactDecimal';
 
 type LimitExecutor = Pick<typeof db, 'select' | 'insert' | 'update'>;
 
@@ -16,7 +22,7 @@ export class TransactionLimitService {
    */
   async canTransact(
     userId: string,
-    amountUSD: number,
+    amountUSD: number | string,
     transactionType: 'deposit' | 'withdrawal' | 'p2p_send',
     executor: LimitExecutor = db
   ): Promise<{
@@ -24,7 +30,9 @@ export class TransactionLimitService {
     reason?: string;
     tier?: string;
     dailyUsed?: number;
+    dailyUsedExact?: string;
     monthlyUsed?: number;
+    monthlyUsedExact?: string;
     dailyLimit?: number;
     monthlyLimit?: number;
   }> {
@@ -36,33 +44,53 @@ export class TransactionLimitService {
       const monthStart = `${today.slice(0, 7)}-01`;
       const monthlyUsage = await this.getMonthlyUsage(userId, monthStart, executor);
 
-      const dailyUsed = parseFloat(dailyUsage.dailyTotalVolume || '0');
-      const monthlyUsed = parseFloat(monthlyUsage.monthlyTotalVolume || '0');
+      const dailyUsedExact = dailyUsage.dailyTotalVolume || '0';
+      const monthlyUsedExact = monthlyUsage.monthlyTotalVolume || '0';
+      const dailyUsed = decimalStringToFiniteNumber(dailyUsedExact);
+      const monthlyUsed = decimalStringToFiniteNumber(monthlyUsedExact);
+      const amountUSDExact = String(amountUSD);
+      if (
+        dailyUsed === null ||
+        monthlyUsed === null ||
+        decimalStringToFiniteNumber(amountUSDExact) === null
+      ) {
+        throw new Error('Transaction limit valuation contains an invalid decimal amount');
+      }
 
       const dailyLimitUSD = tier.dailyLimit;
       const monthlyLimitUSD = tier.monthlyLimit;
 
       // Check daily limit
-      if (dailyUsed + amountUSD > dailyLimitUSD) {
+      if (compareDecimalStrings(
+        addDecimalStrings(dailyUsedExact, amountUSDExact),
+        String(dailyLimitUSD),
+      ) > 0) {
         return {
           allowed: false,
-          reason: `Daily limit exceeded. Used: $${dailyUsed.toFixed(2)}/${dailyLimitUSD}, Attempting: $${amountUSD.toFixed(2)}`,
+          reason: `Daily limit exceeded. Used: $${dailyUsed.toFixed(2)}/${dailyLimitUSD}, Attempting: $${Number(amountUSDExact).toFixed(2)}`,
           tier: tier.tier,
           dailyUsed,
+          dailyUsedExact: dailyUsedExact,
           monthlyUsed,
+          monthlyUsedExact: monthlyUsedExact,
           dailyLimit: dailyLimitUSD,
           monthlyLimit: monthlyLimitUSD,
         };
       }
 
       // Check monthly limit
-      if (monthlyUsed + amountUSD > monthlyLimitUSD) {
+      if (compareDecimalStrings(
+        addDecimalStrings(monthlyUsedExact, amountUSDExact),
+        String(monthlyLimitUSD),
+      ) > 0) {
         return {
           allowed: false,
-          reason: `Monthly limit exceeded. Used: $${monthlyUsed.toFixed(2)}/${monthlyLimitUSD}, Attempting: $${amountUSD.toFixed(2)}`,
+          reason: `Monthly limit exceeded. Used: $${monthlyUsed.toFixed(2)}/${monthlyLimitUSD}, Attempting: $${Number(amountUSDExact).toFixed(2)}`,
           tier: tier.tier,
           dailyUsed,
+          dailyUsedExact: dailyUsedExact,
           monthlyUsed,
+          monthlyUsedExact: monthlyUsedExact,
           dailyLimit: dailyLimitUSD,
           monthlyLimit: monthlyLimitUSD,
         };
@@ -72,7 +100,9 @@ export class TransactionLimitService {
         allowed: true,
         tier: tier.tier,
         dailyUsed,
+        dailyUsedExact: dailyUsedExact,
         monthlyUsed,
+        monthlyUsedExact: monthlyUsedExact,
         dailyLimit: dailyLimitUSD,
         monthlyLimit: monthlyLimitUSD,
       };
@@ -87,7 +117,7 @@ export class TransactionLimitService {
    */
   async recordTransaction(
     userId: string,
-    amountUSD: number,
+    amountUSD: number | string,
     transactionType: 'deposit' | 'withdrawal' | 'p2p_send',
     status: 'approved' | 'rejected' = 'approved',
     rejectionReason?: string,
@@ -100,8 +130,17 @@ export class TransactionLimitService {
       const dailyUsage = await this.getDailyUsage(userId, today, executor);
       const monthlyUsage = await this.getMonthlyUsage(userId, `${today.slice(0, 7)}-01`, executor);
 
-      const dailyUsed = parseFloat(dailyUsage.dailyTotalVolume || '0');
-      const monthlyUsed = parseFloat(monthlyUsage.monthlyTotalVolume || '0');
+      const dailyUsed = dailyUsage.dailyTotalVolume || '0';
+      const monthlyUsed = monthlyUsage.monthlyTotalVolume || '0';
+      const amountUSDExact = String(amountUSD);
+      const amountUSDNumber = decimalStringToFiniteNumber(amountUSDExact);
+      if (
+        amountUSDNumber === null ||
+        decimalStringToFiniteNumber(dailyUsed) === null ||
+        decimalStringToFiniteNumber(monthlyUsed) === null
+      ) {
+        throw new Error('Transaction limit valuation contains an invalid decimal amount');
+      }
 
       // Get current exchange rate
       const exchangeRate = await exchangeRateService.getUSDtoKESRate();
@@ -110,13 +149,13 @@ export class TransactionLimitService {
       await executor.insert(kycTransactionHistory).values({
         userId,
         transactionType,
-        amountUSD: amountUSD.toString(),
-        amountKES: (amountUSD * exchangeRate).toString(),
+        amountUSD: amountUSDExact,
+        amountKES: (amountUSDNumber * exchangeRate).toString(),
         kycTier: tier.tier,
         dailyLimit: tier.dailyLimit.toString(),
         monthlyLimit: tier.monthlyLimit.toString(),
-        dailyUsed: dailyUsed.toString(),
-        monthlyUsed: monthlyUsed.toString(),
+        dailyUsed,
+        monthlyUsed,
         status,
         rejectionReason,
       });
@@ -124,24 +163,53 @@ export class TransactionLimitService {
       // Update unified usage tracking only if approved
       if (status === 'approved') {
         const updates: Partial<typeof unifiedTransactionLimits.$inferInsert> = {
-          dailyTotalVolume: (parseFloat(usage.dailyTotalVolume || '0') + amountUSD).toString(),
-          monthlyTotalVolume: (parseFloat(usage.monthlyTotalVolume || '0') + amountUSD).toString(),
+          dailyTotalVolume: multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.dailyTotalVolume || '0', amountUSDExact),
+            '1',
+            2,
+          ),
+          monthlyTotalVolume: multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.monthlyTotalVolume || '0', amountUSDExact),
+            '1',
+            2,
+          ),
           updatedAt: new Date(),
         };
 
         // Update specific volume fields
         if (transactionType === 'deposit') {
-          const currentDeposit = parseFloat(usage.dailyDepositVolume || '0');
-          updates.dailyDepositVolume = (currentDeposit + amountUSD).toString();
-          updates.monthlyDepositVolume = (parseFloat(usage.monthlyDepositVolume || '0') + amountUSD).toString();
+          updates.dailyDepositVolume = multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.dailyDepositVolume || '0', amountUSDExact),
+            '1',
+            2,
+          );
+          updates.monthlyDepositVolume = multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.monthlyDepositVolume || '0', amountUSDExact),
+            '1',
+            2,
+          );
         } else if (transactionType === 'withdrawal') {
-          const currentWithdrawal = parseFloat(usage.dailyWithdrawalVolume || '0');
-          updates.dailyWithdrawalVolume = (currentWithdrawal + amountUSD).toString();
-          updates.monthlyWithdrawalVolume = (parseFloat(usage.monthlyWithdrawalVolume || '0') + amountUSD).toString();
+          updates.dailyWithdrawalVolume = multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.dailyWithdrawalVolume || '0', amountUSDExact),
+            '1',
+            2,
+          );
+          updates.monthlyWithdrawalVolume = multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.monthlyWithdrawalVolume || '0', amountUSDExact),
+            '1',
+            2,
+          );
         } else if (transactionType === 'p2p_send') {
-          const currentP2p = parseFloat(usage.dailyP2pSentVolume || '0');
-          updates.dailyP2pSentVolume = (currentP2p + amountUSD).toString();
-          updates.monthlyP2pSentVolume = (parseFloat(usage.monthlyP2pSentVolume || '0') + amountUSD).toString();
+          updates.dailyP2pSentVolume = multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.dailyP2pSentVolume || '0', amountUSDExact),
+            '1',
+            2,
+          );
+          updates.monthlyP2pSentVolume = multiplyDecimalStringsAtScale(
+            addDecimalStrings(usage.monthlyP2pSentVolume || '0', amountUSDExact),
+            '1',
+            2,
+          );
         }
 
         await executor

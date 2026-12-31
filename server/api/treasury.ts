@@ -16,7 +16,7 @@ import {
   normalizeCrossChainState,
   recommendGovernanceFormula,
 } from '../services/treasury-intelligence.service';
-import { getPriceDataObjectForTreasury } from '../services/price.service';
+import { getFinancialPriceDataForTreasury } from '../services/price.service';
 import { getTreasuryHealthHistory } from '../services/treasury-monitoring.service';
 import { logger } from '../utils/logger';
 
@@ -28,7 +28,6 @@ import { logger } from '../utils/logger';
  * Request body:
  * {
  *   daoId: string;
- *   priceData?: Record<string, number>; // Optional: symbol-chain -> USD price mapping
  * }
  * 
  * Response:
@@ -105,7 +104,8 @@ function buildTreasuryAssetsFromHoldings(holdings: any[], daoType?: string | nul
       symbol,
       chain,
       amount: holding?.balance ?? holding?.amount ?? '0',
-      decimals: assetMeta.decimals,
+      decimals: holding?.tokenDecimals ?? assetMeta.decimals,
+      tokenAddress: holding?.tokenAddress ?? undefined,
     };
   });
 }
@@ -113,8 +113,6 @@ function buildTreasuryAssetsFromHoldings(holdings: any[], daoType?: string | nul
 export async function analyzeTreasuryHandler(req: Request, res: Response) {
   try {
     const daoId = typeof req.body?.daoId === 'string' ? req.body.daoId.trim() : '';
-    const { priceData } = req.body;
-    
     if (!daoId) {
       return res.status(400).json({ error: 'daoId is required' });
     }
@@ -163,9 +161,7 @@ export async function analyzeTreasuryHandler(req: Request, res: Response) {
       : [];
 
     const treasuryAssets = buildTreasuryAssetsFromHoldings(holdings, normalizedDaoType);
-    const treasuryPriceData = typeof priceData === 'object' && priceData !== null
-      ? priceData
-      : await getPriceDataObjectForTreasury(treasuryAssets);
+    const treasuryPriceData = await getFinancialPriceDataForTreasury(treasuryAssets);
 
     const treasury = {
       daoId,
@@ -183,6 +179,7 @@ export async function analyzeTreasuryHandler(req: Request, res: Response) {
       daoType: daoData.daoType,
       assetCount: holdings.length,
       totalValue: intelligence.crossChainState.totalValueUSD,
+      pricedSubtotal: intelligence.crossChainState.pricedSubtotalUSD,
     });
 
     res.json({
@@ -293,6 +290,10 @@ export async function recommendFormulaHandler(req: Request, res: Response) {
  *     status: 'healthy' | 'caution' | 'critical';
  *     score: number; // 0-100
  *     timestamp: string;
+ *     valuationComplete: boolean;
+ *     allocationBasis: 'all-assets' | 'priced-assets-only';
+ *     unpricedAssetCount: number;
+ *     unpricedAssets: Array<{ symbol: string; chain: string; tokenAddress: string | null; rawAmount: string | number; decimals: number; reason: string }>;
  *     metrics: {
  *       assetConcentration: number;
  *       chainFragmentation: number;
@@ -378,8 +379,10 @@ export async function getTreasuryHealthHandler(req: Request, res: Response) {
     } as any;
 
     // Generate health report using real intelligence
-    const priceData = await getPriceDataObjectForTreasury(treasuryAssets);
-    const classifications = await Promise.all((treasury.assets || []).map((asset: any) => classifyAsset(asset as any)));
+    const priceData = await getFinancialPriceDataForTreasury(treasuryAssets);
+    const classifications = await Promise.all((treasury.assets || []).map((asset: any) =>
+      classifyAsset(asset as any, priceData[`${asset.symbol}-${asset.chain}`])
+    ));
     const behavior = await analyzeTreasuryBehavior(treasury as any, classifications);
     const crossChainState = await normalizeCrossChainState(treasury as any, classifications);
     const intelligence = await generateTreasuryIntelligence(treasury, priceData);
@@ -421,17 +424,25 @@ function calculateHealthScore(intelligence: any) {
   
   let score = 100;
 
-  if (crossChainState.volatileExposure > 80) score -= 30;
-  else if (crossChainState.volatileExposure > 60) score -= 15;
-  else if (crossChainState.volatileExposure > 40) score -= 5;
+  if (crossChainState.valuationComplete) {
+    if (crossChainState.volatileExposure > 80) score -= 30;
+    else if (crossChainState.volatileExposure > 60) score -= 15;
+    else if (crossChainState.volatileExposure > 40) score -= 5;
 
-  if (crossChainState.chainConcentration > 0.8) score -= 20;
-  else if (crossChainState.chainConcentration > 0.6) score -= 10;
+    if (crossChainState.chainConcentration > 0.8) score -= 20;
+    else if (crossChainState.chainConcentration > 0.6) score -= 10;
 
-  if (crossChainState.stableExposure < 30 && crossChainState.totalValueUSD > 1000) score -= 15;
+    if (
+      crossChainState.stableExposure < 30 &&
+      crossChainState.totalValueUSD !== null &&
+      crossChainState.totalValueUSD > 1000
+    ) score -= 15;
 
-  if (Object.keys(crossChainState.exposureByChain).length > 2) score += 5;
-  if (crossChainState.assetConcentration < 0.3) score += 10;
+    if (Object.keys(crossChainState.exposureByChain).length > 2) score += 5;
+    if (crossChainState.assetConcentration < 0.3) score += 10;
+  } else {
+    score -= 10;
+  }
 
   score -= Math.min(risks.length * 3, 15);
   score = Math.max(0, Math.min(100, score));
@@ -439,6 +450,7 @@ function calculateHealthScore(intelligence: any) {
   let status = 'healthy';
   if (score < 40) status = 'critical';
   else if (score < 70) status = 'caution';
+  if (!crossChainState.valuationComplete && status === 'healthy') status = 'caution';
 
   const chainCount = Object.keys(crossChainState.exposureByChain || {}).length || 1;
   const governanceDistribution = Math.max(0, Math.min(1, (crossChainState.stableExposure / 100) * 0.6 + (chainCount / 5) * 0.4));
@@ -447,6 +459,10 @@ function calculateHealthScore(intelligence: any) {
     status,
     score: Math.round(score),
     timestamp: new Date().toISOString(),
+    valuationComplete: crossChainState.valuationComplete,
+    allocationBasis: crossChainState.allocationBasis,
+    unpricedAssetCount: crossChainState.unpricedAssetCount,
+    unpricedAssets: crossChainState.unpricedAssets,
     metrics: {
       assetConcentration: crossChainState.assetConcentration,
       chainFragmentation: 1 - crossChainState.chainConcentration,

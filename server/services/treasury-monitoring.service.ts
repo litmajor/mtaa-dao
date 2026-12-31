@@ -148,6 +148,7 @@ async function analyzeSingleTreasuryHealth(
         chain: 'CELO' as any,
         amount: h.tokenAmount ?? h.balance ?? '0',
         decimals: h.tokenDecimals || 18,
+        tokenAddress: h.tokenAddress,
       })),
     } as any;
 
@@ -163,7 +164,7 @@ async function analyzeSingleTreasuryHealth(
       healthStatus: semanticSummary.healthStatus as any,
       healthScore: calculateHealthScore(intelligence),
       assetCount: holdings.length,
-      totalValueUsd: crossChainState.totalValueUSD.toString(),
+      totalValueUsd: crossChainState.totalValueUSD?.toString() ?? null,
       stableExposurePercent: crossChainState.stableExposure.toString(),
       volatileExposurePercent: crossChainState.volatileExposure.toString(),
       yieldExposurePercent: crossChainState.yieldExposure.toString(),
@@ -173,7 +174,16 @@ async function analyzeSingleTreasuryHealth(
       alertCount: risks.length,
       recommendationCount: opportunities.length,
       snapshotReason: 'scheduled',
-      metadata: includeMetadata ? intelligence : {},
+      metadata: {
+        valuationComplete: crossChainState.valuationComplete,
+        valuationStatus: crossChainState.valuationStatus,
+        allocationBasis: crossChainState.allocationBasis,
+        pricedSubtotalUSD: crossChainState.pricedSubtotalUSD,
+        pricedAssetCount: crossChainState.pricedAssetCount,
+        unpricedAssetCount: crossChainState.unpricedAssetCount,
+        unpricedAssets: crossChainState.unpricedAssets,
+        ...(includeMetadata ? { intelligence } : {}),
+      },
       recordedAt: new Date(),
     });
 
@@ -198,19 +208,25 @@ function calculateHealthScore(intelligence: any): number {
 
   let score = 100;
 
-  // Deductions based on exposures
-  if (crossChainState.volatileExposure > 80) score -= 30;
-  else if (crossChainState.volatileExposure > 60) score -= 15;
-  else if (crossChainState.volatileExposure > 40) score -= 5;
+  if (crossChainState.valuationComplete) {
+    if (crossChainState.volatileExposure > 80) score -= 30;
+    else if (crossChainState.volatileExposure > 60) score -= 15;
+    else if (crossChainState.volatileExposure > 40) score -= 5;
 
-  if (crossChainState.chainConcentration > 0.8) score -= 20;
-  else if (crossChainState.chainConcentration > 0.6) score -= 10;
+    if (crossChainState.chainConcentration > 0.8) score -= 20;
+    else if (crossChainState.chainConcentration > 0.6) score -= 10;
 
-  if (crossChainState.stableExposure < 30 && crossChainState.totalValueUSD > 1000) score -= 15;
+    if (
+      crossChainState.stableExposure < 30 &&
+      crossChainState.totalValueUSD !== null &&
+      crossChainState.totalValueUSD > 1000
+    ) score -= 15;
 
-  // Bonuses
-  if (Object.keys(crossChainState.exposureByChain).length > 2) score += 5;
-  if (crossChainState.assetConcentration < 0.3) score += 10;
+    if (Object.keys(crossChainState.exposureByChain).length > 2) score += 5;
+    if (crossChainState.assetConcentration < 0.3) score += 10;
+  } else {
+    score -= 10;
+  }
 
   // Risk deductions
   score -= Math.min(risks.length * 3, 15);
@@ -261,15 +277,28 @@ export async function getTreasuryHealthHistory(
       )
       .orderBy(desc(treasuryHealthHistory.recordedAt));
 
-    return history.map(h => ({
-      timestamp: h.recordedAt,
-      status: h.healthStatus,
-      score: h.healthScore,
-      assetCount: h.assetCount,
-      volatileExposure: h.volatileExposurePercent,
-      stableExposure: h.stableExposurePercent,
-      chainCount: h.chainCount,
-    }));
+    return history.map(h => {
+      const metadata = h.metadata && typeof h.metadata === 'object' && !Array.isArray(h.metadata)
+        ? h.metadata as {
+            valuationComplete?: boolean;
+            allocationBasis?: string;
+            unpricedAssetCount?: number;
+          }
+        : null;
+
+      return {
+        timestamp: h.recordedAt,
+        status: h.healthStatus,
+        score: h.healthScore,
+        assetCount: h.assetCount,
+        volatileExposure: h.volatileExposurePercent,
+        stableExposure: h.stableExposurePercent,
+        chainCount: h.chainCount,
+        valuationComplete: metadata?.valuationComplete ?? true,
+        allocationBasis: metadata?.allocationBasis ?? 'all-assets',
+        unpricedAssetCount: metadata?.unpricedAssetCount ?? 0,
+      };
+    });
 
   } catch (error) {
     logger.error(`Failed to fetch treasury health history for DAO ${daoId}`, error as Error);

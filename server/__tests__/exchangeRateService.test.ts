@@ -63,4 +63,23 @@ describe('ExchangeRateService Chainlink fallback', () => {
     expect(rate).toBe(129.87);
     expect(ExchangeRateService.getCacheInfo().source).toBe('chainlink_oracle');
   });
+
+  it('can reject a stale cached rate for financial transfer reporting', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const freshRate = await ExchangeRateService.getUSDtoKESRate();
+      expect(freshRate).toBe(129.87);
+
+      now += 31 * 60 * 1000;
+      vi.stubEnv('CHAINLINK_VALUATION_FEEDS', '');
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+
+      await expect(ExchangeRateService.getUSDtoKESRate({ allowStale: false }))
+        .rejects.toThrow('stale rates are disallowed');
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
 });

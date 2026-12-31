@@ -32,6 +32,16 @@ vi.mock('../services/dexscreenerClient', () => ({
   },
 }));
 
+vi.mock('../services/celoCusdUniswapOracle', async () => {
+  const actual = await vi.importActual<typeof import('../services/celoCusdUniswapOracle')>(
+    '../services/celoCusdUniswapOracle'
+  );
+  return {
+    ...actual,
+    readCeloCusdUniswapPools: vi.fn(),
+  };
+});
+
 vi.mock('../services/tokenRegistry', async () => {
   const actual = await vi.importActual<typeof import('../services/tokenRegistry')>('../services/tokenRegistry');
   return {
@@ -46,8 +56,16 @@ vi.mock('../services/tokenRegistry', async () => {
 
 import { PriceOracleService } from '../services/priceOracle';
 import { dexscreenerClient } from '../services/dexscreenerClient';
+import { DEFAULT_CUSD_COMPOSITE_ACTIVATION_POLICY } from '../services/cusdCompositeValuationAuthority';
+import {
+  readCeloCusdUniswapPools,
+  type CeloCusdPoolObservation,
+  type CeloCusdPoolReadResult,
+} from '../services/celoCusdUniswapOracle';
+import type { ChainlinkFeedConfig } from '../services/chainlinkFeedReader';
 
 const dex = dexscreenerClient as unknown as { getTokenPairsOnChain: ReturnType<typeof vi.fn> };
+const poolReader = vi.mocked(readCeloCusdUniswapPools);
 const CUSD = '0x765DE816845861e75A25fCA122bb6898B8B1282a';
 const CELO_USDC = '0xceba9300f2b948710d2653dd7b07f33a8b32118c';
 const CELO_TOKEN = '0x471EcE3750Da237f93B8E339c536989b8978a438';
@@ -72,12 +90,157 @@ function oracle() {
 }
 const row = (d: any, source: string) => d.sources.find((s: any) => s.source === source);
 
+function uniswapPool(overrides: Partial<CeloCusdPoolObservation> = {}): CeloCusdPoolObservation {
+  return {
+    poolAddress: '0x0000000000000000000000000000000000000001',
+    fee: 100,
+    quote: 'USDC',
+    priceUsd: 1,
+    liquidityUsd: 20_000,
+    asOf: Date.now(),
+    twapTick: 0,
+    spotPriceUsd: 1,
+    spotTwapDivergencePct: 0,
+    observationCardinality: 1000,
+    activeLiquidity: '1000',
+    tokenBalances: { cusd: 10_000, quote: 10_000 },
+    ...overrides,
+  };
+}
+
+function oracleWithReferencePrices(
+  referencePrices: Partial<Record<'CELO' | 'USDC', number>>
+): PriceOracleService {
+  const o = oracle();
+  for (const symbol of Object.keys(referencePrices) as Array<'CELO' | 'USDC'>) {
+    const config: ChainlinkFeedConfig = {
+      symbol,
+      chainId: 42220,
+      address: '0x0000000000000000000000000000000000000001',
+      heartbeatSeconds: 60,
+      expectedDescription: `${symbol} / USD`,
+      mode: 'quorum',
+      kind: 'direct',
+      onMissing: 'degrade',
+    };
+    (o as any).chainlinkFeeds.set(symbol, config);
+  }
+  vi.spyOn(o as any, 'quoteChainlink').mockImplementation(async (config: ChainlinkFeedConfig) => {
+    const priceUsd = referencePrices[config.symbol as 'CELO' | 'USDC'];
+    if (priceUsd === undefined) return null;
+    return { source: 'chainlink', priceUsd, asOf: Date.now() };
+  });
+  return o;
+}
+
+async function quoteUniswap(o: PriceOracleService) {
+  return (o as any).quoteCusdUniswapValuation() as Promise<{
+    source: string;
+    priceUsd: number;
+    liquidityUsd: number;
+    raw: { pools: CeloCusdPoolObservation[]; rejectedPools: CeloCusdPoolReadResult['rejectedPools'] };
+  } | null>;
+}
+
 describe('why a cUSD valuation quorum does not form', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    poolReader.mockReset();
+    poolReader.mockResolvedValue({ pools: [], rejectedPools: [] });
     delete process.env.VALUATION_DEX_ACCEPT_QUOTE_SIDE;
     delete process.env.CHAINLINK_VALUATION_FEEDS;
+    delete process.env.CUSD_POOL_MIN_LIQUIDITY_USD;
     vi.stubGlobal('fetch', geckoOk());
+  });
+
+  it('passes both available Chainlink references to the pool reader', async () => {
+    poolReader.mockResolvedValue({
+      pools: [
+        uniswapPool({ quote: 'USDC', priceUsd: 0.999 }),
+        uniswapPool({ quote: 'CELO', priceUsd: 1 }),
+        uniswapPool({ quote: 'CELO', priceUsd: 1.001 }),
+      ],
+      rejectedPools: [],
+    });
+
+    const quote = await quoteUniswap(oracleWithReferencePrices({ CELO: 0.05, USDC: 0.999 }));
+
+    expect(poolReader).toHaveBeenCalledWith(expect.anything(), { CELO: 0.05, USDC: 0.999 });
+    expect(quote).toMatchObject({ source: 'uniswap-v3', priceUsd: 1, liquidityUsd: 20_000 });
+    expect(quote?.raw.pools).toHaveLength(3);
+  });
+
+  it('keeps the composite disabled by default and fails closed without generic-source fallback when enabled but blocked', async () => {
+    const o = oracle();
+    const collect = vi.spyOn(o as any, 'collectValuationQuotes');
+
+    expect((o as any).cusdCompositeActivationPolicy.enabled).toBe(false);
+    (o as any).cusdCompositeActivationPolicy = {
+      ...DEFAULT_CUSD_COMPOSITE_ACTIVATION_POLICY,
+      enabled: true,
+      requiredDepthNotionalsUsd: [],
+    };
+
+    await expect(o.getValuationPrice('CUSD')).resolves.toBeNull();
+    expect(collect).not.toHaveBeenCalled();
+    expect((o as any).noteFor('CUSD', 'cusd-composite')).toContain('single-authority risk approval is missing');
+  });
+
+  it('evaluates the USDm/USDC pool when only USDC/USD is available', async () => {
+    const usdcPool = uniswapPool({ quote: 'USDC', priceUsd: 0.998 });
+    poolReader.mockResolvedValue({
+      pools: [usdcPool],
+      rejectedPools: [
+        { poolAddress: '0x0000000000000000000000000000000000000002', fee: 100, reason: 'Missing CELO/USD reference price' },
+      ],
+    });
+
+    const quote = await quoteUniswap(oracleWithReferencePrices({ USDC: 0.999 }));
+
+    expect(poolReader).toHaveBeenCalledWith(expect.anything(), { CELO: undefined, USDC: 0.999 });
+    expect(quote).toMatchObject({ source: 'uniswap-v3', priceUsd: 0.998 });
+    expect(quote?.raw.pools).toEqual([usdcPool]);
+  });
+
+  it('evaluates CELO-quoted pools when only CELO/USD is available', async () => {
+    const celoPool = uniswapPool({ quote: 'CELO', priceUsd: 1.002 });
+    poolReader.mockResolvedValue({ pools: [celoPool], rejectedPools: [] });
+
+    const quote = await quoteUniswap(oracleWithReferencePrices({ CELO: 0.05 }));
+
+    expect(poolReader).toHaveBeenCalledWith(expect.anything(), { CELO: 0.05, USDC: undefined });
+    expect(quote).toMatchObject({ source: 'uniswap-v3', priceUsd: 1.002 });
+  });
+
+  it('returns no Uniswap quote when neither USD reference is available', async () => {
+    poolReader.mockResolvedValue({
+      pools: [],
+      rejectedPools: [
+        { poolAddress: '0x0000000000000000000000000000000000000001', fee: 100, reason: 'Missing USDC/USD reference price' },
+        { poolAddress: '0x0000000000000000000000000000000000000002', fee: 100, reason: 'Missing CELO/USD reference price' },
+      ],
+    });
+
+    const quote = await quoteUniswap(oracleWithReferencePrices({}));
+
+    expect(poolReader).toHaveBeenCalledWith(expect.anything(), {});
+    expect(quote).toBeNull();
+  });
+
+  it('keeps an eligible pool when another pool fails, as one Uniswap source family', async () => {
+    const eligiblePool = uniswapPool({ quote: 'USDC', priceUsd: 1.001 });
+    const rejectedPool = {
+      poolAddress: '0x0000000000000000000000000000000000000002',
+      fee: 100,
+      reason: 'insufficient observation cardinality',
+    };
+    poolReader.mockResolvedValue({ pools: [eligiblePool], rejectedPools: [rejectedPool] });
+
+    const quote = await quoteUniswap(oracleWithReferencePrices({ CELO: 0.05, USDC: 0.999 }));
+
+    expect(quote).toMatchObject({ source: 'uniswap-v3', priceUsd: 1.001 });
+    expect(quote?.raw.pools).toEqual([eligiblePool]);
+    expect(quote?.raw.rejectedPools).toEqual([rejectedPool]);
   });
 
   it('names the reason each missing source is missing, and fails with a single source', async () => {
@@ -88,7 +251,7 @@ describe('why a cUSD valuation quorum does not form', () => {
     expect(row(d, 'coingecko').countsTowardQuorum).toBe(true);
     expect(row(d, 'dexscreener').countsTowardQuorum).toBe(false);
     expect(row(d, 'dexscreener').reason).toMatch(/2 where the asset is only the quote token/);
-    expect(row(d, 'uniswap-v3').reason).toMatch(/missing: CELO, USDC/);
+    expect(row(d, 'uniswap-v3').reason).toMatch(/Chainlink USD reference unavailable for CELO, USDC/);
     expect(row(d, 'chainlink').reason).toMatch(/no CHAINLINK_VALUATION_FEEDS entry/);
     expect(d.cexExcludedByDesign).toBe(true);
     expect(d.sourcesInAgreement).toBe(1);

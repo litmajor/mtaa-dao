@@ -8,11 +8,6 @@ import { pool } from '../../../db';
 const router = Router();
 router.use(authenticateToken as any);
 
-// ASSUMPTION: `symbols` table has a `ticker` column ('BTC', 'ETH', ...) used
-// as the key for ccxtService price lookups. Verify against your real schema
-// -- if the column is named differently, fix TARGET_JOINS.symbol below and
-// the equivalent in watchlistAlertEvaluator.ts.
-//
 // Each entity type's join fragment: (select expression for display name,
 // select expression for the FK column, table to join).
 const TARGET_JOINS: Record<string, { table: string; fkColumn: string; nameExpr: string }> = {
@@ -168,7 +163,7 @@ router.delete('/:id', async (req: Request, res: Response) => {
  *
  * Body: {
  *   itemType: 'symbol' | 'pool' | 'vault' | 'investment_pool' | 'strategy' | 'creator',
- *   targetId: string (UUID of the referenced entity),
+ *   targetId: string (UUID of the referenced entity; symbol tickers are also accepted),
  *   alertMetric?: 'price' | 'apy' | 'tvl',
  *   alertDirection?: 'above' | 'below',
  *   alertThreshold?: number
@@ -221,6 +216,24 @@ router.post('/:watchlistId/items', async (req: Request, res: Response) => {
     }
 
     const fkColumn = TARGET_JOINS[itemType].fkColumn;
+    let resolvedTargetId = targetId;
+    let targetName: string | undefined;
+
+    if (itemType === 'symbol' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(targetId)) {
+      const ticker = String(targetId).trim().toUpperCase();
+      if (!/^[A-Z0-9._-]{1,64}$/.test(ticker)) {
+        return res.status(400).json(ApiResponse.error('Symbol targetId must be a ticker or UUID'));
+      }
+
+      const symbolRes = await pool.query(
+        `INSERT INTO symbols (ticker, name) VALUES ($1, $1)
+         ON CONFLICT (ticker) DO UPDATE SET updated_at = NOW()
+         RETURNING id, ticker`,
+        [ticker]
+      );
+      resolvedTargetId = symbolRes.rows[0].id;
+      targetName = symbolRes.rows[0].ticker;
+    }
 
     try {
       const insertRes = await pool.query(
@@ -231,14 +244,17 @@ router.post('/:watchlistId/items', async (req: Request, res: Response) => {
         [
           watchlistId,
           itemType,
-          targetId,
+          resolvedTargetId,
           hasAllAlertFields ? alertMetric : null,
           hasAllAlertFields ? alertDirection : null,
           hasAllAlertFields ? Number(alertThreshold) : null,
           metadata || {},
         ]
       );
-      res.json(ApiResponse.success(insertRes.rows[0]));
+      res.json(ApiResponse.success({
+        ...insertRes.rows[0],
+        ...(targetName ? { target_name: targetName } : {}),
+      }));
     } catch (dbError: any) {
       // Postgres unique_violation on the per-type unique index -- this
       // entity is already on this watchlist.

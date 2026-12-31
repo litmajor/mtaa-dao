@@ -335,14 +335,6 @@ const WatchlistSection: React.FC<WatchlistSectionProps> = ({ onTradeToken }) => 
             </button>
           ) : (
             <div className="bg-slate-100 dark:bg-slate-850 p-4 rounded border border-slate-200 dark:border-slate-800 space-y-3">
-              {/* KNOWN GAP: targetId below is a raw entity UUID, typed by hand.
-                  There's no search/autocomplete endpoint for symbols, pools,
-                  vaults, etc. wired up here -- I don't have visibility into
-                  whether one exists elsewhere in the codebase. Shipping this
-                  to real users without a picker means they need to already
-                  know the UUID of what they're adding, which isn't realistic
-                  outside of testing. Flagging rather than silently shipping
-                  a form that only works for developers. */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[10px] text-slate-400 uppercase font-semibold mb-1">Type</label>
@@ -360,11 +352,11 @@ const WatchlistSection: React.FC<WatchlistSectionProps> = ({ onTradeToken }) => 
                 </div>
                 <div>
                   <label className="block text-[10px] text-slate-400 uppercase font-semibold mb-1">
-                    Target ID (UUID) — TODO: replace with search
+                    {itemType === 'symbol' ? 'Symbol ticker or UUID' : 'Target ID (UUID)'}
                   </label>
                   <input
                     type="text"
-                    placeholder="Entity UUID"
+                    placeholder={itemType === 'symbol' ? 'e.g. BTC' : 'Entity UUID'}
                     value={targetId}
                     onChange={(e) => setTargetId(e.target.value)}
                     className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"

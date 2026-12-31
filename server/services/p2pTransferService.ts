@@ -5,13 +5,21 @@ import { p2pTransfers } from '../../shared/p2pTransferSchema';
 import { users } from '../../shared/schema';
 import { db } from '../storage';
 import { exchangeRateService } from './exchangeRateService';
+import { getFinancialAssetPrice, type FinancialPriceData } from './price.service';
 import { kycService } from './kycService';
 import { postPlatformTransfer } from './platformLedgerService';
 import { transactionLimitService } from './transactionLimitService';
+import { CUSD_COMPOSITE_AUTHORITY_ID } from './cusdCompositeValuationAuthority';
+import {
+  addDecimalStrings,
+  decimalStringToFiniteNumber,
+  decimalToScaledInteger,
+  multiplyDecimalStringsAtScale,
+} from './exactDecimal';
 
 export interface P2PTransferInput {
   receiverId: string;
-  amountUSD: number;
+  amountToken: number;
   currency: string;
   reference?: string;
   idempotencyKey: string;
@@ -29,11 +37,142 @@ export class P2PTransferError extends Error {
   }
 }
 
+export async function resolveP2PUsdEquivalent(
+  amountToken: number,
+  currency: string
+): Promise<{ amountUSD: number; amountUSDExact: string; valuation: FinancialPriceData }> {
+  if (!Number.isFinite(amountToken) || amountToken <= 0 || amountToken > 9999999999) {
+    throw new P2PTransferError('Transfer amount must be positive and within the wallet precision limit', 400, 'INVALID_AMOUNT');
+  }
+
+  if (currency.toUpperCase() === 'USD') {
+    const amountUSDExact = multiplyDecimalStringsAtScale(String(amountToken), '1', 8);
+    const amountUSD = decimalStringToFiniteNumber(amountUSDExact);
+    if (amountUSD === null || amountUSD <= 0) {
+      throw new P2PTransferError('Unable to calculate the USD-equivalent transfer amount', 503, 'USD_VALUATION_INVALID');
+    }
+    if (decimalToScaledInteger(amountUSDExact, 8) > 100000n * 100000000n) {
+      throw new P2PTransferError('P2P transfers cannot exceed $100,000 USD equivalent', 400, 'USD_AMOUNT_LIMIT');
+    }
+    return {
+      amountUSD,
+      amountUSDExact,
+      valuation: {
+        symbol: 'USD',
+        priceUsd: 1,
+        availability: 'available',
+        observedAt: new Date(),
+        sourceIdentity: 'fiat-usd-unit',
+        sourceDependencies: ['unit:USD'],
+        policyVersion: 'unit-definition-v1',
+        maxAgeMs: null,
+        sourcesUsed: [],
+        rejectedSources: [],
+      },
+    };
+  }
+
+  const valuation = await getFinancialAssetPrice(currency.toUpperCase());
+  const isApprovedComposite = ['CUSD', 'USDM'].includes(currency.toUpperCase()) &&
+    valuation.authorityId === CUSD_COMPOSITE_AUTHORITY_ID &&
+    valuation.sourceIdentity === `strict-authority:${CUSD_COMPOSITE_AUTHORITY_ID}` &&
+    valuation.sourcesUsed.length === 1 &&
+    valuation.sourcesUsed[0] === 'cusd-composite' &&
+    typeof valuation.priceUsdExact === 'string' &&
+    decimalStringToFiniteNumber(valuation.priceUsdExact) === valuation.priceUsd &&
+    Array.isArray(valuation.sourceDependencies) &&
+    valuation.sourceDependencies.includes('pool:0x5dc631ad6c26bea1a59fbf2c2680cf3df43d249f') &&
+    valuation.sourceDependencies.includes('chainlink-feed:0x5e37af40a7a344ec9b03ccd34a250f3da9a20b02');
+  if (
+    valuation.availability !== 'available' ||
+    typeof valuation.priceUsd !== 'number' ||
+    !Number.isFinite(valuation.priceUsd) ||
+    valuation.priceUsd <= 0 ||
+    !valuation.observedAt ||
+    !Number.isFinite(valuation.observedAt.getTime()) ||
+    !valuation.maxAgeMs ||
+    Date.now() - valuation.observedAt.getTime() < 0 ||
+    Date.now() - valuation.observedAt.getTime() > valuation.maxAgeMs ||
+    (!valuation.sourceIdentity?.startsWith('strict-quorum:') && !isApprovedComposite) ||
+    !valuation.policyVersion?.startsWith('strict-v1:')
+  ) {
+    throw new P2PTransferError(
+      `A current trusted USD valuation is unavailable for ${currency}`,
+      503,
+      'USD_VALUATION_UNAVAILABLE',
+      { reason: valuation.reason ?? 'Strict valuation was unavailable or invalid' },
+    );
+  }
+
+  let amountUSDExact: string;
+  try {
+    amountUSDExact = multiplyDecimalStringsAtScale(
+      multiplyDecimalStringsAtScale(String(amountToken), '1', 8),
+      valuation.priceUsdExact ?? String(valuation.priceUsd),
+      8,
+    );
+  } catch {
+    throw new P2PTransferError('Unable to calculate the USD-equivalent transfer amount', 503, 'USD_VALUATION_INVALID');
+  }
+  const amountUSD = decimalStringToFiniteNumber(amountUSDExact);
+  if (amountUSD === null || amountUSD <= 0) {
+    throw new P2PTransferError('Unable to calculate the USD-equivalent transfer amount', 503, 'USD_VALUATION_INVALID');
+  }
+  if (decimalToScaledInteger(amountUSDExact, 8) > 100000n * 100000000n) {
+    throw new P2PTransferError('P2P transfers cannot exceed $100,000 USD equivalent', 400, 'USD_AMOUNT_LIMIT');
+  }
+
+  return { amountUSD, amountUSDExact, valuation };
+}
+
 export class P2PTransferService {
   async send(senderId: string, input: P2PTransferInput) {
     if (senderId === input.receiverId) {
       throw new P2PTransferError('Cannot send money to yourself', 400, 'SELF_TRANSFER');
     }
+    if (!Number.isFinite(input.amountToken) || input.amountToken <= 0 || input.amountToken > 9999999999) {
+      throw new P2PTransferError('Transfer amount must be positive and within the wallet precision limit', 400, 'INVALID_AMOUNT');
+    }
+
+    const [existingTransfer] = await db
+      .select()
+      .from(p2pTransfers)
+      .where(eq(p2pTransfers.idempotencyKey, input.idempotencyKey))
+      .limit(1);
+    if (existingTransfer) {
+      if (
+        existingTransfer.senderId !== senderId ||
+        existingTransfer.receiverId !== input.receiverId ||
+        Number(existingTransfer.amountToken ?? existingTransfer.amountUSD) !== Number(input.amountToken.toFixed(8)) ||
+        existingTransfer.currency.toUpperCase() !== input.currency.toUpperCase() ||
+        (existingTransfer.reference ?? '') !== (input.reference ?? '')
+      ) {
+        throw new P2PTransferError('Idempotency key was already used for a different transfer', 409, 'IDEMPOTENCY_CONFLICT');
+      }
+
+      const [receiver] = await db
+        .select({ id: users.id, username: users.username })
+        .from(users)
+        .where(eq(users.id, existingTransfer.receiverId))
+        .limit(1);
+
+      return {
+        transfer: existingTransfer,
+        receiver: receiver ?? { id: existingTransfer.receiverId, username: null },
+        amount: Number(existingTransfer.amountToken ?? existingTransfer.amountUSD),
+        amountUSD: existingTransfer.amountToken === null ? null : Number(existingTransfer.amountUSD),
+        amountKES: Number(existingTransfer.amountKES),
+        isDuplicate: true,
+        kycInfo: {
+          tier: existingTransfer.senderKycTier,
+          dailyRemaining: Math.max(0, Number(existingTransfer.senderDailyLimit) - Number(existingTransfer.senderDailyUsed)),
+          monthlyRemaining: Math.max(0, Number(existingTransfer.senderMonthlyLimit) - Number(existingTransfer.senderMonthlyUsed)),
+        },
+      };
+    }
+
+    const { amountUSD, amountUSDExact, valuation } = await resolveP2PUsdEquivalent(input.amountToken, input.currency);
+    const amountToken = Number(input.amountToken.toFixed(8));
 
     const result = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`p2p-key:${input.idempotencyKey}`}))`);
@@ -48,7 +187,7 @@ export class P2PTransferService {
         if (
           existingTransfer.senderId !== senderId ||
           existingTransfer.receiverId !== input.receiverId ||
-          Number(existingTransfer.amountUSD) !== input.amountUSD ||
+          Number(existingTransfer.amountToken ?? existingTransfer.amountUSD) !== amountToken ||
           existingTransfer.currency.toUpperCase() !== input.currency.toUpperCase() ||
           (existingTransfer.reference ?? '') !== (input.reference ?? '')
         ) {
@@ -64,7 +203,8 @@ export class P2PTransferService {
         return {
           transfer: existingTransfer,
           receiver: receiver ?? { id: existingTransfer.receiverId, username: null },
-          amount: Number(existingTransfer.amountUSD),
+          amount: Number(existingTransfer.amountToken ?? existingTransfer.amountUSD),
+          amountUSD: existingTransfer.amountToken === null ? null : Number(existingTransfer.amountUSD),
           amountKES: Number(existingTransfer.amountKES),
           isDuplicate: true,
           kycInfo: {
@@ -144,21 +284,24 @@ export class P2PTransferService {
       const senderBalance = Number(lockedSender.balance);
       const senderLocked = Number(lockedSender.locked || '0');
       const receiverBalance = Number(lockedReceiver.balance);
-      const amountKESRate = await exchangeRateService.getUSDtoKESRate();
-      const amountKES = input.amountUSD * amountKESRate;
+      const amountKESRate = await exchangeRateService.getUSDtoKESRate({ allowStale: false });
+      if (!Number.isFinite(amountKESRate) || amountKESRate <= 0) {
+        throw new P2PTransferError('A current USD/KES exchange rate is unavailable', 503, 'KES_RATE_UNAVAILABLE');
+      }
+      const amountKES = amountUSD * amountKESRate;
       const transferId = `P2P-${crypto.randomUUID()}`;
       const now = new Date();
 
       const limitCheck = await transactionLimitService.canTransact(
         senderId,
-        input.amountUSD,
+        amountUSDExact,
         'p2p_send',
         tx,
       );
       if (!limitCheck.allowed) {
         await transactionLimitService.recordTransaction(
           senderId,
-          input.amountUSD,
+          amountUSDExact,
           'p2p_send',
           'rejected',
           limitCheck.reason,
@@ -175,15 +318,15 @@ export class P2PTransferService {
         };
       }
 
-      if (senderBalance - senderLocked < input.amountUSD) {
+      if (senderBalance - senderLocked < amountToken) {
         throw new P2PTransferError('Insufficient available balance', 400, 'INSUFFICIENT_BALANCE', {
           availableBalance: senderBalance - senderLocked,
-          requestedAmount: input.amountUSD,
+          requestedAmount: amountToken,
         });
       }
       if (lockedReceiver.maxBalance !== null &&
           lockedReceiver.maxBalance !== undefined &&
-          receiverBalance + input.amountUSD > Number(lockedReceiver.maxBalance)) {
+          receiverBalance + amountToken > Number(lockedReceiver.maxBalance)) {
         throw new P2PTransferError('Receiver wallet balance limit would be exceeded', 409, 'RECEIVER_BALANCE_LIMIT');
       }
 
@@ -196,7 +339,7 @@ export class P2PTransferService {
         reference: transferId,
         fromAccountId: lockedSender.id,
         toAccountId: lockedReceiver.id,
-        amount: input.amountUSD.toFixed(8),
+        amount: amountToken.toFixed(8),
         currency: lockedSender.currency,
         description: `P2P transfer to ${receiver.username || receiver.id}`,
         metadata: { p2pTransferId: transferId },
@@ -204,15 +347,15 @@ export class P2PTransferService {
 
       const debit = await tx.execute(sql`
         UPDATE accounts
-        SET balance = balance::numeric - ${input.amountUSD.toFixed(8)}::numeric,
-            total_withdrawn = COALESCE(total_withdrawn::numeric, 0) + ${input.amountUSD.toFixed(8)}::numeric,
+        SET balance = balance::numeric - ${amountToken.toFixed(8)}::numeric,
+            total_withdrawn = COALESCE(total_withdrawn::numeric, 0) + ${amountToken.toFixed(8)}::numeric,
             total_transactions = COALESCE(total_transactions, 0) + 1,
             updated_at = ${now}
         WHERE id = ${lockedSender.id}::uuid
           AND status = 'active'
           AND COALESCE(is_blocked, false) = false
-          AND balance::numeric - COALESCE(locked::numeric, 0) >= ${input.amountUSD.toFixed(8)}::numeric
-        RETURNING balance::text AS balance_after, (balance::numeric + ${input.amountUSD.toFixed(8)}::numeric)::text AS balance_before
+          AND balance::numeric - COALESCE(locked::numeric, 0) >= ${amountToken.toFixed(8)}::numeric
+        RETURNING balance::text AS balance_after, (balance::numeric + ${amountToken.toFixed(8)}::numeric)::text AS balance_before
       `) as unknown as { rows: Array<{ balance_after: string; balance_before: string }> };
       if (!debit.rows.length) {
         throw new P2PTransferError('Insufficient available balance', 400, 'INSUFFICIENT_BALANCE');
@@ -220,15 +363,15 @@ export class P2PTransferService {
 
       const credit = await tx.execute(sql`
         UPDATE accounts
-        SET balance = balance::numeric + ${input.amountUSD.toFixed(8)}::numeric,
-            total_deposited = COALESCE(total_deposited::numeric, 0) + ${input.amountUSD.toFixed(8)}::numeric,
+        SET balance = balance::numeric + ${amountToken.toFixed(8)}::numeric,
+            total_deposited = COALESCE(total_deposited::numeric, 0) + ${amountToken.toFixed(8)}::numeric,
             total_transactions = COALESCE(total_transactions, 0) + 1,
             updated_at = ${now}
         WHERE id = ${lockedReceiver.id}::uuid
           AND status = 'active'
           AND COALESCE(is_blocked, false) = false
-          AND (max_balance IS NULL OR balance::numeric + ${input.amountUSD.toFixed(8)}::numeric <= max_balance::numeric)
-        RETURNING balance::text AS balance_after, (balance::numeric - ${input.amountUSD.toFixed(8)}::numeric)::text AS balance_before
+          AND (max_balance IS NULL OR balance::numeric + ${amountToken.toFixed(8)}::numeric <= max_balance::numeric)
+        RETURNING balance::text AS balance_after, (balance::numeric - ${amountToken.toFixed(8)}::numeric)::text AS balance_before
       `) as unknown as { rows: Array<{ balance_after: string; balance_before: string }> };
       if (!credit.rows.length) {
         throw new P2PTransferError('Receiver wallet balance limit would be exceeded', 409, 'RECEIVER_BALANCE_LIMIT');
@@ -238,7 +381,7 @@ export class P2PTransferService {
         {
           accountId: lockedSender.id,
           transactionType: 'transfer',
-          amount: input.amountUSD.toFixed(8),
+          amount: amountToken.toFixed(8),
           currency: lockedSender.currency,
           description: `P2P transfer to ${receiver.username || receiver.id}`,
           reference: transferId,
@@ -255,7 +398,7 @@ export class P2PTransferService {
         {
           accountId: lockedReceiver.id,
           transactionType: 'transfer',
-          amount: input.amountUSD.toFixed(8),
+          amount: amountToken.toFixed(8),
           currency: lockedReceiver.currency,
           description: `P2P transfer from ${senderId}`,
           reference: transferId,
@@ -275,16 +418,46 @@ export class P2PTransferService {
         transferId,
         senderId,
         receiverId: input.receiverId,
-        amountUSD: input.amountUSD.toFixed(2),
+        amountUSD: amountUSDExact,
+        amountToken: amountToken.toFixed(8),
         amountKES: amountKES.toFixed(2),
+        valuationPriceUsd: valuation.priceUsd === null
+          ? null
+          : multiplyDecimalStringsAtScale(
+            valuation.priceUsdExact ?? String(valuation.priceUsd),
+            '1',
+            8,
+          ),
+        valuationSourceIdentity: valuation.sourceIdentity,
+        valuationSourceDependencies: valuation.sourceDependencies,
+        valuationObservedAt: valuation.observedAt,
+        valuationPolicyVersion: valuation.policyVersion,
+        metadata: {
+          amountUsdExact: amountUSDExact,
+          valuationPriceUsdExact: valuation.priceUsdExact ?? String(valuation.priceUsd),
+        },
         currency: lockedSender.currency,
         status: 'completed',
         senderKycTier: senderTier.tier,
         receiverKycTier: receiverTier.tier,
         senderDailyLimit: senderTier.dailyLimit.toString(),
         senderMonthlyLimit: senderTier.monthlyLimit.toString(),
-        senderDailyUsed: ((limitCheck.dailyUsed || 0) + input.amountUSD).toString(),
-        senderMonthlyUsed: ((limitCheck.monthlyUsed || 0) + input.amountUSD).toString(),
+        senderDailyUsed: multiplyDecimalStringsAtScale(
+          addDecimalStrings(
+            limitCheck.dailyUsedExact ?? String(limitCheck.dailyUsed || 0),
+            amountUSDExact,
+          ),
+          '1',
+          2,
+        ),
+        senderMonthlyUsed: multiplyDecimalStringsAtScale(
+          addDecimalStrings(
+            limitCheck.monthlyUsedExact ?? String(limitCheck.monthlyUsed || 0),
+            amountUSDExact,
+          ),
+          '1',
+          2,
+        ),
         reference: input.reference,
         idempotencyKey: input.idempotencyKey,
         completedAt: now,
@@ -292,7 +465,7 @@ export class P2PTransferService {
 
       await transactionLimitService.recordTransaction(
         senderId,
-        input.amountUSD,
+        amountUSDExact,
         'p2p_send',
         'approved',
         undefined,
@@ -302,13 +475,14 @@ export class P2PTransferService {
       return {
         transfer,
         receiver,
-        amount: input.amountUSD,
+        amount: amountToken,
+        amountUSD,
         amountKES,
         isDuplicate: false,
         kycInfo: {
           tier: limitCheck.tier,
-          dailyRemaining: Math.max(0, (limitCheck.dailyLimit || 0) - (limitCheck.dailyUsed || 0) - input.amountUSD),
-          monthlyRemaining: Math.max(0, (limitCheck.monthlyLimit || 0) - (limitCheck.monthlyUsed || 0) - input.amountUSD),
+          dailyRemaining: Math.max(0, (limitCheck.dailyLimit || 0) - (limitCheck.dailyUsed || 0) - amountUSD),
+          monthlyRemaining: Math.max(0, (limitCheck.monthlyLimit || 0) - (limitCheck.monthlyUsed || 0) - amountUSD),
         },
       };
     });

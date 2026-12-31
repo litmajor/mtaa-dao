@@ -435,12 +435,27 @@ class RebalancingService {
       const prices = await priceOracle.getPrices(symbols);
 
       for (const [symbol, priceData] of prices.entries()) {
+        const source = priceData.source ?? 'oracle';
+        const observedAt = priceData.lastUpdated instanceof Date &&
+          Number.isFinite(priceData.lastUpdated.getTime())
+          ? priceData.lastUpdated
+          : null;
         await db.insert(assetPriceHistory).values({
           assetSymbol: symbol,
           priceUsd: priceData.priceUsd.toString(),
           marketCap: priceData.marketCap.toString(),
           volume24h: priceData.volume24h.toString(),
           priceChange24h: priceData.priceChange24h.toString(),
+          valuationKind: 'display',
+          sourceIdentity: `display:${source}`,
+          sourceDependencies: [`source-family:${source}:${symbol.toUpperCase()}`],
+          observedAt,
+          sourceEvidence: [{
+            source,
+            priceUsd: priceData.priceUsd,
+            asOf: observedAt?.toISOString() ?? '',
+            dependencyIds: [`source-family:${source}:${symbol.toUpperCase()}`],
+          }],
         });
       }
 

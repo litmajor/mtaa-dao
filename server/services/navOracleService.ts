@@ -25,6 +25,14 @@ import { symbolUniverse } from '../core/symbol_universe';
 import { strategyDashboardService } from './strategyDashboardService';
 import { priceOracle } from './priceOracle';
 import type { SupportedChain } from '../types/assetGraph';
+import {
+  CUSD_COMPOSITE_AUTHORITY_ID,
+  isValidCUsdCompositeEvidence,
+} from './cusdCompositeValuationAuthority';
+import {
+  decimalStringToFiniteNumber,
+  decimalToScaledInteger,
+} from './exactDecimal';
 
 const logger = Logger.getLogger();
 
@@ -65,6 +73,7 @@ export interface NavComponent {
   balance: string;
   balanceRaw: string;
   priceUsd: number;
+  priceUsdExact?: string;
   /** Value in USD minor units (1e8) */
   valueUsdScaled: bigint;
   valueUsd: number;
@@ -155,16 +164,16 @@ export interface NavOracleStore {
 export function valueUsdScaled(
   balance: bigint,
   decimals: number,
-  priceUsd: number
+  priceUsd: number | string
 ): bigint {
-  if (balance <= 0n || !(priceUsd > 0) || !Number.isFinite(priceUsd)) {
+  if (balance <= 0n || !Number.isInteger(decimals) || decimals < 0 || decimals > 100) {
     return 0n;
   }
-  // price → microdollars (1e6) then scale to 1e8 ⇒ factor 1e2 more
-  const priceMicro = BigInt(Math.round(priceUsd * 1_000_000)); // $1 = 1e6
-  // balance * priceMicro * 100 / 10^decimals  => 1e8 USD units
-  const scale = 10n ** BigInt(decimals);
-  return (balance * priceMicro * 100n) / scale;
+  const exactPrice = typeof priceUsd === 'number' ? String(priceUsd) : priceUsd;
+  const priceScaled = decimalToScaledInteger(exactPrice, 18);
+  if (priceScaled <= 0n) return 0n;
+  return (balance * priceScaled * NAV_SCALE) /
+    (10n ** BigInt(decimals) * 10n ** 18n);
 }
 
 export function scaledToUsdNumber(scaled: bigint): number {
@@ -535,13 +544,48 @@ export class NavOracleService {
       }
 
       const valuation = await priceOracle.getValuationPrice(holding.symbol);
+      const policy = await priceOracle.getValuationPolicyVersion(holding.symbol);
+      const observedAtMs = valuation?.asOf instanceof Date
+        ? valuation.asOf.getTime()
+        : Number.NaN;
+      const ageMs = Date.now() - observedAtMs;
+      const compositeSourceValid = valuation?.authorityId === CUSD_COMPOSITE_AUTHORITY_ID &&
+        holding.symbol.trim().toUpperCase() === 'CUSD' &&
+        valuation.sourcesUsed.length === 1 &&
+        valuation.sourcesUsed[0].source === 'cusd-composite' &&
+        isValidCUsdCompositeEvidence(
+          valuation.sourcesUsed[0].raw,
+          valuation.priceUsd,
+          valuation.priceUsdExact,
+        );
+      const sourceQuorumValid = valuation?.authorityId === CUSD_COMPOSITE_AUTHORITY_ID
+        ? compositeSourceValid
+        : Boolean(
+            policy &&
+            valuation &&
+            valuation.sourcesUsed.length >= policy.minSources &&
+            valuation.sourcesUsed.every((quote) =>
+              Number.isFinite(quote.asOf) &&
+              quote.asOf <= Date.now() &&
+              Date.now() - quote.asOf <= policy.maxQuoteAgeMs
+            ),
+          );
       const markUsd = valuation?.haircutPriceUsd ?? valuation?.priceUsd;
+      const markUsdExact = valuation?.haircutPriceUsdExact ??
+        (valuation?.haircutPriceUsd === undefined ? valuation?.priceUsdExact : undefined) ??
+        (markUsd === undefined ? undefined : String(markUsd));
 
       if (
         !valuation ||
+        !policy ||
+        ageMs < 0 ||
+        ageMs > policy.maxQuoteAgeMs ||
+        !sourceQuorumValid ||
         markUsd === undefined ||
         !Number.isFinite(markUsd) ||
-        !(markUsd > 0)
+        !(markUsd > 0) ||
+        typeof markUsdExact !== 'string' ||
+        decimalStringToFiniteNumber(markUsdExact) !== markUsd
       ) {
         return { ok: false, reason: 'no reliable valuation price' };
       }
@@ -549,7 +593,7 @@ export class NavOracleService {
       const valueScaled = valueUsdScaled(
         holding.balance,
         holding.decimals,
-        markUsd
+        markUsdExact
       );
 
       const confidence =
@@ -566,6 +610,7 @@ export class NavOracleService {
         balance: formatUnits(holding.balance, holding.decimals),
         balanceRaw: holding.balance.toString(),
         priceUsd: markUsd,
+        priceUsdExact: markUsdExact,
         valueUsdScaled: valueScaled,
         valueUsd: scaledToUsdNumber(valueScaled),
         yieldApy: yieldApy ?? undefined,

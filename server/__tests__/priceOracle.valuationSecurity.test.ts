@@ -94,6 +94,28 @@ describe('PriceOracleService valuation safeguards', () => {
     await expect(oracle.getValuationPrice('BTC')).resolves.toBeNull();
   });
 
+  it('does not count the same underlying pool twice through Uniswap and DexScreener', async () => {
+    const sharedPool = '0x000000000000000000000000000000000000cafe';
+    const oracle = await createOracle([
+      quote('ccxt', 100),
+      { ...quote('uniswap-v3', 100), raw: { pools: [{ poolAddress: sharedPool }] } },
+      { ...quote('dexscreener', 100), raw: [{ pairAddress: sharedPool }] },
+    ]);
+
+    const valuation = await oracle.getValuationPrice('BTC');
+
+    expect(valuation?.sourcesUsed.map((source) => source.source)).toEqual(['uniswap-v3', 'ccxt']);
+    expect(valuation?.sourcesRejected).toContainEqual(expect.objectContaining({
+      source: 'dexscreener',
+      reason: expect.stringContaining('underlying pool dependency'),
+    }));
+    const diagnostic = await oracle.diagnoseValuation('BTC');
+    expect(diagnostic.sources.find((source) => source.source === 'dexscreener')).toMatchObject({
+      countsTowardQuorum: false,
+      reason: expect.stringContaining('underlying pool dependency'),
+    });
+  });
+
   it('rejects a Chainlink quorum feed that is outside the configured market deviation', async () => {
     const oracle = await createOracle([
       quote('coingecko', 110),
@@ -130,6 +152,33 @@ describe('PriceOracleService valuation safeguards', () => {
 
       await expect(oracle.getValuationPrice('BTC')).resolves.toBeNull();
       expect(oracle.getValuationCircuitStatus('BTC').frozen).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('reuses strict cache only while fresh and rejects it immediately when the circuit opens', async () => {
+    const oracle = await createOracle([]);
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const collect = vi.fn().mockImplementation(() => [
+      quote('ccxt', 100, clock),
+      quote('coingecko', 100, clock),
+    ]);
+    (oracle as any).collectValuationQuotes = collect;
+
+    try {
+      await expect(oracle.getValuationPrice('BTC')).resolves.not.toBeNull();
+      await expect(oracle.getValuationPrice('BTC')).resolves.not.toBeNull();
+      expect(collect).toHaveBeenCalledTimes(1);
+
+      clock += Number(process.env.VALUATION_MAX_AGE_MS ?? 15000) + 1;
+      await expect(oracle.getValuationPrice('BTC')).resolves.not.toBeNull();
+      expect(collect).toHaveBeenCalledTimes(2);
+
+      (oracle as any).frozenUntil.set('BTC', clock + 10_000);
+      await expect(oracle.getValuationPrice('BTC')).resolves.toBeNull();
+      expect(collect).toHaveBeenCalledTimes(2);
     } finally {
       vi.restoreAllMocks();
     }

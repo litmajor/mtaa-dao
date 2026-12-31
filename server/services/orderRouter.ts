@@ -579,12 +579,17 @@ class OrderRouter {
   /**
    * Get cUSD price in USD for normalization between on-chain cUSD and CEX USD quotes
    */
-  private async getCUSDPriceInUSD(): Promise<number> {
+  private async getCUSDPriceInUSD(): Promise<number | null> {
     try {
       const ticker = await ccxtService.getTickerFromExchange('coinbase', 'CUSD/USD');
-      return (ticker && typeof ticker.last === 'number') ? ticker.last : 1.0;
+      return ticker && typeof ticker.last === 'number' && Number.isFinite(ticker.last) && ticker.last > 0
+        ? ticker.last
+        : null;
     } catch (err) {
-      return 1.0; // Default to peg if unavailable
+      logger.warn('[OrderRouter] cUSD/USD price unavailable; skipping DEX quote normalization', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
     }
   }
 
@@ -683,6 +688,10 @@ class OrderRouter {
     try {
       // Normalize cUSD <> USD spread when comparing on-chain cUSD DEX prices to CEX USD prices
       const cUSDprice = await this.getCUSDPriceInUSD();
+      if (cUSDprice === null) {
+        logger.warn('[OrderRouter] Skipping DEX quote because cUSD/USD pricing is unavailable');
+        return null;
+      }
       const normalizedAmount = amount * cUSDprice;
 
       const quote = await dexService.getSwapQuote(

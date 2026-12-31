@@ -36,7 +36,7 @@ import { db } from '../../../storage';
 import { accounts, accountTransactions } from '../../../../shared/accountSchema';
 import { eq, and, gte, lte, desc } from 'drizzle-orm';
 import { exchangeRateService } from '../../../services/exchangeRateService';
-import { priceOracle } from '../../../services/priceOracle';
+import { priceOracle, type ValuationPrice } from '../../../services/priceOracle';
 import type { AggregatedBalanceRequest, AggregatedBalanceResponse, ProviderBalance } from '@shared/types/wallet';
 
 const router = express.Router({ mergeParams: true });
@@ -176,17 +176,40 @@ router.get('/:walletId/balance/cusd', isAuthenticated, recordOwnershipGuard('acc
  * GET /v1/wallets/:walletId/balance/exchange-rates
  * KES/USD backed by ExchangeRateService (Mento SortedOracles -> Chainlink KES/USD -> exchangerate-api).
  * CELO/USD backed by fail-closed priceOracle.getValuationPrice('CELO') (null if quorum/Chainlink fails or frozen).
+ * Stablecoin/USD rates are fail-closed and return null when trusted valuations are unavailable.
  */
 router.get('/:walletId/balance/exchange-rates', isAuthenticated, recordOwnershipGuard('account'), async (req: Request, res: Response) => {
   try {
     const { walletId } = req.params;
-    const [kesRate, celoValuation, cusdValuation] = await Promise.all([
+    const [kesRate, celoValuation, cusdValuation, stablecoinValuations] = await Promise.all([
       exchangeRateService.getUSDtoKESRate(),
       priceOracle.getValuationPrice('CELO').catch(() => null),
       priceOracle.getValuationPrice('cUSD').catch(() => null),
+      priceOracle.getValuationPrices(['USDC', 'USDT']).catch(() => new Map<string, ValuationPrice>()),
     ]);
     const celoCircuit = priceOracle.getValuationCircuitStatus('CELO');
     const kesCache = exchangeRateService.getCacheInfo();
+    const stablecoinSource = (symbol: 'USDC' | 'USDT') => {
+      const valuation = stablecoinValuations.get(symbol);
+      return valuation
+        ? {
+            rate: valuation.priceUsd,
+            kind: 'usd_per_token',
+            source: valuation.sourcesUsed.map((source) => source.source).join('+'),
+            confidence: valuation.confidence,
+            availability: 'available',
+            chainlink: valuation.chainlink,
+            asOf: valuation.asOf.toISOString(),
+          }
+        : {
+            rate: null,
+            kind: 'usd_per_token',
+            source: 'unavailable',
+            confidence: 'none',
+            availability: 'unavailable',
+            error: `Trusted ${symbol}/USD oracle valuation is unavailable`,
+          };
+    };
 
     res.json({
       success: true,
@@ -194,13 +217,33 @@ router.get('/:walletId/balance/exchange-rates', isAuthenticated, recordOwnership
         walletId,
         baseCurrency: 'USD',
         rates: {
-          cUSD: cusdValuation ? cusdValuation.priceUsd : 1.0,
-          USDC: 1.0,
-          USDT: 1.0,
+          cUSD: cusdValuation ? cusdValuation.priceUsd : null,
+          USDC: stablecoinValuations.get('USDC')?.priceUsd ?? null,
+          USDT: stablecoinValuations.get('USDT')?.priceUsd ?? null,
           KES: kesRate,
           CELO: celoValuation ? celoValuation.priceUsd : null,
         },
         sources: {
+          cUSD: cusdValuation
+            ? {
+                rate: cusdValuation.priceUsd,
+                kind: 'usd_per_token',
+                source: cusdValuation.sourcesUsed.map((s) => s.source).join('+') || 'price_oracle',
+                confidence: cusdValuation.confidence,
+                availability: 'available',
+                chainlink: cusdValuation.chainlink,
+                asOf: cusdValuation.asOf.toISOString(),
+              }
+            : {
+                rate: null,
+                kind: 'usd_per_token',
+                source: 'unavailable',
+                confidence: 'none',
+                availability: 'unavailable',
+                error: 'Trusted cUSD/USD oracle valuation is unavailable',
+              },
+          USDC: stablecoinSource('USDC'),
+          USDT: stablecoinSource('USDT'),
           KES: {
             rate: kesRate,
             kind: 'fiat_per_usd',
@@ -224,6 +267,11 @@ router.get('/:walletId/balance/exchange-rates', isAuthenticated, recordOwnership
                 confidence: 'none',
                 frozen: celoCircuit.frozen,
               },
+        },
+        errors: {
+          ...(!cusdValuation ? { cUSD: 'Trusted cUSD/USD oracle valuation is unavailable' } : {}),
+          ...(!stablecoinValuations.has('USDC') ? { USDC: 'Trusted USDC/USD oracle valuation is unavailable' } : {}),
+          ...(!stablecoinValuations.has('USDT') ? { USDT: 'Trusted USDT/USD oracle valuation is unavailable' } : {}),
         },
         timestamp: new Date().toISOString(),
       },

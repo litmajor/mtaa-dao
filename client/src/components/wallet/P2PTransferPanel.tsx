@@ -10,7 +10,7 @@ type Transfer = {
   transferId: string;
   type: 'sent' | 'received';
   amount: number;
-  amountKES: number;
+  amountKES: number | null;
   currency: string;
   status: string;
   createdAt: string | null;
@@ -23,6 +23,7 @@ type Requirements = {
 type TransferResponse = {
   transferId: string;
   amount: number;
+  amountUSD: number | null;
   currency: string;
   receiver: Recipient;
   status: string;
@@ -110,13 +111,16 @@ export default function P2PTransferPanel() {
     try {
       const transfer = await apiPost<TransferResponse>('/api/p2p-transfers/send', {
         receiverId: selectedRecipient.id,
-        amountUSD: parsedAmount,
+        amountToken: parsedAmount,
         currency,
         reference: reference.trim() || undefined,
         idempotencyKey,
         ...(requirements.pinRequired ? { pin } : {}),
       });
-      setNotice(`Sent ${transfer.amount.toFixed(2)} ${transfer.currency} to @${transfer.receiver.username || 'recipient'}.`);
+      setNotice(
+        `Sent ${transfer.amount.toFixed(2)} ${transfer.currency} to @${transfer.receiver.username || 'recipient'}.` +
+        (transfer.amountUSD === null ? '' : ` USD equivalent at transfer: $${transfer.amountUSD.toFixed(2)}.`)
+      );
       setIdempotencyKey(crypto.randomUUID());
       setSelectedRecipient(null);
       setSearch('');
@@ -187,7 +191,7 @@ export default function P2PTransferPanel() {
                 : 'Choose a currency to view available balance.'}
             </p>
             <p className="text-xs text-muted-foreground">
-              P2P transfers settle in USD stablecoins (cUSD/USDC). To send KES directly to someone&apos;s M-Pesa, use{' '}
+              Enter an amount in the selected token. USD limits and KES reporting require a trusted current USD valuation; transfers fail closed if one is unavailable. To send KES directly to someone&apos;s M-Pesa, use{' '}
               <a href="/wallet?fund=withdraw" className="text-primary underline">
                 Withdraw / M-Pesa Off-Ramp
               </a>.

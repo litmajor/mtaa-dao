@@ -110,6 +110,9 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
             } else if (d.rates?.CELO === null || sources.CELO?.confidence === 'none') {
               reasons.push('CELO oracle valuation failed quorum or is unavailable');
             }
+            if (d.rates?.cUSD == null || sources.cUSD?.availability === 'unavailable') {
+              reasons.push('cUSD/USD oracle valuation is unavailable; cUSD USD totals are not trusted');
+            }
             if (d.kesError || d.rates?.KES === null) {
               reasons.push(d.kesError ? `KES/USD oracle degraded: ${d.kesError}` : 'KES/USD FX oracle unavailable');
             }
@@ -175,7 +178,7 @@ export function DaoTreasuryOverview({ daoId = "root-dao" }: { daoId?: string }) 
         <Alert className="border-amber-500/50 bg-amber-500/10 text-amber-200">
           <AlertTriangle className="h-4 w-4 text-amber-400" />
           <AlertDescription className="text-xs">
-            <strong>Oracle valuation degraded:</strong> {oracleWarning.reasons.join(' · ')}. Non-stablecoin asset conversions and FX totals may be paused until quorum recovers.
+            <strong>Oracle valuation degraded:</strong> {oracleWarning.reasons.join(' · ')}. Unpriced asset conversions and FX totals may be paused until quorum recovers.
           </AlertDescription>
         </Alert>
       )}

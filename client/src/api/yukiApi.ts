@@ -19,8 +19,62 @@ const API_BASE = '/api/v1';
 // MARKET INTELLIGENCE
 // ============================================================================
 
-export async function getMarketPrices(symbols: string[] = ['ETH', 'USDC', 'BTC']): Promise<unknown> {
-  return authClient.get(`${API_BASE}/yuki/market/prices?symbols=${symbols.join(',')}`);
+export interface MarketPriceEntry {
+  symbol: string;
+  price: number | null;
+  currency?: string;
+  timestamp?: string;
+  source?: string;
+  confidence?: number;
+  error?: string;
+}
+
+export interface MarketPricesResponse {
+  prices: Record<string, MarketPriceEntry>;
+  timestamp: string;
+  symbols_requested: number;
+  symbols_available: number;
+}
+
+export interface DexPool {
+  id: string;
+  chain: string;
+  dex: string;
+  token0: string;
+  token1: string;
+  liquidity: number;
+  volume24h: number;
+  priceUsd?: number;
+  priceChange24h: number;
+  pairAddress: string;
+  url?: string;
+}
+
+export interface DexPoolsResponse {
+  chain: string;
+  supportedChains: string[];
+  count: number;
+  pools: DexPool[];
+}
+
+export async function getMarketPrices(symbols: string[] = ['ETH', 'USDC', 'BTC']): Promise<MarketPricesResponse> {
+  const params = new URLSearchParams({ symbols: symbols.join(',') });
+  return authClient.get(`${API_BASE}/yuki/market/prices?${params.toString()}`);
+}
+
+export async function getDexPools(options: {
+  chain?: string;
+  limit?: number;
+  minLiquidity?: number;
+  minVolume24h?: number;
+} = {}): Promise<DexPoolsResponse> {
+  const params = new URLSearchParams({
+    chain: options.chain ?? 'all',
+    limit: String(options.limit ?? 100),
+    minLiquidity: String(options.minLiquidity ?? 10_000),
+    minVolume24h: String(options.minVolume24h ?? 0),
+  });
+  return authClient.get(`${API_BASE}/yuki/dex/pools?${params.toString()}`);
 }
 
 export async function getMarketOpportunities(): Promise<unknown> {
@@ -471,6 +525,15 @@ export interface Watchlist {
   items: WatchlistItem[];
 }
 
+export interface WatchlistItemParams {
+  itemType: WatchlistItemType;
+  targetId: string;
+  alertMetric?: WatchlistAlertMetric;
+  alertDirection?: WatchlistAlertDirection;
+  alertThreshold?: number;
+  metadata?: Record<string, unknown>;
+}
+
 export async function listWatchlists(): Promise<Watchlist[]> {
   return authClient.get(`${API_BASE}/yuki/watchlist`);
 }
@@ -491,14 +554,7 @@ export async function deleteWatchlist(watchlistId: string) {
 
 export async function addWatchlistItem(
   watchlistId: string,
-  params: {
-    itemType: WatchlistItemType;
-    targetId: string;
-    alertMetric?: WatchlistAlertMetric;
-    alertDirection?: WatchlistAlertDirection;
-    alertThreshold?: number;
-    metadata?: Record<string, unknown>;
-  }
+  params: WatchlistItemParams
 ): Promise<WatchlistItem> {
   return authClient.post(`${API_BASE}/yuki/watchlist/${watchlistId}/items`, params);
 }

@@ -31,12 +31,15 @@ export class VaultUtilities {
   }
 
   /**
-   * Get fallback price for a token
+   * Get a legacy fallback price for a token. cUSD/USDm deliberately has none.
    */
-  getFallbackPrice(tokenSymbol: string): number {
+  getFallbackPrice(tokenSymbol: string): number | undefined {
+    if (['CUSD', 'USDM'].includes(tokenSymbol.trim().toUpperCase())) {
+      return undefined;
+    }
+
     const fallbackPrices: Record<string, number> = {
       'CELO': 0.65,
-      'cUSD': 1.00,
       'cEUR': 1.08,
       'USDT': 1.00,
       'USDC': 1.00,

@@ -10,6 +10,7 @@ import {
 
 const CUSD = '0x765DE816845861e75A25fCA122bb6898B8B1282a';
 const CELO = '0x471EcE3750Da237f93B8E339c536989b8978a438';
+const USDC = '0xceba9300f2b948710d2653dd7b07f33a8b32118c';
 
 function poolObservation(overrides: Partial<CeloCusdPoolObservation>): CeloCusdPoolObservation {
   return {
@@ -47,6 +48,15 @@ describe('Celo cUSD Uniswap valuation helpers', () => {
   it('converts both token orderings into cUSD/USD correctly', () => {
     expect(cusdUsdFromPoolRatio(CELO, CUSD, 0.05, 0.05)).toBeCloseTo(1);
     expect(cusdUsdFromPoolRatio(CUSD, CELO, 20, 0.05)).toBeCloseTo(1);
+  });
+
+  it('converts a USDm/USDC TWAP into USDm/USD using the USDC/USD reference', () => {
+    const usdcUsd = 0.9998;
+    const usdcPerUsdm = 1.0001;
+    const expected = usdcPerUsdm * usdcUsd;
+
+    expect(cusdUsdFromPoolRatio(CUSD, USDC, usdcPerUsdm, usdcUsd)).toBeCloseTo(expected);
+    expect(cusdUsdFromPoolRatio(USDC, CUSD, 1 / usdcPerUsdm, usdcUsd)).toBeCloseTo(expected);
   });
 
   it('rejects the supplied shallow pools at the default floor and groups qualifying tiers as one source', () => {

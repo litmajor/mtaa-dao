@@ -1,6 +1,6 @@
 # cUSD oracle: consumer integration map (Phase 1)
 
-Repo commit: `50655b0` · Assessed: 2026-12-30 · Labels: **[Fact]** read from code · **[Inference]** reasoned, not run · **[Not inspected]** found by search only · **[Open]** needs an owner answer
+Phase 1 baseline commit: `50655b0` · Phase 1.1 repository HEAD: `9aee9310c36c0651632930997ddecc8166a56a1a` · Updated: 2026-12-30 · Labels: **[Fact]** read from code · **[Inference]** reasoned, not run · **[Not inspected]** found by search only · **[Open]** needs an owner answer
 
 Scope: every place that consumes a cUSD (or USDm) price, or assumes one. Found by searching `contracts/` and `server/` for oracle interfaces, `getPrice`, `getValuationPrice` and hard-coded stablecoin values. Test files and `_archive/` were excluded.
 
@@ -69,3 +69,15 @@ Stale artefact: `server/services/vaultService.ts.backup` is tracked in git and c
 | 5 | Depeg detection likely shares that dependency | `stableInflowModule.ts:139`, `stableRiskMonitorService.ts:118` | The monitor may go quiet exactly when pricing fails; to confirm |
 | 6 | Tracked backup with hard-coded pegs | `vaultService.ts.backup` | Risk of accidental reuse |
 | 7 | Decimals default to 18 on a failed call | `MultiAssetVault.sol:297-298` | Mispricing for a mis-behaving token |
+
+## Phase 1.1 update — trust and consumer corrections
+
+The detailed evidence, read-only RPC measurements, fallback classification, test results, and implementation proposal are in [phase-1.1-trust-dependency-audit.md](./phase-1.1-trust-dependency-audit.md).
+
+**Trust policy.** CUSD has no CCXT source. A quorum of agreeing CoinGecko, DexScreener, and Uniswap observations still fails closed because none is a trusted source under `priceOracle.ts:617-620`. Votes are unique by source-family label, not by upstream/operator independence. The Uniswap CUSD path currently requires both CELO/USD and USDC/USD Chainlink configurations even though the direct USDm/USDC pool only needs USDC/USD (`priceOracle.ts:1143-1170`; `celoCusdUniswapOracle.ts:193-218`).
+
+**Direct pool.** At block `86729251`, the USDm/USDC pool had 57.43 USDm and 265.93 USDC (about $323 at parity), a 300-second TWAP of 1.00010264 USDC per USDm, and active liquidity `1197698540683015937`. The existing default floor is $10,000 and `liquidityUsd` is balance-based, not executable depth. The pool therefore does not qualify today and should remain a market observation, not a trusted valuation source.
+
+**Fallback status.** The Phase 1 wallet-rate rows above describe the committed baseline. In the current dirty worktree, `inflows.ts` and `balance.ts` return `null` with an unavailable error rather than assuming `$1`; those changes are not committed. A separate live fallback remains in `server/services/price.service.ts:41-46,125,238`: it assigns cUSD `$1` when no cached/live `getPrices()` result exists and is used by treasury pricing. The `$1` helper in `vault-utilities.ts` has no caller found; demo/testnet and backup copies are not production evidence.
+
+**Test status.** The focused current-worktree run passed 20 tests across the CUSD source-policy, Uniswap helper, Chainlink config, and inflows route suites. In an expanded run, `priceService.test.ts` passed, but the six-test treasury manipulation suite could not reach its assertions because local PostgreSQL was unavailable (`ECONNREFUSED localhost:5432`). Runtime Chainlink stale/future-round cases, direct pool qualification with only USDC/USD, and the live treasury no-peg behavior remain uncovered.

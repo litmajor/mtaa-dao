@@ -64,6 +64,24 @@ describe('TransactionLimitService monthly usage', () => {
     expect(result.allowed).toBe(true);
     expect(result.monthlyUsed).toBe(98);
   });
+
+  it('compares decimal-string P2P amounts without a binary floating-point false rejection', async () => {
+    vi.mocked(kycService.getCurrentTier).mockImplementation(async () => ({
+      tier: 'basic',
+      dailyLimit: 0.3,
+      monthlyLimit: 0.3,
+    } as never));
+    const service = new TransactionLimitService();
+
+    const result = await service.canTransact(
+      'sender-1',
+      '0.2',
+      'p2p_send',
+      makeExecutor('0.1', '0.1'),
+    );
+
+    expect(result.allowed).toBe(true);
+  });
 });
 
 describe('P2PTransferService', () => {

@@ -115,11 +115,12 @@ export function detectMarketSignals(
 
   // Uptime Warning
   const downExchange = exchanges.find((e) => e.uptime !== undefined && e.uptime < 99.5);
-  if (downExchange) {
+  const downExchangeUptime = downExchange?.uptime;
+  if (downExchange && downExchangeUptime !== undefined) {
     signals.push({
       type: 'warning',
       title: '⚠️ Exchange Health Alert',
-      description: `${downExchange.name} uptime dropped to ${downExchange.uptime.toFixed(2)}%`,
+      description: `${downExchange.name} uptime dropped to ${downExchangeUptime.toFixed(2)}%`,
       priority: 'high',
     });
   }

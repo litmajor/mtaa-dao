@@ -20,6 +20,8 @@ interface ChartsSectionProps {
   onRefresh?: () => void;
   isRefreshing?: boolean;
   error?: string | null;
+  showTimeframes?: boolean;
+  venueLabel?: string;
 }
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1d'] as const;
@@ -32,6 +34,8 @@ const ChartsSection: React.FC<ChartsSectionProps> = ({
   onRefresh,
   isRefreshing = false,
   error = null,
+  showTimeframes = true,
+  venueLabel,
 }) => {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -141,26 +145,30 @@ const ChartsSection: React.FC<ChartsSectionProps> = ({
     <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 py-3 border-b border-gray-100 dark:border-gray-700">
         <div className="flex items-center gap-2.5">
-          <span className={`inline-block w-2.5 h-2.5 rounded-full ${isCelo ? 'bg-purple-500' : 'bg-emerald-500'} ${candles.length > 0 ? 'animate-pulse' : ''}`} />
+          <span className={`inline-block w-2.5 h-2.5 rounded-full ${venueLabel ? 'bg-emerald-500' : isCelo ? 'bg-purple-500' : 'bg-emerald-500'} ${candles.length > 0 ? 'animate-pulse' : ''}`} />
           <h4 className="text-base font-semibold text-gray-900 dark:text-white">{selectedPair}</h4>
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 font-mono">{timeframe}</span>
-          {isCelo && (
+          {venueLabel ? (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 font-medium">{venueLabel}</span>
+          ) : isCelo && (
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400 font-medium">DEX</span>
           )}
           <span className="text-[10px] text-gray-400 dark:text-gray-500 font-mono">{candles.length} candles</span>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex bg-gray-100 dark:bg-gray-700 p-0.5 rounded-lg">
-            {TIMEFRAMES.map((tf) => (
-              <button
-                key={tf}
-                onClick={() => onTimeframeChange(tf)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${tf === timeframe ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'}`}>
-                {tf}
-              </button>
-            ))}
-          </div>
+          {showTimeframes && (
+            <div className="flex bg-gray-100 dark:bg-gray-700 p-0.5 rounded-lg">
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf}
+                  onClick={() => onTimeframeChange(tf)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${tf === timeframe ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'}`}>
+                  {tf}
+                </button>
+              ))}
+            </div>
+          )}
 
           <button
             onClick={onRefresh}

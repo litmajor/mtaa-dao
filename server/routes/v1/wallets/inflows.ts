@@ -19,7 +19,7 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { isAuthenticated } from '../../../auth';
 import { exchangeRateService } from '../../../services/exchangeRateService';
-import { priceOracle } from '../../../services/priceOracle';
+import { priceOracle, type ValuationPrice } from '../../../services/priceOracle';
 
 const router = express.Router({ mergeParams: true });
 
@@ -91,6 +91,7 @@ router.get(
  * Oracle-backed FX & asset rates:
  * - KES/USD via ExchangeRateService (Celo Mento SortedOracles -> Chainlink KES/USD -> exchangerate-api)
  * - CELO/USD & cUSD/USD via priceOracle.getValuationPrice (Chainlink + quorum + liquidity floor + circuit breaker)
+ * - cUSD is null with a per-asset error when its trusted valuation is unavailable; no peg fallback is used
  * - EUR/GBP/ZAR via exchangerate-api.com (no silent hardcoded fiat fallbacks)
  */
 
@@ -139,25 +140,66 @@ router.get(
     try {
       const baseCurrency = ((req.query.base as string) || 'USD').toUpperCase();
 
-      const [kesResult, celoValuation, cusdValuation, fiatRates] = await Promise.all([
+      const [kesResult, celoValuation, cusdValuation, stablecoinValuations, fiatRates] = await Promise.all([
         exchangeRateService
           .getUSDtoKESRate()
           .then((rate) => ({ rate, error: null as string | null }))
           .catch((err) => ({ rate: null as number | null, error: err instanceof Error ? err.message : String(err) })),
         priceOracle.getValuationPrice('CELO').catch(() => null),
         priceOracle.getValuationPrice('cUSD').catch(() => null),
+        priceOracle.getValuationPrices(['USDC', 'USDT', 'DAI', 'BUSD'])
+          .catch(() => new Map<string, ValuationPrice>()),
         fetchSecondaryFiatRates(),
       ]);
 
       const celoCircuit = priceOracle.getValuationCircuitStatus('CELO');
       const kesCache = exchangeRateService.getCacheInfo();
 
-      const cusdPrice = cusdValuation ? cusdValuation.priceUsd : 1.0;
+      const cusdPrice = cusdValuation ? cusdValuation.priceUsd : null;
+      const cusdSource = cusdValuation
+        ? {
+            rate: cusdValuation.priceUsd,
+            kind: 'usd_per_token' as const,
+            source: cusdValuation.sourcesUsed.map((s) => s.source).join('+') || 'oracle',
+            confidence: cusdValuation.confidence,
+            availability: 'available' as const,
+            chainlink: cusdValuation.chainlink,
+            asOf: cusdValuation.asOf.toISOString(),
+          }
+        : {
+            rate: null,
+            kind: 'usd_per_token' as const,
+            source: 'unavailable',
+            confidence: 'none',
+            availability: 'unavailable' as const,
+            error: 'Trusted cUSD/USD oracle valuation is unavailable',
+          };
+      const stablecoinSource = (symbol: 'USDC' | 'USDT' | 'DAI' | 'BUSD') => {
+          const valuation = stablecoinValuations.get(symbol);
+          return valuation
+            ? {
+                rate: valuation.priceUsd,
+                kind: 'usd_per_token' as const,
+                source: valuation.sourcesUsed.map((source) => source.source).join('+'),
+                confidence: valuation.confidence,
+                availability: 'available' as const,
+                chainlink: valuation.chainlink,
+                asOf: valuation.asOf.toISOString(),
+              }
+            : {
+                rate: null,
+                kind: 'usd_per_token' as const,
+                source: 'unavailable',
+                confidence: 'none',
+                availability: 'unavailable' as const,
+                error: `Trusted ${symbol}/USD oracle valuation is unavailable`,
+              };
+      };
       const rates: Record<string, number | null> = {
-        USDC: 1.0,
-        USDT: 1.0,
-        DAI: 1.0,
-        BUSD: 1.0,
+          USDC: stablecoinValuations.get('USDC')?.priceUsd ?? null,
+          USDT: stablecoinValuations.get('USDT')?.priceUsd ?? null,
+          DAI: stablecoinValuations.get('DAI')?.priceUsd ?? null,
+          BUSD: stablecoinValuations.get('BUSD')?.priceUsd ?? null,
         cUSD: cusdPrice,
         CUSD: cusdPrice,
         CELO: celoValuation ? celoValuation.priceUsd : null,
@@ -171,27 +213,22 @@ router.get(
         string,
         {
           rate: number | null;
-          kind: 'stable_peg' | 'fiat_per_usd' | 'usd_per_token';
+          kind: 'fiat_per_usd' | 'usd_per_token';
           source: string;
           confidence?: string;
+          availability?: 'available' | 'unavailable';
+          error?: string;
           frozen?: boolean;
           chainlink?: unknown;
           asOf?: string;
         }
       > = {
-        USDC: { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'high' },
-        USDT: { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'high' },
-        DAI: { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'high' },
-        cUSD: cusdValuation
-          ? {
-              rate: cusdValuation.priceUsd,
-              kind: 'usd_per_token',
-              source: cusdValuation.sourcesUsed.map((s) => s.source).join('+') || 'oracle',
-              confidence: cusdValuation.confidence,
-              chainlink: cusdValuation.chainlink,
-              asOf: cusdValuation.asOf.toISOString(),
-            }
-          : { rate: 1.0, kind: 'stable_peg', source: 'usd_peg', confidence: 'medium' },
+        USDC: stablecoinSource('USDC'),
+        USDT: stablecoinSource('USDT'),
+        DAI: stablecoinSource('DAI'),
+        BUSD: stablecoinSource('BUSD'),
+        cUSD: cusdSource,
+        CUSD: cusdSource,
         CELO: celoValuation
           ? {
               rate: celoValuation.priceUsd,
@@ -241,6 +278,15 @@ router.get(
           base: baseCurrency,
           rates,
           sources,
+          errors: {
+            ...(!cusdValuation ? { cUSD: 'Trusted cUSD/USD oracle valuation is unavailable' } : {}),
+            ...(['USDC', 'USDT', 'DAI', 'BUSD'] as const).reduce<Record<string, string>>((errors, symbol) => {
+              if (!stablecoinValuations.has(symbol)) {
+                errors[symbol] = `Trusted ${symbol}/USD oracle valuation is unavailable`;
+              }
+              return errors;
+            }, {}),
+          },
           kesError: kesResult.error,
           cached: Boolean(kesCache.ageSeconds !== null || fiatRatesCache),
           cacheAge: kesCache.ageSeconds !== null ? kesCache.ageSeconds * 1000 : 0,
